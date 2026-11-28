@@ -56,6 +56,8 @@ public final class MInstr
     public int bci = -1;
     /** A magic intrinsic's instruction: never removed or moved (an MMIO load reads a device). */
     public boolean pinned;
+    /** O2-4b, a call or poll: the GC types of what x19..x28 hold live across it (A64Emit's register map). */
+    public int regMap;
     /** Linear position, set by {@link Liveness}: uses read at 4*index, clobbers at +1..+2, defs written at +3. */
     public int pos;
 

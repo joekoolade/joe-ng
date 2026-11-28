@@ -25,6 +25,19 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Collector
 
+- **A 256 KB nursery corrupts the nursery at boot, on every tier (found 2026-11-28, opt arc O2-4a hunt).**
+  `nursery=256` in `/etc/init`: `nursery: a block with a bad size @0x000000001E812150 size 0x1C...` then `nursery:
+  corrupt`, or an NPE in `ConcurrentHashMap.tabAt` during `BootSeeds.seedStandardProps`. The SAME address on the
+  Baseline-only image, on main's `--opt all` and on the O2-4a branch, so it is the nursery's, not a compiler's.
+  1024 KB and up boot and pass the full virt list (also with `gcnursery=2`). Likely a block larger than a small
+  nursery placed in it, or a size field that overflows the slot; unmeasured.
+- **One unexplained heap corruption in a full virt run of the O2-4a branch (2026-11-27).** Run 1 of 7: batch4 printed
+  a memory dump in place of `NurseryFillProbe`'s text and `MethodHandleProbe` reported `GCVERIFY: an exact word names a
+  FREE block` (status 0x4, a nursery FILLER), and `demo/RunProbe` hung after run #27. Not reproduced by:
+  6 more full runs; 28 parallel stress boots of the failing batch; the full list with `gcnursery=2`, with a 1 MiB
+  nursery, and with both -- each clean on the branch AND on main. Main was also clean in 2 more default runs. Compare
+  the RunProbe corruption under `gcroots=0` above: a preempted task is scanned conservatively in every run.
+
 - **The longest pause is now a FULL collection (2026-11-26, frames/GC arc S7-5).** With the nursery at 8 MiB the
   longest minor is ~12 ms on the Pi, but a full collection still pauses ~100 ms (10 per FrameBench session),
   tracing ~57 MB live. The next pause win is there: a cheaper full trace (Baseline has no inlining, so the per-slot

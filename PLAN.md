@@ -5182,6 +5182,9 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   names a young object must be PINNED and the collector cannot see registers. **Option 2 (next, user decision):**
   references and raw words in callee-saved registers, with the collector reading save areas and switch frames
   (pin + update).
+- **O2-4 (2026-11-28): callee-saved option 2** -- references, data references and raw words in x19..x28 too, with a
+  per-site register map typed by dataflow liveness and a StackRoots walk that follows each register into the save
+  areas. Correct (virt, stressed virt, suite); OptDiff total -3.7% but Pi defines level with O2-3.
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

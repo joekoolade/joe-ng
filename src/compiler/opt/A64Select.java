@@ -906,7 +906,6 @@ public final class A64Select
     private int valueVreg(int kind)
     {
         int v = f.newVreg(RegFile.INT);
-        f.noAddress[v] = kind == Kind.I || kind == Kind.F || kind == Kind.D;
         if (kind == Kind.A || kind == Kind.O)
         {
             f.vgc[v] = MFunc.GC_REF;

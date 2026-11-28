@@ -110,7 +110,12 @@ final class StackRoots implements Uninterruptible
         {
             VMGc.markCodeInRange(scanFrom, stackTop);
         }
+        regsAt(scanFrom);                                   // this core's x19..x28: Magic.gc's save area
         walk(ret, scanFrom + 96L, stackTop);
+        // Each unwind in flight keeps a COPY of x19..x28 in its task's cell (VMUnwind), outside any frame: it is
+        // scanned conservatively -- pinned in a minor collection, marked in a full one -- so what a copy names
+        // neither moves nor dies before resume reloads it.
+        conservative(Heap.CALLEE_SAVED_CELLS, Heap.CALLEE_SAVED_CELLS + VM.MAX_TASKS * 80L);
         int me = curTask();
         if (taskSp == null || taskState == null)
         {
@@ -165,7 +170,9 @@ final class StackRoots implements Uninterruptible
         if (taskSafe != null && taskSafe[t] != 0)
         {
             // Switched at a safepoint: the svc in VMScheduler.taskYield, a frameless leaf, so its caller's return
-            // address is the saved x30 -- a call site with a map -- and no register holds a live reference.
+            // address is the saved x30 -- a call site with a map -- and no register holds a live reference. Its
+            // x19..x28 hold what opt code keeps across calls: the walk follows them from here (O2-4b).
+            regsAt(frame + 152L);
             walk(Address.fromLong(frame).plus(240L).loadLong(), sp, top);
             return;
         }
@@ -237,12 +244,14 @@ final class StackRoots implements Uninterruptible
                 {
                     mapped += 1L;
                     markMapped(sp);
+                    calleeSaved(ma, FrameMaps.fStart, ret, sp, fs);
                 }
                 else
                 {
                     consFrames += 1L;
                     report(ret, Magic.bytes("no-site"), fs);
                     conservative(sp + 8L, sp + fs);
+                    lostRegs(ma);
                 }
             }
             else if (StubFrames.isStubDesc(ma))
@@ -263,12 +272,153 @@ final class StackRoots implements Uninterruptible
         }
     }
 
+    /**
+     * O2-4b: where each of x19..x28 holds its value for the frame the walk is at -- an address, 0 when unknown. A
+     * register starts in the stopped context (Magic.gc's save area, a switch frame); each opt frame that saved it
+     * at its call site moves it into the frame's save area, which holds the CALLER's value. The walk runs from
+     * the innermost frame out, so every frame sees its own values where the frames inside it left them.
+     */
+    private static long[] regLoc = new long[10];
+    static long regsTyped;                                  // callee-saved values the register maps named
+    static long regsLost;                                   // ... at an unknown location (scanned conservatively)
+
+    private static void regsAt(long base)
+    {
+        int r = 0;
+        while (r < 10)
+        {
+            regLoc[r] = base + r * 8L;
+            r += 1;
+        }
+    }
+
+    /**
+     * A frame at a mapped call site: mark x19..x28 by the site's register map at their locations (a reference is
+     * forwarded or marked, a raw word pinned, as markTyped does a slot), then move each register this frame
+     * saved into its save area for the frames outside. The layout after the unique maps, when the map's header
+     * word 9 has a callee-saved set (bits 16..25): a saved bit per site, then a register-map word per site.
+     */
+    private static void calleeSaved(long ma, long start, long ret, long sp, long fs)
+    {
+        Address map = Address.fromLong(ma);
+        int mask = (map.plus(36L).loadInt() >>> 16) & 0x3FF;
+        if (mask == 0)
+        {
+            return;
+        }
+        int nSites = map.plus(4L).loadInt();
+        int bitWords = map.plus(24L).loadInt();
+        int nUnique = map.plus(28L).loadInt();
+        int retWord = (int) ((ret - start) >> 2);
+        Address sites = map.plus(40L);
+        int site = -1;
+        int lo = 0;
+        int hi = nSites - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >>> 1;
+            int w = sites.plus(mid * 8L).loadInt();
+            if (w == retWord)
+            {
+                site = mid;
+                break;
+            }
+            if (w < retWord)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        if (site < 0)
+        {
+            lostRegs(ma);
+            return;
+        }
+        Address saved = sites.plus(nSites * 8L).plus((long) nUnique * bitWords * 4L);
+        Address regMaps = saved.plus(((nSites + 31) >> 5) * 4L);
+        int types = regMaps.plus(site * 4L).loadInt();
+        int r = 0;
+        while (r < 10)
+        {
+            int t = (types >>> (2 * r)) & 3;
+            if (t != 0)
+            {
+                regsTyped += 1L;
+                if (regLoc[r] != 0L)
+                {
+                    markTyped(t, regLoc[r]);
+                }
+                else
+                {
+                    regsLost += 1L;                         // its holder was scanned conservatively (lostRegs)
+                }
+            }
+            r += 1;
+        }
+        if (((saved.plus((site >> 5) * 4L).loadInt() >>> (site & 31)) & 1) == 0)
+        {
+            return;                                         // outside its saved region: it touched none of them
+        }
+        int n = 0;
+        r = 0;
+        while (r < 10)
+        {
+            n += (mask >>> r) & 1;
+            r += 1;
+        }
+        long area = sp + fs - 8L * n;
+        int k = 0;
+        r = 0;
+        while (r < 10)
+        {
+            if ((mask & (1 << r)) != 0)
+            {
+                regLoc[r] = area + k * 8L;
+                k += 1;
+            }
+            r += 1;
+        }
+    }
+
+    /**
+     * An opt frame the walk cannot place at a site (its frame was scanned conservatively): for each register it may
+     * have saved, the outer frames' value is in its save area (scanned with the frame) or, if it had not saved yet,
+     * still where it was -- scan that conservatively too, and forget the location.
+     */
+    private static void lostRegs(long ma)
+    {
+        int mask = (Address.fromLong(ma).plus(36L).loadInt() >>> 16) & 0x3FF;
+        int r = 0;
+        while (r < 10)
+        {
+            if ((mask & (1 << r)) != 0 && regLoc[r] != 0L)
+            {
+                conservative(regLoc[r], regLoc[r] + 8L);
+                regLoc[r] = 0L;
+            }
+            r += 1;
+        }
+    }
+
     /** The walk cannot continue past {@code ret}: scan what is left of the stack conservatively. */
     private static void tail(long ret, long sp, long top)
     {
         if (sp >= top)
         {
             return;
+        }
+        // The frames left may keep values in x19..x28, wherever the walk had them (O2-4b): scan those words too.
+        int r = 0;
+        while (r < 10)
+        {
+            if (regLoc[r] != 0L)
+            {
+                conservative(regLoc[r], regLoc[r] + 8L);
+            }
+            r += 1;
         }
         consTails += 1L;
         report(ret, Magic.bytes("tail"), top - sp);
@@ -578,6 +728,10 @@ final class StackRoots implements Uninterruptible
         printDec((int) FrameMaps.lookups);
         Uart.write(Magic.bytes("/miss"));
         printDec((int) FrameMaps.misses);
+        Uart.write(Magic.bytes(" calleeSaved="));
+        printDec((int) regsTyped);
+        Uart.write(Magic.bytes(" lost="));
+        printDec((int) regsLost);
         Uart.putc((byte) 0x0A);
     }
 }
