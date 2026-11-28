@@ -50,6 +50,8 @@ public final class LinearScan
             boolean[] spilled = ls.scan();
             if (spilled == null)
             {
+                f.liveFrom = ls.lv.from;                   // the final round's intervals: A64Emit's register maps
+                f.liveTo = ls.lv.to;
                 return ls;
             }
             ls.rewrite(spilled);
@@ -158,16 +160,16 @@ public final class LinearScan
     }
 
     /**
-     * The registers {@code v} may take. A callee-saved register only for a value that can never hold an address
-     * ({@link MFunc#noAddress}: an int, float or double) in a non-leaf method (O2-3, option 1): the collector never
-     * looks in registers -- it neither updates a reference there nor PINS a raw word that names a young object --
-     * and a leaf has no frame to save a caller's copy in. The lowest free register is taken, so a value that
+     * The registers {@code v} may take. A callee-saved register for any value of a non-leaf method (O2-4b): each
+     * call site's REGISTER MAP types what x19..x28 hold across it, and StackRoots follows each register's value into
+     * the save areas of the frames that saved it, so a reference there is updated and a raw word pinned exactly
+     * like a frame slot's. A leaf has no frame to save a caller's copy in. The lowest free register is taken, so a value that
      * crosses no call still lands in a caller-saved one, which costs no save.
      */
     private long allowed(int v, int cls)
     {
         long ok = rf.allocatable(cls);
-        if (!f.calleeSavedOk || !f.noAddress[v] || clobbersIn(lv.from[v], lv.to[v]) < CALLEE_MIN_CLOBBERS)
+        if (!f.calleeSavedOk || clobbersIn(lv.from[v], lv.to[v]) < CALLEE_MIN_CLOBBERS)
         {
             ok &= ~rf.calleeSaved(cls);
         }

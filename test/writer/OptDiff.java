@@ -588,6 +588,30 @@ public final class OptDiff implements OptTier.Diff
                     moved += 1;
                 }
             }
+            // O2-4b: references the site's register map names in x19..x28 move too -- the collector rewrites them
+            // where they are (a deeper frame's save area, the stopped context), and the callee restores them
+            int mask = (w[m + 9] >>> 16) & 0x3FF;
+            if (mask != 0)
+            {
+                int regMaps = m + 10 + 2 * nSites + w[m + 7] * bitWords + (nSites + 31) / 32;
+                int types = w[regMaps + site];
+                for (int r = 0; r < 10; r++)
+                {
+                    if (((types >>> (2 * r)) & 3) != 0 && e.x[19 + r] == entryRegs[r])
+                    {
+                        // the map says x(19+r) holds a live value of this method, but it still holds the CALLER's
+                        // (random) one: a path on which the value was never defined (the interval-hull bug)
+                        error = "register map types x" + (19 + r) + " at return word " + retWord
+                                + " but it still holds the caller's value";
+                        return false;
+                    }
+                    if (((types >>> (2 * r)) & 3) == 1 && e.x[19 + r] != 0)
+                    {
+                        e.x[19 + r] += MOVE;
+                        moved += 1;
+                    }
+                }
+            }
             return true;
         }
     }

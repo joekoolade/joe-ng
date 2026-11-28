@@ -75,6 +75,149 @@ public final class A64Emit
     private boolean curSaved;
     /** By site: whether the frame's save area is valid there -- the per-site bitmap after the GC map. */
     private boolean[] siteSaved = new boolean[16];
+    /** By site: the register map -- 2 bits per x19..x28 (bits 2r..2r+1 for x(19+r)), the GC types of RefMaps. */
+    private int[] siteRegs = new int[16];
+    private MInstr curInstr;
+
+    /** O2-4b: what x19..x28 hold across call (or poll) {@code x} -- see {@link #registerLiveness}. */
+    private static int regMap(MInstr x)
+    {
+        return x == null ? 0 : x.regMap;
+    }
+
+    /**
+     * O2-4b: the register map of every call and poll, by DATAFLOW liveness of the values in x19..x28. NOT by the
+     * allocator's intervals: an interval is the hull of a value's live range in layout order, and a block laid out
+     * inside it can be one the value is never defined on -- the else-branch between a then-branch's def and the
+     * join. There the register holds whatever it held before (often the CALLER's value, saved at entry: maybe a
+     * raw int), and typing that as a reference had the collector forward garbage -- MEASURED, a nursery block
+     * header overwritten at the same address on every boot of one virt batch. A frame slot never had this:
+     * SlotLiveness is dataflow too. Live after a call and not defined by it is live ACROSS it.
+     */
+    private void registerLiveness()
+    {
+        if (savedMask == 0)
+        {
+            return;
+        }
+        int[] idx = new int[f.nV];
+        int[] reg = new int[f.nV];
+        int nC = 0;
+        for (int v = 0; v < f.nV; v++)
+        {
+            idx[v] = -1;
+            int r = f.loc[v];
+            if (f.vclass[v] == compiler.opt.RegFile.INT && r >= 19 && r <= 28)
+            {
+                idx[v] = nC;
+                nC += 1;
+            }
+        }
+        int[] vOf = new int[nC];
+        for (int v = 0; v < f.nV; v++)
+        {
+            if (idx[v] >= 0)
+            {
+                vOf[idx[v]] = v;
+            }
+        }
+        int words = (nC + 63) / 64 + 1;
+        int maxId = maxBlockId();
+        int[] index = new int[maxId + 1];
+        for (int b = 0; b < f.nBlocks; b++)
+        {
+            index[f.blocks[b].id] = b;
+        }
+        long[][] liveIn = new long[f.nBlocks][words];
+        long[][] liveOut = new long[f.nBlocks][words];
+        boolean changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (int b = f.nBlocks - 1; b >= 0; b--)
+            {
+                MBlock blk = f.blocks[b];
+                long[] out = liveOut[b];
+                for (int k = 0; k < blk.nSuccs; k++)
+                {
+                    long[] in = liveIn[index[blk.succs[k].id]];
+                    for (int w = 0; w < words; w++)
+                    {
+                        out[w] |= in[w];
+                    }
+                }
+                long[] live = out.clone();
+                for (int i = blk.n - 1; i >= 0; i--)
+                {
+                    step(blk.code[i], live, idx);
+                }
+                for (int w = 0; w < words; w++)
+                {
+                    if (live[w] != liveIn[b][w])
+                    {
+                        liveIn[b][w] = live[w];
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (int b = 0; b < f.nBlocks; b++)
+        {
+            MBlock blk = f.blocks[b];
+            long[] live = liveOut[b].clone();
+            for (int i = blk.n - 1; i >= 0; i--)
+            {
+                MInstr x = blk.code[i];
+                if (x.clobbers != null)
+                {
+                    int bits = 0;
+                    for (int c = 0; c < nC; c++)
+                    {
+                        int v = vOf[c];
+                        if ((live[c >> 6] & (1L << (c & 63))) != 0 && !defines(x, v))
+                        {
+                            bits |= (f.vgc[v] & 3) << (2 * (f.loc[v] - 19));
+                        }
+                    }
+                    x.regMap = bits;
+                }
+                step(x, live, idx);
+            }
+        }
+    }
+
+    /** Backward transfer: kill what {@code x} defines, then add what it reads. */
+    private static void step(MInstr x, long[] live, int[] idx)
+    {
+        for (int d : x.defs)
+        {
+            int c = idx[d];
+            if (c >= 0)
+            {
+                live[c >> 6] &= ~(1L << (c & 63));
+            }
+        }
+        for (int u : x.uses)
+        {
+            int c = idx[u];
+            if (c >= 0)
+            {
+                live[c >> 6] |= 1L << (c & 63);
+            }
+        }
+    }
+
+    private static boolean defines(MInstr x, int v)
+    {
+        for (int d : x.defs)
+        {
+            if (d == v)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * Shrink-wrapping (O2-3). Saving the callee-saved registers in the prologue charges every invocation, also the
@@ -287,6 +430,7 @@ public final class A64Emit
         int words = f.nSlots + (saveLR ? 1 : 0) + nSaved;
         frameSize = words == 0 ? 0 : A64Enc.align16(words * 8);
         savedRegion();
+        registerLiveness();
         SlotLiveness sl = new SlotLiveness(f);
         if (frameSize >= 4096)
         {
@@ -364,6 +508,7 @@ public final class A64Emit
 
     private void one(MInstr x, MBlock next)
     {
+        curInstr = x;
         int op = x.op;
         int d = x.defs.length > 0 ? r(x.defs[0]) : -1;
         int a = x.uses.length > 0 ? r(x.uses[0]) : -1;
@@ -931,13 +1076,17 @@ public final class A64Emit
         if (nSites == siteSaved.length)
         {
             boolean[] g = new boolean[nSites * 2 + 16];
+            int[] rg = new int[nSites * 2 + 16];
             for (int i = 0; i < nSites; i++)
             {
                 g[i] = siteSaved[i];
+                rg[i] = siteRegs[i];
             }
             siteSaved = g;
+            siteRegs = rg;
         }
         siteSaved[nSites] = curSaved;
+        siteRegs[nSites] = regMap(curInstr);
         if (nSites == siteWord.length)
         {
             int[] sw = new int[nSites * 2];
@@ -1027,6 +1176,10 @@ public final class A64Emit
                     bits |= siteSaved[i] ? 1 << (i & 31) : 0;
                 }
                 cb.emit(bits);
+            }
+            for (int i = 0; i < nSites; i++)
+            {
+                cb.emit(siteRegs[i]);                  // O2-4b: the site's register map, a word per site
             }
         }
     }

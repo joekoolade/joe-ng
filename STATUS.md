@@ -4,6 +4,47 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT COMPILER ARC, INCREMENT O2-4: references and raw words in callee-saved registers -- exact register maps
+  (2026-11-28).** Option 2 of the two-step plan. Correct on every check; **no measurable Pi gain**.
+  - **What:**
+    - x19..x28 take any value of a non-leaf method: references, data references and raw words, not only ints,
+      floats and doubles.
+    - Each call site's GC map carries a REGISTER MAP after the saved bitmap: 2 bits per register, the GC types of
+      what is live in x19..x28 across the call.
+    - `StackRoots` tracks where each register's value lives as it walks a stack innermost out. It starts in the stopped
+      context (Magic.gc's save area, a switch frame at +152); at each opt frame it marks, forwards or pins the typed
+      registers there, then moves each register the frame saved into its save area.
+    - An opt frame the walk cannot place is scanned conservatively along with the locations it may have taken
+      over; so is every tracked location at a conservative tail.
+    - The unwind cells (copies outside any frame) are scanned conservatively: pinned in a minor collection, marked
+      in a full one.
+  - **4a first (raw words only, with BLANKET pins of every candidate word), superseded by 4b's exact maps.** 4a was
+    clean in 6 of 7 full virt runs and in every amplifier tried (28 parallel stress boots; `gcnursery=2`; a 1 MiB
+    nursery; both). One run showed heap corruption that nothing reproduced (BACKLOG).
+  - **The bug 4b found in itself: an interval is not liveness.** The first register maps typed a register by the
+    allocator's interval -- the HULL of a value's live range in layout order. An else-branch laid out between a
+    then-branch's def and the join is inside the hull, yet the value was never defined there; the register held the
+    caller's value (saved at entry), and the collector FORWARDED it as a reference.
+    - **Symptom:** a nursery block header overwritten at the same address (0x1ED65488) on every boot of one batch
+      image. It looked like timing (the batch alone passed) only because the "alone" run had 3 of its 23 probes.
+    - **Found by:** a deterministic single-boot image, then bisecting reference allocation by package, class pair
+      and class (`vm/Loader` with `java/lang/`), then reading the map rule.
+    - **Fixed** by dataflow liveness over the values in x19..x28 (as `SlotLiveness` always did for frame slots).
+    - **`OptDiff` now fails a map** that types a register still holding the caller's (random) entry value; a planted
+      over-live map is caught at once. A planted EMPTY map is 570 mismatches (its simulated collector moves the
+      references a map names).
+    - **A false lead on the way:** my corruption counter matched InflaterProbe's expected text "a corrupt block",
+      and briefly made main and the Baseline image look corrupt too.
+  - **Measured:**
+    - `OptDiff`: total instructions 42.82M (O2-3) -> **41.24M (-3.7%)**; per-method geomean 0.8044 -> 0.8278, 425
+      slower; code words grow by a word per site in methods with saves. 0 mismatches.
+    - QEMU virt **215/215**, and 215/215 under `nursery=1024` + `gcnursery=2`. raspi4b suite **`checked=160
+      mismatch=0`**, `collections=78`. A census run: 219 callee-saved values typed across ArenaChurnProbe's
+      collections, 0 at an unknown location.
+    - **Pi**, FrameBench defines against a same-session O2-3 control, three fresh boots each: **682 vs 677 ms --
+      level**; kernels inside the noise. The image is 54 KB larger. Why the -3.7% does not show is NOT measured; a
+      plausible reading is that the newly registered values sit mostly on paths the define does not run hot.
+
 - **OPT COMPILER ARC, INCREMENT O2-3: callee-saved registers for values that cannot hold an address -- Pi defines
   -6.5% (2026-11-27).** Pi-validated. Option 1 of the two-step plan (user decision 2026-11-27).
   - **What:**
