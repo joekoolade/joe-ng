@@ -170,7 +170,7 @@ final class OptTier
                 int gen;
                 try
                 {
-                    oc.inliner = INLINE ? new Leaves(cf, resolver, key) : null;
+                    oc.inliner = INLINE ? new Leaves(cf, resolver, key, syms) : null;
                     gen = oc.generateA64(syms, uninterruptible(cf), base, m.code.length);
                 }
                 catch (RuntimeException e)
@@ -347,8 +347,8 @@ final class OptTier
      *     running), or no class in its superclass chain has a {@code <clinit>} (invokestatic, and a lazily compiled
      *     callee's first call, would run one);</li>
      * <li>it is not interrupt code (a magic.Uninterruptible class, an onIrq ISR: they stay Baseline);</li>
-     * <li>it selects as a leaf, and -- from another class -- names nothing in its own constant pool, since the
-     *     caller's relocations resolve cp indexes against the CALLER's pool.</li>
+     * <li>it selects as a leaf. A callee from another class resolves its constant-pool operands through its own
+     *     class's symbols (MInstr.pool, O3-2a), which record into the caller's relocations.</li>
      * </ul>
      */
     private static final class Leaves implements compiler.opt.CalleeBodies
@@ -356,12 +356,14 @@ final class OptTier
         private final ClassFile cf;
         private final BaselineCompiler.ClassResolver resolver;
         private final String callerKey;
+        private final compiler.Symbols callerSyms;
 
-        Leaves(ClassFile cf, BaselineCompiler.ClassResolver resolver, String callerKey)
+        Leaves(ClassFile cf, BaselineCompiler.ClassResolver resolver, String callerKey, compiler.Symbols callerSyms)
         {
             this.cf = cf;
             this.resolver = resolver;
             this.callerKey = callerKey;
+            this.callerSyms = callerSyms;
         }
 
         public compiler.opt.MFunc leafBody(int cp, boolean hasReceiver)
@@ -402,8 +404,9 @@ final class OptTier
             {
                 return null;
             }
-            compiler.opt.A64Select sel = new compiler.opt.A64Select(oc.graph(),
-                    BaselineCompiler.writerSymbols(ccf, resolver), false);
+            // O3-2a: a callee from another class resolves through ITS pool, recording into the caller's relocations
+            compiler.Symbols csyms = same ? callerSyms : BaselineCompiler.writerSymbols(ccf, resolver, callerSyms);
+            compiler.opt.A64Select sel = new compiler.opt.A64Select(oc.graph(), csyms, false);
             compiler.opt.MFunc g;
             try
             {
@@ -413,9 +416,13 @@ final class OptTier
             {
                 return null;
             }
-            if (g == null || sel.nonLeaf || (!same && namesPool(g)))
+            if (g == null || sel.nonLeaf)
             {
                 return null;
+            }
+            if (!same)
+            {
+                setPool(g, csyms);
             }
             inlinedCalls += 1;
             return g;
@@ -445,26 +452,20 @@ final class OptTier
             return true;                                     // an unresolvable super: assume it initializes
         }
 
-        /** Whether a body has an instruction whose aux is a constant-pool index of its own class. */
-        private static boolean namesPool(compiler.opt.MFunc g)
+        /** Mark every instruction of a cross-class body to resolve through that class's symbols. */
+        private static void setPool(compiler.opt.MFunc g, compiler.Symbols pool)
         {
             for (int b = 0; b < g.nBlocks; b++)
             {
                 compiler.opt.MBlock blk = g.blocks[b];
                 for (int i = 0; i < blk.n; i++)
                 {
-                    int op = blk.code[i].op;
-                    if (op == compiler.opt.A64Select.STATICADDR || op == compiler.opt.A64Select.LDCSTR
-                        || op == compiler.opt.A64Select.LDCCLASS || op == compiler.opt.A64Select.TYPEADDR
-                        || op == compiler.opt.A64Select.DESCADDR || op == compiler.opt.A64Select.TIBSTORE
-                        || op == compiler.opt.A64Select.TAGUNBOXED
-                        || (op == compiler.opt.A64Select.TAGARRAY && blk.code[i].imm != 0))
+                    if (blk.code[i].pool == null)
                     {
-                        return true;
+                        blk.code[i].pool = pool;
                     }
                 }
             }
-            return false;
         }
     }
 

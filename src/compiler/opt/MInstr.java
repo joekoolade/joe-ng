@@ -58,6 +58,11 @@ public final class MInstr
     public boolean pinned;
     /** O2-4b, a call or poll: the GC types of what x19..x28 hold live across it (A64Emit's register map). */
     public int regMap;
+    /**
+     * O3-2a: the symbols {@link #aux} is resolved through when it names a constant-pool entry -- an inlined
+     * callee's own class -- or null for the method's own.
+     */
+    public compiler.Symbols pool;
     /** Linear position, set by {@link Liveness}: uses read at 4*index, clobbers at +1..+2, defs written at +3. */
     public int pos;
 

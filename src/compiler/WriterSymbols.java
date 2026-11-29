@@ -93,12 +93,19 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
 
     // The six relocation lists, bundled (a fresh WriterSymbols per method, so no
     // defensive copy needed). The driver reads them back through relocations().
-    private final BaselineCompiler.Relocations relocs = new BaselineCompiler.Relocations();
+    private final BaselineCompiler.Relocations relocs;
 
     WriterSymbols(ClassFile cf, BaselineCompiler.ClassResolver resolver)
     {
+        this(cf, resolver, new BaselineCompiler.Relocations());
+    }
+
+    /** O3-2a: an inlined callee's symbols, recording into the CALLER's relocations (one code buffer). */
+    WriterSymbols(ClassFile cf, BaselineCompiler.ClassResolver resolver, BaselineCompiler.Relocations relocs)
+    {
         this.cf = cf;
         this.resolver = resolver;
+        this.relocs = relocs;
     }
 
     BaselineCompiler.Relocations relocations() { return relocs; }

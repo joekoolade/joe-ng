@@ -54,6 +54,15 @@ final class OptShapes
         return null;
     }
 
+    /** O3-2a: inlined leaves from another class that read and write their own statics and load a literal. */
+    static long shapeCrossPool(int x)
+    {
+        int a = OptShapesPool.bump(x);
+        long t = OptShapesPool.add(a + 3L);
+        Object s = OptShapesPool.name();
+        return t + a + use(s);
+    }
+
     /** Nested try ranges with different handlers, and a finally. */
     static int shapeNested(int x)
     {
