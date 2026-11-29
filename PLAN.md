@@ -5196,6 +5196,8 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   frame or link register (readLR, readSP, saveCalleeSaved, unwind, gc), with a depth limit and a growth budget.
   Callees with handlers stay excluded (a throw reaches the caller's handlers at the call's bci, as the callee's
   frame would have); GC maps need nothing, and `getCallerClass` answers 0 for image code either way.
+  **a** #657, **b** #658, **c** (2026-11-29): on by default; an inlined callee stays compiled (the image's method
+  set must not depend on inlining: stashed addresses); OptDiff runs inlined callees that call. Pi level.
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

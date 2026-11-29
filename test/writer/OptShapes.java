@@ -63,6 +63,25 @@ final class OptShapes
         return t + a + use(s);
     }
 
+    /** O3-2c: inlined callees that call and throw, inside a try: the caller's handler covers their code. */
+    static int shapeInlinedThrow(int x)
+    {
+        int a = x;
+        try
+        {
+            a = OptShapesPool.check(x - 3) + OptShapesPool.twice(a);
+        }
+        catch (IllegalStateException e)
+        {
+            a = g(2) + a;
+        }
+        finally
+        {
+            a = a + g(3);                                    // a catch-all range: taken whatever the type test says
+        }
+        return a + OptShapesPool.check(a & 0xFF);
+    }
+
     /** Nested try ranges with different handlers, and a finally. */
     static int shapeNested(int x)
     {

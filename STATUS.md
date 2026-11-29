@@ -4,6 +4,40 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT COMPILER ARC, INCREMENT O3-2c: inlining callees that call, on by default (2026-11-29).**
+  - **What:** `OptTier.INLINE_CALLS` defaults on (`JOENG_OPT_INLINE_CALLS=0` turns it off). Rules as O3-2b: not
+    a Throwable's constructor, depth 1. Debug aids: `JOENG_OPT_INLINE_CALLS_KEYS` (caller-key prefixes) and
+    `JOENG_OPT_INLINE_CALLS_HASH=lo-hi` (caller-key hash range) restrict which callers inline callees that call;
+    `JOENG_OPT_INLINES=1` lists every site.
+  - **The bug: inlining changed WHICH METHODS THE IMAGE HOLDS.** The writer's worklist follows call relocations,
+    and an inlined call has none -- so a callee reached only through it was never compiled. That is fatal where a
+    dead call exists precisely to compile a method whose ADDRESS the writer stashes: `installFaultVectors`'
+    `nativeMissing(-1)` (-> `nativeMissingAddr`, the target of every minted missing-native thunk) and
+    `WlanPoll.rxTask` (-> `netRxTaskAddr`, the Pi's WiFi receive task). With `nativeMissingAddr` 0, a VarHandle
+    `set` on a final static trapped (`VIRTUALRESOLVE FAILED ...FieldStaticReadOnly.set`) instead of throwing
+    UnsupportedOperationException (LazyVarHandleProbe), and NativeMissingProbe's batch HUNG. The writer said so --
+    `helper-stash MISS` -- in a build log nobody read. Fix: an inlined call keeps its callee reachable
+    (`OptTier.INLINED_CALLEES` feeds the worklist), so the image's method set no longer depends on inlining.
+    This was already true of O3-1's leaves: the default image holds **93 methods it had been dropping** (2292 ->
+    2385 built), which also sat outside the baked-method link table the metal loader uses.
+  - **How it was found:** OptDiff (below) passed the whole image with the gate on, which pointed away from code
+    generation. A caller-key hash bisect on virt (23 boots, `LazyVarHandleProbe` solo) named ONE caller,
+    `vm/VM.installFaultVectors()V`, and its one non-leaf inline, `VM.nativeMissing`.
+  - **OptDiff runs inlined callees that call:** Baseline's nested run of an inlined callee looks its calls up in
+    the CALLEE's relocations and bytecode (`Callee.Ctx`); a collection there moves the references of both frames
+    (the callee's at its site, the caller's at the call); a throw from it ends the nested run and is unwound in the
+    caller's frame at the call. The opt side resolves a dispatch inside an inline range through that site's
+    callee pool. No simulated throw from a call inside inlined code (neither side). New shape
+    `shapeInlinedThrow` (OptShapesPool.check throws, .twice calls, inside a try with a finally): a planted
+    "inlined blocks lose the caller's handler coverage" is a MISMATCH; the image corpus alone had passed it.
+  - **Measured:** image 40.19 -> 40.60 MB (+1.0%) for ~1400 more sites (`nonLeaf=2838` over both passes).
+    `make test` OptDiff 2360 methods, 0 mismatches, 17/17 shapes, geomean 0.7861. QEMU virt **216/216**, and
+    216/216 under `nursery=1024` + `gcnursery=2`; raspi4b suite **`checked=160 mismatch=0`**, `collections=78`.
+    **Pi, LEVEL:** FrameBench against a same-session main control, three fresh boots each -- defines 657-671 ms
+    against 656-668 (median 670 vs 664), every kernel level (interface dispatch is bimodal 25/52 ms in BOTH arms).
+    Build cb0e6b8b83b105fc. The gain is not on this benchmark; what this increment buys is correctness of the
+    image's method set and the tier's ability to inline across calls at all.
+
 - **OPT COMPILER ARC, INCREMENT O3-2b: stack traces through inlined code (2026-11-29).**
   - **What:**
     - Every inlined instruction carries its INLINE SITE and its bci in the callee (`MInstr.site`/`siteBci`); `bci`
