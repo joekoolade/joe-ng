@@ -127,6 +127,8 @@ final class OptTier
         }
         boolean first = seen.add(key);
         lastResolver = resolver;
+        INLINE_TABLES.remove(key);                           // replaced below when this compile installs
+        PC_BCI.remove(key);
         if (uninterruptible(cf) || m.name.equals("onIrq"))
         {
             // Interrupt code stays on Baseline: a magic.Uninterruptible class is the interrupt path, the scheduler
@@ -227,6 +229,20 @@ final class OptTier
                         if (LIST)
                         {
                             System.out.println("  opt: installed " + key + " (" + oc.words().length + " words)");
+                        }
+                    }
+                    PC_BCI.put(key, oc.pcBci());
+                    InlineTable it = inlineTable(cf, m, oc);
+                    if (it != null)
+                    {
+                        INLINE_TABLES.put(key, it);
+                        if (first && System.getenv("JOENG_OPT_INLINES") != null)
+                        {
+                            for (int s = 0; s < it.name().length; s++)
+                            {
+                                System.out.println("  opt: inline " + key + " <- " + it.name()[s] + " (line "
+                                                   + it.callLine()[s] + ", parent " + it.parent()[s] + ")");
+                            }
                         }
                     }
                     return new CompiledMethod(oc.words(), BaselineCompiler.relocationsOf(syms), oc.frameSize(),
@@ -335,6 +351,98 @@ final class OptTier
     /** The largest callee inlined, in bytecode bytes (HotSpot's MaxInlineSize). */
     static final int INLINE_MAX = 35;
     private static long inlinedCalls;
+    /** O3-2b: also inline callees that CALL (JOENG_OPT_INLINE_CALLS=1, off by default until O3-2c). */
+    static final boolean INLINE_CALLS = "1".equals(System.getenv("JOENG_OPT_INLINE_CALLS"));
+    private static long inlinedNonLeaf;
+
+    /**
+     * O3-2b, per installed method key: its inline table, or absent when nothing was inlined. Each compile of a key
+     * replaces its entry, so it describes the words the writer installed last (as the line table does).
+     */
+    static final java.util.HashMap<String, InlineTable> INLINE_TABLES = new java.util.HashMap<>();
+    /**
+     * Per installed opt method key: its {word, bci} map in code order, which its line table is built from.
+     * bcToWord cannot give it: it is in bci order, and an opt layout puts blocks out of bci order (a switch's
+     * cases), so its monotone filter dropped entries and a pc took an earlier case's line (List.of: 1165 for 1171).
+     */
+    static final java.util.HashMap<String, int[]> PC_BCI = new java.util.HashMap<>();
+
+    /** An inlined callee's identity: a class and one of its methods (MFunc.callee). */
+    record Callee(ClassFile cf, ClassFile.Method m)
+    {
+        String symbol()
+        {
+            return cf.thisClassName() + "." + m.name;
+        }
+
+        String source()
+        {
+            String s = cf.sourceFile();
+            return s == null ? "" : s;
+        }
+    }
+
+    /**
+     * O3-2b: the writer's form of an opt method's inline metadata, its source lines resolved. Per site: the callee's
+     * {@code owner/Class.method} and source file, its parent site (-1: the method itself) and the line of the call
+     * in that parent. Per range: words [start, end), the innermost site they came from, and the line there.
+     */
+    record InlineTable(String[] name, String[] source, int[] parent, int[] callLine,
+                       int[] start, int[] end, int[] site, int[] line)
+    {
+    }
+
+    private static final byte[] LNT = "LineNumberTable".getBytes();
+
+    /** The source line of {@code bci} in {@code m}, or -1 (no table). */
+    static int lineOf(ClassFile cf, ClassFile.Method m, int bci)
+    {
+        if (m.code == null || m.codeBodyOff < 0 || bci < 0)
+        {
+            return -1;
+        }
+        int lnt = classfile.ClassReader.lineNumberTableOff(cf.bytes(), cf.cpOff(), m.codeBodyOff, LNT);
+        return lnt < 0 ? -1 : classfile.ClassReader.lineForBci(cf.bytes(), lnt, bci);
+    }
+
+    /** The table for what {@code oc} just emitted for {@code m}, or null when it inlined nothing. */
+    static InlineTable inlineTable(ClassFile cf, ClassFile.Method m, compiler.opt.OptCompiler oc)
+    {
+        compiler.opt.OptCompiler.InlineRanges r = oc.inline();
+        if (r == null || r.nSites == 0)
+        {
+            return null;
+        }
+        int ns = r.nSites;
+        String[] name = new String[ns];
+        String[] source = new String[ns];
+        int[] parent = new int[ns];
+        int[] callLine = new int[ns];
+        for (int s = 0; s < ns; s++)
+        {
+            Callee c = (Callee) r.siteCallee[s];
+            name[s] = c.symbol();
+            source[s] = c.source();
+            parent[s] = r.siteParent[s];
+            callLine[s] = parent[s] < 0 ? lineOf(cf, m, r.siteCallBci[s])
+                                        : lineOf(((Callee) r.siteCallee[parent[s]]).cf(),
+                                                 ((Callee) r.siteCallee[parent[s]]).m(), r.siteCallBci[s]);
+        }
+        int n = r.n;
+        int[] start = new int[n];
+        int[] end = new int[n];
+        int[] site = new int[n];
+        int[] line = new int[n];
+        for (int k = 0; k < n; k++)
+        {
+            Callee c = (Callee) r.siteCallee[r.site[k]];
+            start[k] = r.start[k];
+            end[k] = r.end[k];
+            site[k] = r.site[k];
+            line[k] = lineOf(c.cf(), c.m(), r.bci[k]);
+        }
+        return new InlineTable(name, source, parent, callLine, start, end, site, line);
+    }
 
     /**
      * The writer's {@link compiler.opt.CalleeBodies}: resolve a direct call's Methodref, and offer the callee's
@@ -416,16 +524,53 @@ final class OptTier
             {
                 return null;
             }
-            if (g == null || sel.nonLeaf)
+            if (g == null || (sel.nonLeaf && !(INLINE_CALLS && callsOk(ccf, m))))
             {
                 return null;
             }
+            g.callee = new Callee(ccf, m);
             if (!same)
             {
                 setPool(g, csyms);
             }
             inlinedCalls += 1;
+            if (sel.nonLeaf)
+            {
+                inlinedNonLeaf += 1;
+            }
             return g;
+        }
+
+        /**
+         * O3-2b: whether a callee that calls may be inlined. Not a Throwable's constructor: a trace's capture
+         * drops the exception's constructor FRAMES (Loader's frame classifier), and an inlined one would leave
+         * its element in the caller's frame. (A callee that reads its own frame -- sp, the link register,
+         * getCallerClass -- never gets here: the opt tier rejects those intrinsics.)
+         */
+        private boolean callsOk(ClassFile c, ClassFile.Method m)
+        {
+            return !(m.name.equals("<init>") && isThrowable(c));
+        }
+
+        private boolean isThrowable(ClassFile c)
+        {
+            ClassFile k = c;
+            int guard = 0;
+            while (k != null && guard < 32)
+            {
+                if (k.thisClassName().equals("java/lang/Throwable"))
+                {
+                    return true;
+                }
+                String sup = k.superClassName();
+                if (sup == null)
+                {
+                    return false;
+                }
+                k = resolver.resolve(sup);
+                guard += 1;
+            }
+            return true;                                     // unresolvable: assume it is
         }
 
         private boolean clinitInChain(ClassFile c)
@@ -491,7 +636,7 @@ final class OptTier
           .append(" interrupt=").append(interruptSkipped)
           .append(" deadCode=").append(deadRemoved).append(" reloadsReused=").append(reloadsReused)
           .append(" homesShared=").append(homesShared)
-          .append(" inlined=").append(inlinedCalls);
+          .append(" inlined=").append(inlinedCalls).append(" nonLeaf=").append(inlinedNonLeaf);
         for (int i = 1; i < byReason.length; i++)
         {
             if (byReason[i] > 0)

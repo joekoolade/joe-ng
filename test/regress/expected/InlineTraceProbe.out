@@ -1,0 +1,27 @@
+Locale.getDefault(null): java.lang.NullPointerException
+  java.util.Objects.requireNonNull:220
+  java.util.Locale.getDefault:1090
+  InlineTraceProbe.lambda$main$0:32
+StackTraceElement(no class): java.lang.NullPointerException
+  java.util.Objects.requireNonNull:246
+  java.lang.StackTraceElement.<init>:166
+  InlineTraceProbe.lambda$main$1:33
+StackTraceElement(no method): java.lang.NullPointerException
+  java.util.Objects.requireNonNull:246
+  java.lang.StackTraceElement.<init>:167
+  InlineTraceProbe.lambda$main$2:34
+List.of({null}): java.lang.NullPointerException
+  java.util.Objects.requireNonNull:220
+  java.util.ImmutableCollections$List12.<init>:571
+  java.util.List.of:1171
+  InlineTraceProbe.lambda$main$3:36
+List.of({1, null}): java.lang.NullPointerException
+  java.util.Objects.requireNonNull:220
+  java.util.ImmutableCollections$List12.<init>:579
+  java.util.List.of:1173
+  InlineTraceProbe.lambda$main$4:37
+ArrayList.forEach(null): java.lang.NullPointerException
+  java.util.Objects.requireNonNull:220
+  java.util.ArrayList.forEach:1607
+  InlineTraceProbe.lambda$main$5:39
+InlineTraceProbe done

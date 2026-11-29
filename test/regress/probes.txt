@@ -68,6 +68,7 @@ ConcatUtf16Probe
 ConnectFailProbe
 CtorChainTraceProbe
 DeepTraceProbe
+InlineTraceProbe
 InvokeGapProbe
 ThrowableStockProbe
 ConstantDescOrderProbe

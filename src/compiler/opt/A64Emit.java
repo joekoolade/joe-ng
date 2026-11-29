@@ -56,6 +56,19 @@ public final class A64Emit
     /** Spill slots [0, nHomes) are the homes (writer.OptDiff checks what the map says they hold). */
     public int nHomes;
     public int[] bcToWord;
+    /**
+     * The code-order bci map: {@code pcBci[2k]} is a word where the bytecode offset changes to {@code pcBci[2k+1]}.
+     * Unlike {@link #bcToWord} (bci order, made monotone), it is exact when blocks are laid out out of bci order --
+     * a switch's cases -- which is what an opt method's line table is built from.
+     */
+    public int[] pcBci = new int[16];
+    public int nPcBci;
+    /** O3-2b, the inline ranges: words [rStart, rEnd) came from inline site rSite at its callee's bci rBci. */
+    public int[] rStart = new int[8];
+    public int[] rEnd = new int[8];
+    public int[] rSite = new int[8];
+    public int[] rBci = new int[8];
+    public int nRanges;
     /** Set when a branch did not reach (the method falls back to Baseline). */
     public boolean failed;
 
@@ -482,7 +495,22 @@ public final class A64Emit
                     bcToWord[x.bci] = cb.wordCount();
                 }
                 liveOutSlots = after[i];
+                int w0 = cb.wordCount();
                 one(x, next);
+                if (x.bci >= 0 && cb.wordCount() > w0 && (nPcBci == 0 || pcBci[2 * nPcBci - 1] != x.bci))
+                {
+                    if (2 * nPcBci == pcBci.length)
+                    {
+                        pcBci = grow(pcBci, pcBci.length * 2);
+                    }
+                    pcBci[2 * nPcBci] = w0;
+                    pcBci[2 * nPcBci + 1] = x.bci;
+                    nPcBci += 1;
+                }
+                if (x.site >= 0 && cb.wordCount() > w0)
+                {
+                    inlineRange(w0, cb.wordCount(), x.site, x.siteBci);
+                }
             }
         }
         int end = cb.wordCount();
@@ -499,6 +527,40 @@ public final class A64Emit
             emitMap();
         }
         return cb.toWords();
+    }
+
+    /** Extend the last inline range when this one continues it, or open a new one. */
+    private void inlineRange(int from, int to, int site, int bci)
+    {
+        int k = nRanges - 1;
+        if (k >= 0 && rEnd[k] == from && rSite[k] == site && rBci[k] == bci)
+        {
+            rEnd[k] = to;
+            return;
+        }
+        if (nRanges == rStart.length)
+        {
+            int m = nRanges * 2;
+            rStart = grow(rStart, m);
+            rEnd = grow(rEnd, m);
+            rSite = grow(rSite, m);
+            rBci = grow(rBci, m);
+        }
+        rStart[nRanges] = from;
+        rEnd[nRanges] = to;
+        rSite[nRanges] = site;
+        rBci[nRanges] = bci;
+        nRanges += 1;
+    }
+
+    private static int[] grow(int[] a, int m)
+    {
+        int[] b = new int[m];
+        for (int i = 0; i < a.length; i++)
+        {
+            b[i] = a[i];
+        }
+        return b;
     }
 
     private int r(int v)

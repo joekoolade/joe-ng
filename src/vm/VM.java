@@ -3682,7 +3682,7 @@ public final class VM
     static long frameCount;
     static Address localTable;                // parallel {codeStart, codeEnd, gcMapWord} for IMAGE methods
     static long localCount;
-    static long imageSymTable, imageSymCount; // stack-trace symbols: {codeStart, codeEnd, nameAddr, srcAddr, lineAddr}
+    static long imageSymTable, imageSymCount; // stack-trace symbols: {codeStart, codeEnd, nameAddr, srcAddr, lineAddr, inlineAddr}
 
     // [start, end) of Loader.launchMain's image code, filled by the writer. A launched program's bottom frame
     // is main(), and its return address lands in here: a stack trace stops at that frame, as on a JVM, instead

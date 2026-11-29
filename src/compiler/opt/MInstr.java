@@ -63,6 +63,11 @@ public final class MInstr
      * callee's own class -- or null for the method's own.
      */
     public compiler.Symbols pool;
+    /** O3-2b: the inline site (an index into {@link MFunc#siteCallee}) this instruction came from, or -1: the
+     *  method's own. {@link #bci} stays the CALLER's (the root call's) bci, for the line table and handlers. */
+    public int site = -1;
+    /** O3-2b: with {@link #site}, the bytecode offset in that site's callee. */
+    public int siteBci = -1;
     /** Linear position, set by {@link Liveness}: uses read at 4*index, clobbers at +1..+2, defs written at +3. */
     public int pos;
 
