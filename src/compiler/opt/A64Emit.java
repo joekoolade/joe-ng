@@ -509,6 +509,7 @@ public final class A64Emit
     private void one(MInstr x, MBlock next)
     {
         curInstr = x;
+        compiler.Symbols syms = x.pool != null ? x.pool : this.syms;    // O3-2a: an inlined callee's own pool
         int op = x.op;
         int d = x.defs.length > 0 ? r(x.defs[0]) : -1;
         int a = x.uses.length > 0 ? r(x.uses[0]) : -1;

@@ -4,6 +4,22 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT COMPILER ARC, INCREMENT O3-2a: an inlined callee resolves through its own constant pool (2026-11-29).**
+  The enabler for non-leaf inlining (O3-2c), whose callees' calls name their own pool.
+  - **What:** `MInstr.pool` names the `Symbols` an instruction's constant-pool operand resolves through (null: the
+    method's own). `OptTier.Leaves` selects a cross-class callee with that class's writer symbols, built over the
+    CALLER's relocation lists (`BaselineCompiler.writerSymbols(cf, resolver, into)`), and marks the body's
+    instructions; `Inliner` copies the field and `A64Emit` resolves each instruction through it. O3-1's rule that
+    a cross-class callee name nothing in its own pool is gone.
+  - **Test:** `OptShapes.shapeCrossPool` inlines three leaves of `OptShapesPool` that read and write their own
+    statics and load a string literal. OptDiff's image corpus had NO such site (the image has 28, in two passes),
+    so a planted "resolve through the caller's pool" passed it; with the shape the plant fails `make test` (the
+    shape is declined: the caller's cp index is not a Fieldref).
+  - **Measured:** inlined 1608 -> 1618; installed 2254 -> 2250 and built 2296 -> 2292 -- four more leaves inlined
+    everywhere leave the image, and the declined list is identical to main's. `make test` 0 mismatches (2266
+    methods, 16 of 16 shapes); QEMU virt **215/215**. **Pi** (sanity, no same-session control): boots, FrameBench
+    checks all match, defines 649-660 ms on three fresh boots. Build 8f3693471d25c7e9.
+
 - **OPT COMPILER ARC, INCREMENT O3-1: inlining leaf callees -- Pi defines -3.3% (2026-11-28).** Pi-validated.
   - **What:** `compiler.opt.Inliner`, on the machine IR right after selection. A direct call (invokestatic, or
     invokespecial, which is non-virtual by definition) whose callee selects as a LEAF is replaced by the callee's

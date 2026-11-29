@@ -110,6 +110,17 @@ public final class BaselineCompiler
         return s;
     }
 
+    /**
+     * O3-2a: symbols for {@code cf}'s constant pool that record their relocations into {@code into}'s, so an
+     * inlined callee's instructions resolve against ITS pool and land in the caller's relocation lists.
+     */
+    public static Symbols writerSymbols(ClassFile cf, ClassResolver resolver, Symbols into)
+    {
+        WriterSymbols s = new WriterSymbols(cf, resolver, ((WriterSymbols) into).relocations());
+        s.setYieldPolls(true);
+        return s;
+    }
+
     /** The relocation records a {@link #writerSymbols} instance collected (call sites, for now). */
     public static Relocations relocationsOf(Symbols s)
     {

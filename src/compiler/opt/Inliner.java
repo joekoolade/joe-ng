@@ -228,6 +228,7 @@ public final class Inliner
         c.aux = y.aux;
         c.keys = y.keys;
         c.pinned = y.pinned;
+        c.pool = y.pool;
         c.bci = bci;
         if (y.targets != null)
         {

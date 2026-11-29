@@ -5189,6 +5189,13 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   poll, allocation or throw: never on a walked stack, so no inline metadata), up to 35 bytes, with no class init
   skipped. Pi defines -3.3%. Next: non-leaf callees, which need inline frames in the unwinder, stack traces and
   caller-sensitive lookups.
+- **O3-2 (2026-11-29): non-leaf callees**, in three steps: **a** an inlined instruction resolves through its own
+  class's pool (`MInstr.pool`); **b** an inline table per opt method, (pc range, callee, line in the parent, parent
+  site), behind a sixth word in the image symbol entry, expanded by `frameToElement`, `traceWalk` and
+  `printFrameAt` so traces show inlined frames exactly; **c** callees that call, never ones that read their own
+  frame or link register (readLR, readSP, saveCalleeSaved, unwind, gc), with a depth limit and a growth budget.
+  Callees with handlers stay excluded (a throw reaches the caller's handlers at the call's bci, as the callee's
+  frame would have); GC maps need nothing, and `getCallerClass` answers 0 for image code either way.
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like
