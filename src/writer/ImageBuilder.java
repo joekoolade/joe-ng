@@ -409,6 +409,18 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
                 var cs = _r1.get(_ri1);
                 worklist.add(cs.calleeKey());
             }
+            // O3-2c: a call the opt tier inlined keeps its callee reachable. Inlining must not change which
+            // methods the image holds: a dead call can be the ONLY thing compiling a method whose address the
+            // writer stashes (installFaultVectors' nativeMissing(-1) -> nativeMissingAddr, WlanPoll.rxTask ->
+            // netRxTaskAddr), and the baked-method link table offers the metal loader what is compiled.
+            String[] inl = OptTier.INLINED_CALLEES.get(k);
+            if (inl != null)
+            {
+                for (String ik : inl)
+                {
+                    worklist.add(ik);
+                }
+            }
             var _r2 = cm.relocs().strRefs();
             for (int _ri2 = 0; _ri2 < _r2.size(); _ri2++)
             {

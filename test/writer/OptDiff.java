@@ -189,8 +189,8 @@ public final class OptDiff implements OptTier.Diff
                 cb.entryRegs[i] = v;
                 co.entryRegs[i] = v;
             }
-            boolean okB = eb.run(patched(baseline), base, 200_000);
-            boolean okO = eo.run(patched(opt), base, 200_000);
+            boolean okB = eb.run(patched(baseline), base, STEP_BUDGET);
+            boolean okO = eo.run(patched(opt), base, STEP_BUDGET);
             if (co.error != null || cb.error != null)
             {
                 mismatches += 1;
@@ -319,12 +319,14 @@ public final class OptDiff implements OptTier.Diff
 
         public void call(A64Emu e, int word)
         {
-            String key = byWord.get(word);
-            if (key != null && inlined != null && inlined.contains(key))
+            // O3-2c: inside an inlined callee -- Baseline running its code nested, or the opt tier's inlined words
+            boolean inInlined = ctx != null || (oc != null && inlineSiteAt(word) >= 0);
+            String key = (ctx != null ? ctx.byWord : byWord).get(word);
+            if (ctx == null && key != null && inlined != null && inlined.contains(key))
             {
                 // O3-1: the opt tier inlined this call, so Baseline's must compute the real answer too -- run the
-                // callee's own Baseline code here, untraced and with no collection (the opt tier has no call there)
-                runInlined(e, key);
+                // callee's own Baseline code here; its own calls are simulated as the opt tier's are (O3-2c)
+                runInlined(e, key, word);
                 return;
             }
             boolean dispatch = false;
@@ -360,9 +362,19 @@ public final class OptDiff implements OptTier.Diff
                 e.x[0] = result('J', h);
                 return;
             }
-            if (!collect(e, word + 1))
+            boolean collected = ctx == null ? collect(e, cm, e.x[31], word + 1, true)
+                                            : collect(e, ctx.cm, e.x[31], word + 1, false)
+                                              && collect(e, cm, ctx.callerSp, ctx.callerRet, false);
+            if (!collected)
             {
                 e.unsupported = error;
+                return;
+            }
+            if (key.startsWith("vm/VMUnwind.unwind(") && ctx != null)
+            {
+                // the nested callee threw: end its run, and let runInlined search the caller's frame
+                ctx.exc = e.x[0];
+                e.redirect = A64Emu.THROWN;
                 return;
             }
             if (key.startsWith("vm/VMUnwind.unwind("))
@@ -392,7 +404,7 @@ public final class OptDiff implements OptTier.Diff
                 h = h * 0x100000001B3L ^ e.x[i];
             }
             trace = trace * 31 + h;
-            if (throwing && !HELPERS.contains(key) && ((h >>> 23) & 7) == 0)
+            if (throwing && !inInlined && !HELPERS.contains(key) && ((h >>> 23) & 7) == 0)
             {
                 // ... and a callee throws: the unwinder searches this frame at the call (return address - 4)
                 long exc = 0x4800_0000L + 8L * ((h >>> 3) & 0xFFFFF);
@@ -499,15 +511,81 @@ public final class OptDiff implements OptTier.Diff
         /** The callees the opt tier inlined into this method (Baseline's simulation runs them for real). */
         java.util.Set<String> inlined;
 
-        private void runInlined(A64Emu e, String key)
+        /**
+         * O3-2c: Baseline is running an inlined callee's own code: its calls are looked up in ITS relocations and
+         * bytecode, and a collection there moves the references of both frames -- the callee's at its site, and
+         * the caller's at the call it is running for -- as the opt tier's one frame holds both.
+         */
+        private final class Ctx
+        {
+            CompiledMethod cm;
+            classfile.ClassFile cf;
+            classfile.ClassFile.Method m;
+            java.util.HashMap<Integer, String> byWord = new java.util.HashMap<>();
+            int callerRet;
+            long callerSp;
+            long exc;
+        }
+
+        Ctx ctx;
+
+        private void runInlined(A64Emu e, String key, int word)
         {
             int[] code = inlinedCode(key);
             long cbase = inlinedBase(key);
-            if (code == null || !e.nested(code, cbase, e.steps + 100_000))
+            Ctx c = new Ctx();
+            c.cm = INLINED_CM.get(key);
+            c.cf = INLINED_CF.get(key);
+            c.m = INLINED_METHOD.get(key);
+            c.callerRet = word + 1;
+            c.callerSp = e.x[31];
+            if (c.cm != null)
+            {
+                for (int i = 0; i < c.cm.relocs().callSites().size(); i++)
+                {
+                    var cs = c.cm.relocs().callSites().get(i);
+                    c.byWord.put(cs.wordIndex(), cs.calleeKey());
+                }
+            }
+            ctx = c;
+            boolean ran = code != null && e.nested(code, cbase, STEP_BUDGET);
+            ctx = null;
+            if (!ran && (code == null || e.unsupported != null))
             {
                 error = "inlined callee " + key + " could not be run" + (e.unsupported == null ? "" : ": " + e.unsupported);
                 e.unsupported = error;
+                return;
             }
+            if (!ran)
+            {
+                return;                                      // the run's budget ran out in there: the run ends unreturned
+            }
+            if (e.thrown)
+            {
+                // the callee threw and has no handler (an inlined callee has none): the exception leaves it at the
+                // call, and the caller's frame is searched there, as the opt tier's one frame is
+                e.thrown = false;
+                trace = trace * 31 + c.exc;
+                unwind(e, c.exc, c.callerRet - 1, c.callerSp);
+            }
+        }
+
+        /** The opt tier's inline site whose words hold {@code word}, or -1. */
+        private int inlineSiteAt(int word)
+        {
+            compiler.opt.OptCompiler.InlineRanges t = oc.inline();
+            if (t == null)
+            {
+                return -1;
+            }
+            for (int k = 0; k < t.n; k++)
+            {
+                if (word >= t.start[k] && word < t.end[k])
+                {
+                    return t.site[k];
+                }
+            }
+            return -1;
         }
 
         /** x19..x28 on entry (O2-3: the callee-saved contract), and the first breach seen. */
@@ -521,13 +599,20 @@ public final class OptDiff implements OptTier.Diff
         private String dispatchKey(int word)
         {
             int cp;
+            classfile.ClassFile pool = ctx != null ? ctx.cf : cf;
+            classfile.ClassFile.Method meth = ctx != null ? ctx.m : method;
             if (oc != null)
             {
                 cp = oc.dispatchCpAt(word);
+                int site = inlineSiteAt(word);
+                if (site >= 0)
+                {
+                    pool = ((OptTier.Callee) oc.inline().siteCallee[site]).cf();   // the inlined callee's pool
+                }
             }
             else
             {
-                int[] b2w = cm.bcToWord();
+                int[] b2w = (ctx != null ? ctx.cm : cm).bcToWord();
                 int bci = -1;
                 for (int i = 0; i < b2w.length; i++)
                 {
@@ -536,13 +621,13 @@ public final class OptDiff implements OptTier.Diff
                         bci = i;
                     }
                 }
-                int op = bci < 0 ? -1 : method.code[bci] & 0xFF;
+                int op = bci < 0 ? -1 : meth.code[bci] & 0xFF;
                 if (op != 0xB6 && op != 0xB9 && op != 0xB8)
                 {
                     return null;
                 }
-                cp = ((method.code[bci + 1] & 0xFF) << 8) | (method.code[bci + 2] & 0xFF);
-                if (op == 0xB8 && rawArgs(memberKey(cp)) < 0)
+                cp = ((meth.code[bci + 1] & 0xFF) << 8) | (meth.code[bci + 2] & 0xFF);
+                if (op == 0xB8 && rawArgs(memberKey(pool, cp)) < 0)
                 {
                     return null;                             // an invokestatic BLRs only as a Magic raw call
                 }
@@ -551,17 +636,21 @@ public final class OptDiff implements OptTier.Diff
             {
                 return null;
             }
-            return memberKey(cp);
+            return memberKey(pool, cp);
         }
 
-        private String memberKey(int cp)
+        private String memberKey(classfile.ClassFile pool, int cp)
         {
-            var r = cf.memberRef(cp);
+            var r = pool.memberRef(cp);
             return r.owner() + "." + r.name() + r.descriptor();
         }
 
         /** The simulated collection: move every reference the map says the frame at sp holds at this call. */
-        private boolean collect(A64Emu e, int retWord)
+        /**
+         * A simulated collection at the call returning to {@code retWord} of {@code cm}'s frame at {@code sp}: every
+         * reference its map names moves. {@code own}: the frame under test (home and register checks apply).
+         */
+        private boolean collect(A64Emu e, CompiledMethod cm, long sp, int retWord, boolean own)
         {
             int[] w = cm.words();
             int m = cm.gcMapWord();
@@ -592,7 +681,6 @@ public final class OptDiff implements OptTier.Diff
             int sw = w[m + 10 + 2 * site + 1];
             int bits = m + 10 + 2 * nSites + (sw & 0xFFFF) * bitWords;
             int live = Math.min((sw >>> 16) & 0xFF, nStk);
-            long sp = e.x[31];
             for (int s = 0; s < nLoc + live; s++)
             {
                 int t = (w[bits + (2 * s >> 5)] >>> (2 * s & 31)) & 3;
@@ -602,7 +690,7 @@ public final class OptDiff implements OptTier.Diff
                 }
                 long a = s < nLoc ? sp + locBase + 8L * s : sp + opBase + 8L * (s - nLoc);
                 long v = e.load(a, 8);
-                if (oc != null && s < oc.homeCount() && !e.stored().containsKey(a))
+                if (own && oc != null && s < oc.homeCount() && !e.stored().containsKey(a))
                 {
                     // the real collector would follow it: a home the map types as a reference that this run never
                     // wrote holds whatever the stack held before (what it holds once written may be anything a
@@ -620,7 +708,7 @@ public final class OptDiff implements OptTier.Diff
             // O2-4b: references the site's register map names in x19..x28 move too -- the collector rewrites them
             // where they are (a deeper frame's save area, the stopped context), and the callee restores them
             int mask = (w[m + 9] >>> 16) & 0x3FF;
-            if (mask != 0)
+            if (mask != 0 && own)
             {
                 int regMaps = m + 10 + 2 * nSites + w[m + 7] * bitWords + (nSites + 31) / 32;
                 int types = w[regMaps + site];
@@ -657,9 +745,14 @@ public final class OptDiff implements OptTier.Diff
         return keys;
     }
 
+    /** Instructions one run may execute, an inlined callee's included. */
+    private static final long STEP_BUDGET = 200_000;
+
     private static final java.util.Map<String, int[]> INLINED_CODE = new java.util.HashMap<>();
     private static final java.util.Map<String, CompiledMethod> INLINED_CM = new java.util.HashMap<>();
     private static final java.util.Map<String, Long> INLINED_BASE = new java.util.HashMap<>();
+    private static final java.util.Map<String, classfile.ClassFile> INLINED_CF = new java.util.HashMap<>();
+    private static final java.util.Map<String, classfile.ClassFile.Method> INLINED_METHOD = new java.util.HashMap<>();
 
     /** An inlined callee's Baseline code, patched as the methods under test are, at an address of its own. */
     private static int[] inlinedCode(String key)
@@ -684,6 +777,8 @@ public final class OptDiff implements OptTier.Diff
                     CompiledMethod c = new compiler.BaselineCompiler(ccf, OptTier.lastResolver).yieldPolls(true)
                                     .compileMethod(m, b, false);
                     INLINED_CM.put(key, c);
+                    INLINED_CF.put(key, ccf);
+                    INLINED_METHOD.put(key, m);
                     words = patched(c);
                 }
             }

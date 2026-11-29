@@ -129,6 +129,7 @@ final class OptTier
         lastResolver = resolver;
         INLINE_TABLES.remove(key);                           // replaced below when this compile installs
         PC_BCI.remove(key);
+        INLINED_CALLEES.remove(key);
         if (uninterruptible(cf) || m.name.equals("onIrq"))
         {
             // Interrupt code stays on Baseline: a magic.Uninterruptible class is the interrupt path, the scheduler
@@ -232,6 +233,13 @@ final class OptTier
                         }
                     }
                     PC_BCI.put(key, oc.pcBci());
+                    String[] ik = new String[oc.inlinedCps.length];
+                    for (int i = 0; i < ik.length; i++)
+                    {
+                        ClassFile.MemberRef mr = cf.memberRef(oc.inlinedCps[i]);
+                        ik[i] = mr.owner() + "." + mr.name() + mr.descriptor();
+                    }
+                    INLINED_CALLEES.put(key, ik);
                     InlineTable it = inlineTable(cf, m, oc);
                     if (it != null)
                     {
@@ -351,9 +359,41 @@ final class OptTier
     /** The largest callee inlined, in bytecode bytes (HotSpot's MaxInlineSize). */
     static final int INLINE_MAX = 35;
     private static long inlinedCalls;
-    /** O3-2b: also inline callees that CALL (JOENG_OPT_INLINE_CALLS=1, off by default until O3-2c). */
-    static final boolean INLINE_CALLS = "1".equals(System.getenv("JOENG_OPT_INLINE_CALLS"));
+    /** O3-2c: also inline callees that CALL (on by default; JOENG_OPT_INLINE_CALLS=0 turns it off for an A/B). */
+    static final boolean INLINE_CALLS = !"0".equals(System.getenv("JOENG_OPT_INLINE_CALLS"));
     private static long inlinedNonLeaf;
+    /** Bisecting aids for non-leaf inlining: caller-key prefixes (comma list), and a caller-key hash range lo-hi
+     *  over (hashCode & 0xFFFF). Unset: every caller. */
+    private static final String CALLS_KEYS = System.getenv("JOENG_OPT_INLINE_CALLS_KEYS");
+    private static final String CALLS_HASH = System.getenv("JOENG_OPT_INLINE_CALLS_HASH");
+
+    static boolean callerSelected(String key)
+    {
+        if (CALLS_KEYS != null)
+        {
+            boolean any = false;
+            for (String p : CALLS_KEYS.split(","))
+            {
+                if (key.startsWith(p))
+                {
+                    any = true;
+                }
+            }
+            if (!any)
+            {
+                return false;
+            }
+        }
+        if (CALLS_HASH != null)
+        {
+            int dash = CALLS_HASH.indexOf('-');
+            int lo = Integer.parseInt(CALLS_HASH.substring(0, dash));
+            int hi = Integer.parseInt(CALLS_HASH.substring(dash + 1));
+            int h = key.hashCode() & 0xFFFF;
+            return h >= lo && h < hi;
+        }
+        return true;
+    }
 
     /**
      * O3-2b, per installed method key: its inline table, or absent when nothing was inlined. Each compile of a key
@@ -366,6 +406,8 @@ final class OptTier
      * cases), so its monotone filter dropped entries and a pc took an earlier case's line (List.of: 1165 for 1171).
      */
     static final java.util.HashMap<String, int[]> PC_BCI = new java.util.HashMap<>();
+    /** O3-2c, per installed opt method key: the keys of the calls it inlined, which the writer still compiles. */
+    static final java.util.HashMap<String, String[]> INLINED_CALLEES = new java.util.HashMap<>();
 
     /** An inlined callee's identity: a class and one of its methods (MFunc.callee). */
     record Callee(ClassFile cf, ClassFile.Method m)
@@ -549,7 +591,7 @@ final class OptTier
          */
         private boolean callsOk(ClassFile c, ClassFile.Method m)
         {
-            return !(m.name.equals("<init>") && isThrowable(c));
+            return !(m.name.equals("<init>") && isThrowable(c)) && callerSelected(callerKey);
         }
 
         private boolean isThrowable(ClassFile c)

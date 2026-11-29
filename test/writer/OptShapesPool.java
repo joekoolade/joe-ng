@@ -41,4 +41,20 @@ final class OptShapesPool
     {
         return "pool";
     }
+
+    /** O3-2c: a callee that throws (allocation, athrow): inlined, its throw must reach the CALLER's handler. */
+    static int check(int x)
+    {
+        if (x < 0)
+        {
+            throw new IllegalStateException();
+        }
+        return x + 1;
+    }
+
+    /** O3-2c: a callee that calls (OptShapes.f is a placeholder answering a hash). */
+    static int twice(int x)
+    {
+        return OptShapes.f(x) + OptShapes.f(x + 1);
+    }
 }
