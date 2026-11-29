@@ -704,6 +704,34 @@ final class LazyCompiler
      * method, compile just it, install the fresh buffer into the TIB slot, and return it. Called only from
      * the trampoline (via the stashed address). Guarded so the writer's dead force-reference is a no-op.
      */
+    /** {@code lazylog=1} in /etc/init: print every lazy compile with its wall time (lock wait, nested pulls and
+     *  initializers included) -- which methods a program's first use compiles on the board, and what they cost. */
+    static boolean lazyLog;
+
+    /** Per entry: the name a captured-body entry's log line uses (found by its code in its class's context). */
+    private static int[] logNames;
+
+    private static void logLazy(int idx, long ticks)
+    {
+        Uart.write(Magic.bytes("lazy "));
+        if (lzTab[idx].reg >= 0 && ClassRegistry.clTab[lzTab[idx].reg] != null)
+        {
+            Loader.printNameAt(ClassRegistry.clTab[lzTab[idx].reg].base.toAddress(), ClassRegistry.clTab[lzTab[idx].reg].nameOff);
+        }
+        Uart.putc(0x2E);
+        int nameOff = lzTab[idx].nameOff != 0 ? lzTab[idx].nameOff
+                    : (logNames != null && idx < logNames.length ? logNames[idx] : 0);
+        Loader.printUtf8Capped(lzTab[idx].blob.plus(nameOff));
+        Loader.printUtf8Capped(lzTab[idx].blob.plus(lzTab[idx].descOff));
+        Uart.write(Magic.bytes(" us="));
+        VM.printDec((int) (ticks * 1_000_000L / Magic.readCNTFRQ_EL0()));
+        Uart.write(Magic.bytes(" once="));
+        VM.printDec(Loader.singleDone);
+        Uart.putc(0x2F);
+        VM.printDec(Loader.singleFellBack);
+        Uart.putc(0x0A);
+    }
+
     static long lazyCompile(int idx)
     {
         if (idx < 0 || lzTab == null || idx >= lzN)
@@ -731,6 +759,7 @@ final class LazyCompiler
         {
             return lzTab[idx].cache.toLong();                         // memoized: compile once, however many callers hit the stub
         }
+        long t0 = lazyLog ? Magic.readCNTPCT_EL0() : 0L;
         VM.loaderLock(VM.LOCK_LAZY);                                // SMP: the compile context is static -- one compiler at a time
         long done;
         try
@@ -753,6 +782,10 @@ final class LazyCompiler
             // as ordinary control flow. (That the lock is held across guest code at all violates the
             // invariant clinitEntryOf states and observes; this fixes the leak, not that.)
             VM.loaderUnlock();
+        }
+        if (lazyLog)
+        {
+            logLazy(idx, Magic.readCNTPCT_EL0() - t0);
         }
         if (done != 0L && !DynamicLinker.plausibleCode(Address.fromLong(done)))
         {
@@ -788,6 +821,14 @@ final class LazyCompiler
         int isSync;
         if (lzTab[idx].code != 0L)                           // genuine deferral: the body was captured, compile it
         {
+            if (lazyLog)
+            {
+                if (logNames == null || logNames.length < lzTab.length)
+                {
+                    logNames = new int[lzTab.length];
+                }
+                logNames[idx] = Loader.findNameByCode(lzTab[idx].code);   // the entry keeps no name: find it for the log
+            }
             code = lzTab[idx].code;
             len = lzTab[idx].codeLen;
             descOff = lzTab[idx].descOff;

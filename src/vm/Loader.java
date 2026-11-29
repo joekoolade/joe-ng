@@ -1143,8 +1143,12 @@ public final class Loader
             }
             i += 1;
         }
+        codeRootsDropped += codeRootN - kept;
         codeRootN = kept;
     }
+
+    /** Entries {@link #dropCodeRootsIn} has removed, ever: a window into the table taken before can only shift down. */
+    static long codeRootsDropped;
 
     /** Lazy-method count and the dispatch cell of entry {@code i} (0 if it has none), for CodeCompact. */
     static int lazyCount()
@@ -4208,6 +4212,104 @@ public final class Loader
         printUtf8Capped(gView != null ? gView.base.plus(gView.thisNameOff) : Address.zero());
     }
 
+    /** Off with {@code jit1=0} in /etc/init: every compile sizes, then emits (the two-pass path). */
+    static boolean singleCompile = true;
+    /** Compiles done once (relocatable), and those that fell back to the two passes. */
+    static int singleDone;
+    static int singleFellBack;
+
+    /**
+     * COMPILE ONCE, as HotSpot (a CodeBuffer with relocations, copied into an exact-size nmethod) and Jikes RVM (a
+     * position-independent baseline body) do. The two-pass path compiles at a dummy base to learn the size, then
+     * again at the real one -- under QEMU the sizing pass was about a quarter of a /run define's busy time. Here the
+     * body is compiled at base 0 with {@link JitFixups} recording what depends on the address (BL displacements,
+     * code-pc loads, code edges; Relocator sites as tagged offsets; code roots owned by a placeholder), the buffer is
+     * allocated at the exact size, and the fixups are applied.
+     *
+     * <p>Only for one method whose class already has its TIB ({@code compileReuseTib}: the lazy path), so nothing
+     * waits on this buffer's address. Answers false -- with every table it touched left as it found them -- when
+     * something read the base no fixup covers or a call cannot reach from the buffer; the caller then sizes and
+     * emits as before.
+     */
+    private static boolean compileOnce(int i)
+    {
+        int rcMark = Relocator.rcCount;
+        int rsMark = Relocator.rsCount;
+        long rootMark = codeRootN;
+        long droppedMark = codeRootsDropped;
+        long ownerBefore = codeRootOwner;
+        mBuf.set(i, JitFixups.SELF);                    // a call to itself resolves here, fixed at install
+        JitFixups fx = JitFixups.begin();
+        codeRootOwner = 1L;                             // a placeholder owner, never inside a swept range
+        Relocator.relocRecording = 1;
+        CompileResult r;
+        try
+        {
+            r = compileMethod(i, 0L, true, true);
+        }
+        finally
+        {
+            Relocator.relocRecording = 0;
+            fx.end();
+        }
+        int codeLen = r.gcMapWord != 0 ? r.gcMapWord : r.words.length;
+        long nb = 0L;
+        boolean ok = !lastBaseRead;
+        if (ok)
+        {
+            nb = Heap.allocCode(codeLen * 4).toLong();
+            ok = fx.install(r.words, nb);
+        }
+        long lo = rootMark - (codeRootsDropped - droppedMark);
+        if (lo < 0L)
+        {
+            lo = 0L;
+        }
+        if (!ok)
+        {
+            // back out: the Relocator sites and the placeholder roots name no buffer (the latter are harmless --
+            // owner 1 is never swept -- but are dropped so the table does not keep what this compile baked)
+            Relocator.rcCount = rcMark;
+            Relocator.rsCount = rsMark;
+            ownRoots(lo, 0L);
+            codeRootOwner = ownerBefore;
+            mBuf.set(i, 0L);
+            singleFellBack += 1;
+            return false;
+        }
+        Relocator.rebaseFrom(rcMark, rsMark, nb);
+        ownRoots(lo, nb);
+        codeRootOwner = ownerBefore;
+        mBuf.set(i, nb);
+        installCompiled(i, r);
+        singleDone += 1;
+        return true;
+    }
+
+    /** Give the placeholder-owned code roots from {@code lo} the owner {@code nb} (0: drop them). */
+    private static void ownRoots(long lo, long nb)
+    {
+        long kept = lo;
+        long k = lo;
+        while (k < codeRootN)
+        {
+            Address src = Address.fromLong(CODE_ROOTS + k * CODE_ROOT_ENTRY);
+            long owner = src.plus(8L).loadLong();
+            if (owner == 1L && nb == 0L)
+            {
+                k += 1;
+                continue;                               // dropped with the failed compile
+            }
+            Address dst = Address.fromLong(CODE_ROOTS + kept * CODE_ROOT_ENTRY);
+            dst.store(src.loadLong());
+            dst.plus(8L).store(owner == 1L ? nb : owner);
+            kept += 1;
+            k += 1;
+        }
+        codeRootsDropped += codeRootN - kept;
+        codeRootN = kept;
+    }
+
     /** {@code isSync} is MANDATORY rather than defaulted: dropping it compiles a synchronized method with no
      *  monitor, which is silent and is the exact bug ACC_SYNCHRONIZED support exists to fix. */
     static long compile(long code, int len, int descOff, int isStatic, int isSync)
@@ -4222,6 +4324,11 @@ public final class Loader
         {
             scanCallees(mCode[i], mLen[i]);
             i += 1;
+        }
+        if (singleCompile && compileReuseTib && mCount == 1 && mDefer[0] == 0 && compileOnce(0))
+        {
+            publishEmitted();
+            return mBuf.get(0);
         }
         i = 0;
         while (i < mCount)                              // place
@@ -5559,7 +5666,16 @@ public final class Loader
     /** Compile method {@code i} with the shared core: its A64 at {@code base}, plus what emitMethod installs. */
     private static CompileResult compileMethod(int i, long base)
     {
+        return compileMethod(i, base, base != 0L, false);
+    }
+
+    /** After a relocatable {@link #compileMethod}: something read the base that no fixup covers. */
+    private static boolean lastBaseRead;
+
+    private static CompileResult compileMethod(int i, long base, boolean real, boolean relocatable)
+    {
         Baseline b = new Baseline(gView.bytes, gView.cp, gView.cpTag, METAL_SYMBOLS);
+        b.setRelocatable(relocatable);
         // The exception_table follows the bytecode: u2 count, then {start,end,handler,
         // catch} u2s. catch=0 is a catch-all; else it's a Class cp index (as the writer's).
         long ex = mCode[i] + mLen[i];
@@ -5583,9 +5699,10 @@ public final class Loader
         // unless gcroots=0) or the gcmaps=1 shadow check -- and never in the sizing pass (base 0), which needs only
         // the code's length. The maps are about a fifth of the code; S2 kept them off by default because cores 1-3's
         // arenas were never collected, and S5a collects them.
-        b.setGcMaps(base != 0L && (StackRoots.on != 0 || GcMapShadow.on != 0));
+        b.setGcMaps(real && (StackRoots.on != 0 || GcMapShadow.on != 0));
         int[] words = b.compileBody(extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0,
                                     mLocals[i], base, false);
+        lastBaseRead = relocatable && b.baseRead();
         return new CompileResult(b, words, ec);
     }
 
@@ -5779,6 +5896,12 @@ public final class Loader
         CompileResult r = compileMethod(i, mBuf.get(i));    // real base -> resolved addresses
         Relocator.relocRecording = 0;
         codeRootOwner = 0L;
+        installCompiled(i, r);
+    }
+
+    /** Copy a compiled body into method {@code i}'s buffer and register its frame, lines and handlers. */
+    private static void installCompiled(int i, CompileResult r)
+    {
         int[] words = r.words;
         mLine.set(i, StackTrace.buildLineTable(i, r.bcToWord));       // stack-trace debug info (PC-offset -> source line)
         mSrc.set(i, StackTrace.sourceFileAddr());
