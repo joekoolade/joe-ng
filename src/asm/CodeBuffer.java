@@ -97,9 +97,21 @@ public final class CodeBuffer
         set(at + 1, A64Enc.movk(rd, (int) ((addr >>> 16) & 0xFFFF), 1));
     }
 
+    /**
+     * A RELOCATABLE compile (the board's JIT): the base is a placeholder 0 and address-dependent words are
+     * recorded and fixed after the buffer exists. Any read of the base or an absolute pc then sets
+     * {@link #baseRead} -- a use nobody routed through a fixup -- and the caller compiles the ordinary way.
+     */
+    public boolean relocatable;
+    public boolean baseRead;
+
     /** Absolute PC of the instruction at word index {@code i}. */
     public long pcAt(int i)
     {
+        if (relocatable)
+        {
+            baseRead = true;
+        }
         return base + (long) i * 4;
     }
 
@@ -120,6 +132,16 @@ public final class CodeBuffer
         return words[i];
     }
     public long base()
+    {
+        if (relocatable)
+        {
+            baseRead = true;
+        }
+        return base;
+    }
+
+    /** The base without flagging a relocatable compile: for statistics that only ask whether it is 0. */
+    public long baseRaw()
     {
         return base;
     }

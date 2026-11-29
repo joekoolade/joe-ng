@@ -4,6 +4,37 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **JIT: COMPILE ONCE, RELOCATABLE (2026-11-29).** The board's JIT compiled every method twice -- at a dummy
+  base to learn its size, then at the real one. A lazy single-method compile (the class's TIB already exists) now
+  compiles ONCE at base 0 and relocates on install, as HotSpot (CodeBuffer + relocations, copied into an exact
+  nmethod) and Jikes RVM (position-independent baseline code) do.
+  - **Where the time went (profiled first):** `lazylog=1` (new, /etc/init) prints every lazy compile. Defining
+    FrameBench's five classes through /run is ~990 lazy compiles of java.base methods the image does not hold --
+    the app class loader, the JCA provider list behind MessageDigest, VarHandle views, zip, charsets. That is why
+    O2/O3 never moved "defines": the opt tier only compiles the image. On raspi4b TCG (qprof, `OPT=` now passes
+    through) the sizing pass was ~8% of all samples beside the emit pass's ~10%.
+  - **What:** `JitFixups` (per compile; compiles nest) records, as word offsets, what depends on the address: BL
+    displacements (`MetalSymbols.emitBl`), code-pc loads (`codePc`) and code edges. Relocator call/static sites are
+    recorded as tagged offsets and rebased (`Relocator.rebaseFrom`); code roots get a placeholder owner (1, never
+    in a swept range) and are given the buffer after (`Loader.ownRoots`, window kept valid across prunes by
+    `codeRootsDropped`); a self-call resolves to a sentinel. `CodeBuffer.relocatable` flags any read of the base or
+    an absolute pc no fixup covers (`baseRead`), and that method falls back to the two passes -- an unrouted use
+    costs speed, never correctness. `jit1=0` in /etc/init forces the two passes.
+  - **Rejected on the way, measured:** an ESTIMATED buffer (16 words per bytecode byte + 96) trimmed after one
+    compile. First form: trimmed tails raised the code allocator's fit bound and every allocation then walked the
+    ~19,000-entry registry (80M steps per define, slower). Second form: the tails sat unused until a sweep --
+    the define took 10.5 MB of code arena instead of 3.9. Relocation needs no allocator change.
+  - **Measured (virt, no lazylog -- the log's own UART time inflated every earlier figure ~2.5x):** a /run define
+    of FrameBench, 4 runs each, **170-179 ms against 183-193 two-pass (-6%)**; 1,545 compiles done once, 0 fell
+    back; the code arena ends where it did. `make test` 0 mismatches (2380 methods). Virt regression 216/216,
+    GC-stressed (nursery 1024, `gcnursery=2`) 216/216; raspi4b demo suite `checked=160 mismatch=0`,
+    `collections=77`, no failure markers.
+  - **Pi (build 4b0e3371a0509ac3, OPT=all, three fresh boots):** FrameBench **defined 5 classes in 605 / 604 /
+    604 ms** against the main control (build 36b00ebd37ea38c9) **671 / 669 / 669 ms (-9.8%)**; runs 3243-3423 ms
+    against 3321-3395 (level). The control's first push did not come up within the 200 s trial window (board off
+    the network, no serial attached, cause unmeasured); after a power-cycle the same image pushed and booted in
+    29 s.
+
 - **OPT COMPILER ARC, INCREMENT O3-2c: inlining callees that call, on by default (2026-11-29).**
   - **What:** `OptTier.INLINE_CALLS` defaults on (`JOENG_OPT_INLINE_CALLS=0` turns it off). Rules as O3-2b: not
     a Throwable's constructor, depth 1. Debug aids: `JOENG_OPT_INLINE_CALLS_KEYS` (caller-key prefixes) and

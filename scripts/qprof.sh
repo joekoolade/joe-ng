@@ -12,7 +12,8 @@
 #
 # Profile one program on QEMU by sampling the busy cores from the host.
 #
-# Usage: scripts/qprof.sh <MainClass> [outdir] [intervalSec] [maxSec]
+# Usage: [OPT=<spec>] scripts/qprof.sh <MainClass> [outdir] [intervalSec] [maxSec]
+#   OPT           build with the optimizing tier (BuildRuntimeImage --opt <spec>, e.g. all)
 #   <MainClass>   what /etc/init runs (main=<MainClass>), e.g. InvokeGapProbe
 #   [outdir]      default /tmp/qprof-<MainClass>
 #   [intervalSec] seconds between samples (default 0.25)
@@ -37,7 +38,7 @@ mkdir -p "$OUT"
 echo "main=$M" > "$OUT/init"
 cd "$ROOT" || exit 1
 JOENG_SYMMAP=1 java -Xss64m --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED \
-    -cp out writer.BuildRuntimeImage out "$OUT/image.img" --init "$OUT/init" > "$OUT/build.txt" 2>&1 || {
+    -cp out writer.BuildRuntimeImage out "$OUT/image.img" --init "$OUT/init" ${OPT:+--opt "$OPT"} > "$OUT/build.txt" 2>&1 || {
     echo "image build failed: $OUT/build.txt"
     exit 1
 }

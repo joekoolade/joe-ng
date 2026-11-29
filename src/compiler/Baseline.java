@@ -3412,7 +3412,7 @@ public final class Baseline
             }
         }
         cb.set(over, A64Enc.cbz(16, cb.wordCount() - over));
-        if (cb.base() != 0L)
+        if (cb.baseRaw() != 0L || cb.relocatable)
         {
             yieldPollsEmitted += 1;
         }
@@ -5574,6 +5574,20 @@ public final class Baseline
     /** Whether compileBody appends a reference map (default yes). The metal loader's sizing pass turns it off: it
      *  only measures the code, and on cores 1-3 every allocation it makes is never reclaimed. */
     public void setGcMaps(boolean on) { gcMaps = on; }
+
+    /** A relocatable compile (see {@link CodeBuffer#relocatable}): the body is compiled at base 0. */
+    public void setRelocatable(boolean on)
+    {
+        relocatable = on;
+    }
+
+    private boolean relocatable;
+
+    /** After a relocatable compile: whether something read the base the fixups do not cover. */
+    public boolean baseRead()
+    {
+        return curCb != null && curCb.baseRead;
+    }
     private boolean gcMaps = true;
 
     /** Word offset of this body's reference map ({@link RefMaps}), after its last instruction; 0 = none. */
@@ -5707,6 +5721,7 @@ public final class Baseline
         }
 
         CodeBuffer cb = new CodeBuffer(base);
+        cb.relocatable = relocatable;
         this.curCb = cb;
         spillN = 0;
         trN = 0;

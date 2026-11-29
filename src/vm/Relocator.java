@@ -217,6 +217,31 @@ final class Relocator
     }
 
     /** Record an unresolved cross-class call at {@code blAddr} (the ref names class/name/desc in the current cp). */
+    /** A relocatable compile's call and static sites, recorded since the marks as tagged offsets: make them
+     *  addresses in the buffer at {@code base} (a nested compile's entries in between are untagged). */
+    static void rebaseFrom(int rcMark, int rsMark, long base)
+    {
+        int k = rcMark;
+        while (k < rcCount)
+        {
+            long a = rcAddr.get(k);
+            if ((a & JitFixups.REL_TAG) != 0L)
+            {
+                rcAddr.set(k, base + (a & ~JitFixups.REL_TAG));
+            }
+            k += 1;
+        }
+        k = rsMark;
+        while (k < rsCount)
+        {
+            if ((rsAddr[k] & JitFixups.REL_TAG) != 0L)
+            {
+                rsAddr[k] = base + (rsAddr[k] & ~JitFixups.REL_TAG);
+            }
+            k += 1;
+        }
+    }
+
     static void recordCallReloc(long blAddr, int idx, int recv)
     {
         if (relocRecording == 0 || rcCount >= MAXRELOC)

@@ -55,9 +55,11 @@ final class MetalSymbols implements Symbols
             return;
         }
         long target = Loader.resolveCallBuf(methodCp);
+        JitFixups fx = JitFixups.current;
         if (target == 0L)                               // callee's class not loaded yet (dependency cycle):
         {                                               // record the bl for patchRelocs to fix after loadAll
-            Relocator.recordCallReloc(cb.base() + (long) cb.wordCount() * 4L, methodCp, recv);
+            Relocator.recordCallReloc(fx != null ? JitFixups.relSite(cb.wordCount())
+                                                 : cb.base() + (long) cb.wordCount() * 4L, methodCp, recv);
         }
         else
         {
@@ -69,7 +71,14 @@ final class MetalSymbols implements Symbols
             // not. Symptom: `US_ASCII.<clinit>+0x50` calling a 64-byte buffer freed at the previous
             // collection, executing zeros, reported as InternalError.
             Heap.pinCodeAt(Address.fromLong(target));
-            Loader.noteCodeEdge(cb.base() + (long) cb.wordCount() * 4L, target);
+            if (fx != null)
+            {
+                fx.edge(cb.wordCount(), target);
+            }
+            else
+            {
+                Loader.noteCodeEdge(cb.base() + (long) cb.wordCount() * 4L, target);
+            }
         }
         emitBl(cb, target);
     }
@@ -221,7 +230,8 @@ final class MetalSymbols implements Symbols
         long addr = Statics.staticAddr(fieldCp);
         if (addr == 0L)                                 // cross-class static in a not-yet-loaded class:
         {                                               // record the movz/movk for patchRelocs
-            Relocator.recordStaticReloc(cb.base() + (long) cb.wordCount() * 4L, reg, fieldCp);
+            Relocator.recordStaticReloc(JitFixups.current != null ? JitFixups.relSite(cb.wordCount())
+                                                                  : cb.base() + (long) cb.wordCount() * 4L, reg, fieldCp);
         }
         emitAddr(cb, reg, addr);
     }
@@ -285,6 +295,12 @@ final class MetalSymbols implements Symbols
     }
     public void codePc(CodeBuffer cb, int reg, int targetWord)
     {
+        if (JitFixups.current != null)
+        {
+            JitFixups.current.pc(cb.wordCount(), reg, targetWord);   // the method's own pc: known at install
+            emitAddr(cb, reg, 0L);
+            return;
+        }
         emitAddr(cb, reg, cb.pcAt(targetWord));          // JIT compiles at the final base -> resolve now
     }
 
@@ -538,6 +554,12 @@ final class MetalSymbols implements Symbols
     /** BL from the current position in {@code cb} to an absolute {@code target}. */
     private static void emitBl(CodeBuffer cb, long target)
     {
+        if (JitFixups.current != null)
+        {
+            JitFixups.current.bl(cb.wordCount(), target);   // displaced at install, where the call will sit
+            cb.emit(A64Enc.bl(0));
+            return;
+        }
         long here = cb.base() + (long) cb.wordCount() * 4;
         long d = target - here;                         // A64 bl reaches +-128 MiB (26-bit word offset)
         if (d > 0x07FFFFFFL || d < -0x08000000L)

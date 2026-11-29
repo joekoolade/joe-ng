@@ -2447,6 +2447,7 @@ public final class VM
         armGcBarrier(conf, flen);
         armNursery(conf, flen);
         armNpeTrace(conf, flen);
+        armLazyLog(conf, flen);
         DataReference nm = Heap.allocData(flen + 8);
         int nl = manifestValue(conf, flen, Magic.bytes("main"), nm.toAddress(), flen);
         if (nl == 0)
@@ -2714,6 +2715,24 @@ public final class VM
         {
             noSafepoints = 1;
             Uart.write(Magic.bytes("safepoints off: the timer preempts at any instruction\n"));
+        }
+    }
+
+    /** {@code lazylog=1}: LazyCompiler prints every lazy compile and its time. {@code jit1=0}: the JIT sizes and
+     *  emits (two passes) instead of compiling once. */
+    private static void armLazyLog(Address conf, int flen)
+    {
+        DataReference w = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("jit1"), w.toAddress(), 8) > 0 && w.loadUnsignedByte() == 0x30)
+        {
+            Loader.singleCompile = false;
+            Uart.write(Magic.bytes("jit1 off: two-pass compiles\n"));
+        }
+        DataReference v = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
+        {
+            LazyCompiler.lazyLog = true;
+            Uart.write(Magic.bytes("lazylog on\n"));
         }
     }
 
