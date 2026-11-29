@@ -73,6 +73,9 @@ public final class OptCompiler
      */
     /** O2-1: machine instructions {@link DeadCode} dropped in the last generate. */
     public int removed;
+    /** O3-1: where callee bodies come from (null: no inlining), and the Methodref cps the last generate inlined. */
+    public CalleeBodies inliner;
+    public int[] inlinedCps = new int[0];
     /** O2-1: reloads {@link ReloadReuse} turned into moves or dropped. */
     public int reused;
     /** O2-2: spilled values whose slot is their home. */
@@ -87,6 +90,7 @@ public final class OptCompiler
             backReason = sel.reason;
             return REJECTED;
         }
+        inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
         PhiElim.run(f);
         f.calleeSavedOk = sel.nonLeaf;
         A64Target t = new A64Target();
