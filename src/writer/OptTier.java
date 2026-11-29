@@ -170,6 +170,7 @@ final class OptTier
                 int gen;
                 try
                 {
+                    oc.inliner = INLINE ? new Leaves(cf, resolver, key) : null;
                     gen = oc.generateA64(syms, uninterruptible(cf), base, m.code.length);
                 }
                 catch (RuntimeException e)
@@ -329,6 +330,144 @@ final class OptTier
         }
     }
 
+    /** O3-1: inline leaf callees (on by default; JOENG_OPT_INLINE=0 turns it off for an A/B). */
+    static final boolean INLINE = !"0".equals(System.getenv("JOENG_OPT_INLINE"));
+    /** The largest callee inlined, in bytecode bytes (HotSpot's MaxInlineSize). */
+    static final int INLINE_MAX = 35;
+    private static long inlinedCalls;
+
+    /**
+     * The writer's {@link compiler.opt.CalleeBodies}: resolve a direct call's Methodref, and offer the callee's
+     * selected body when it is a LEAF that inlining cannot change the meaning of:
+     * <ul>
+     * <li>the method is DECLARED in the named class -- static for invokestatic; for invokespecial, which is
+     *     non-virtual by definition, whatever is declared there -- and has code, no handlers, no monitor, at most
+     *     {@link #INLINE_MAX} bytes;</li>
+     * <li>class initialization is not skipped: the callee is in the caller's class (initialized: its code is
+     *     running), or no class in its superclass chain has a {@code <clinit>} (invokestatic, and a lazily compiled
+     *     callee's first call, would run one);</li>
+     * <li>it is not interrupt code (a magic.Uninterruptible class, an onIrq ISR: they stay Baseline);</li>
+     * <li>it selects as a leaf, and -- from another class -- names nothing in its own constant pool, since the
+     *     caller's relocations resolve cp indexes against the CALLER's pool.</li>
+     * </ul>
+     */
+    private static final class Leaves implements compiler.opt.CalleeBodies
+    {
+        private final ClassFile cf;
+        private final BaselineCompiler.ClassResolver resolver;
+        private final String callerKey;
+
+        Leaves(ClassFile cf, BaselineCompiler.ClassResolver resolver, String callerKey)
+        {
+            this.cf = cf;
+            this.resolver = resolver;
+            this.callerKey = callerKey;
+        }
+
+        public compiler.opt.MFunc leafBody(int cp, boolean hasReceiver)
+        {
+            ClassFile.MemberRef r;
+            try
+            {
+                r = cf.memberRef(cp);
+            }
+            catch (RuntimeException e)
+            {
+                return null;
+            }
+            boolean same = r.owner().equals(cf.thisClassName());
+            ClassFile ccf = same ? cf : resolver.resolve(r.owner());
+            if (ccf == null || r.name().equals("<clinit>") || (r.name() + r.descriptor()).equals(callerKey.substring(callerKey.indexOf('.') + 1)) && same)
+            {
+                return null;                                 // unresolvable, or the caller itself (recursion)
+            }
+            ClassFile.Method m = null;
+            for (ClassFile.Method c : ccf.methods())
+            {
+                if (c.name.equals(r.name()) && c.descriptor.equals(r.descriptor()))
+                {
+                    m = c;
+                }
+            }
+            if (m == null || m.code == null || m.code.length > INLINE_MAX || m.exceptions.length > 0
+                || m.isSynchronized || m.isStatic == hasReceiver || m.name.equals("onIrq") || uninterruptible(ccf)
+                || (!same && clinitInChain(ccf)))
+            {
+                return null;
+            }
+            OptCompiler oc = new OptCompiler();
+            int[] none = new int[0];
+            if (oc.compile(ccf.bytes(), ccf.cpOff(), ccf.cpTag(), m.code, m.descOff, m.isStatic, false, m.maxLocals,
+                           none, none, none, none, 0) != OptCompiler.ACCEPTED)
+            {
+                return null;
+            }
+            compiler.opt.A64Select sel = new compiler.opt.A64Select(oc.graph(),
+                    BaselineCompiler.writerSymbols(ccf, resolver), false);
+            compiler.opt.MFunc g;
+            try
+            {
+                g = sel.select();
+            }
+            catch (RuntimeException e)
+            {
+                return null;
+            }
+            if (g == null || sel.nonLeaf || (!same && namesPool(g)))
+            {
+                return null;
+            }
+            inlinedCalls += 1;
+            return g;
+        }
+
+        private boolean clinitInChain(ClassFile c)
+        {
+            ClassFile k = c;
+            int guard = 0;
+            while (k != null && guard < 32)
+            {
+                for (ClassFile.Method x : k.methods())
+                {
+                    if (x.name.equals("<clinit>"))
+                    {
+                        return true;
+                    }
+                }
+                String sup = k.superClassName();
+                if (sup == null || sup.equals("java/lang/Object"))
+                {
+                    return false;
+                }
+                k = resolver.resolve(sup);
+                guard += 1;
+            }
+            return true;                                     // an unresolvable super: assume it initializes
+        }
+
+        /** Whether a body has an instruction whose aux is a constant-pool index of its own class. */
+        private static boolean namesPool(compiler.opt.MFunc g)
+        {
+            for (int b = 0; b < g.nBlocks; b++)
+            {
+                compiler.opt.MBlock blk = g.blocks[b];
+                for (int i = 0; i < blk.n; i++)
+                {
+                    int op = blk.code[i].op;
+                    if (op == compiler.opt.A64Select.STATICADDR || op == compiler.opt.A64Select.LDCSTR
+                        || op == compiler.opt.A64Select.LDCCLASS || op == compiler.opt.A64Select.TYPEADDR
+                        || op == compiler.opt.A64Select.DESCADDR || op == compiler.opt.A64Select.TIBSTORE
+                        || op == compiler.opt.A64Select.TAGUNBOXED
+                        || (op == compiler.opt.A64Select.TAGARRAY && blk.code[i].imm != 0))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
     /** As Baseline decides it: the class implements {@code magic.Uninterruptible} directly (no yieldpoints). */
     private static boolean uninterruptible(ClassFile cf)
     {
@@ -350,7 +489,8 @@ final class OptTier
           .append(" symbolQueryFailed=").append(symbolFailures)
           .append(" interrupt=").append(interruptSkipped)
           .append(" deadCode=").append(deadRemoved).append(" reloadsReused=").append(reloadsReused)
-          .append(" homesShared=").append(homesShared);
+          .append(" homesShared=").append(homesShared)
+          .append(" inlined=").append(inlinedCalls);
         for (int i = 1; i < byReason.length; i++)
         {
             if (byReason[i] > 0)

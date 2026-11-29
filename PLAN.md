@@ -5185,6 +5185,10 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
 - **O2-4 (2026-11-28): callee-saved option 2** -- references, data references and raw words in x19..x28 too, with a
   per-site register map typed by dataflow liveness and a StackRoots walk that follows each register into the save
   areas. Correct (virt, stressed virt, suite); OptDiff total -3.7% but Pi defines level with O2-3.
+- **O3-1 (2026-11-28): inlining leaf callees** -- static and invokespecial callees that select as leaves (no call,
+  poll, allocation or throw: never on a walked stack, so no inline metadata), up to 35 bytes, with no class init
+  skipped. Pi defines -3.3%. Next: non-leaf callees, which need inline frames in the unwinder, stack traces and
+  caller-sensitive lookups.
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

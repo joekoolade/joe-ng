@@ -55,6 +55,18 @@ public final class A64Emu
     public boolean thrown;
 
     /** Run {@code code} (loaded at {@code base}) until it returns; false if it did not (budget, unknown op). */
+    /** Run a callee's code to its return, inside a call hook: the caller's code base and link register are kept,
+     *  and the steps counted with the caller's (writer.OptDiff runs an inlined callee's Baseline code this way). */
+    public boolean nested(int[] code, long base, long maxSteps)
+    {
+        long cb = codeBase;
+        long lr = x[30];
+        boolean ok = run(code, base, maxSteps);
+        codeBase = cb;
+        x[30] = lr;
+        return ok;
+    }
+
     public boolean run(int[] code, long base, long maxSteps)
     {
         x[30] = RETURN_SENTINEL;

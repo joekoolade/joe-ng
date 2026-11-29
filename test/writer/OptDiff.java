@@ -148,7 +148,7 @@ public final class OptDiff implements OptTier.Diff
                                    + ((last & 0xFC000000) == 0x94000000 ? " (BL)" : ""));
             }
         }
-        String rel = sameRelocations(baseline, opt);
+        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc));
         if (rel != null)
         {
             mismatches += 1;
@@ -163,6 +163,7 @@ public final class OptDiff implements OptTier.Diff
             long[] a = args(desc, isStatic, r);
             long seed = r.nextLong();
             Callee cb = new Callee(baseline, seed, 1, cf, method, null, base);
+            cb.inlined = inlinedKeys(cf, oc);
             Callee co = new Callee(opt, seed, 2, cf, method, oc, base);
             A64Emu eb = cb.emu;
             A64Emu eo = co.emu;
@@ -312,6 +313,13 @@ public final class OptDiff implements OptTier.Diff
         public void call(A64Emu e, int word)
         {
             String key = byWord.get(word);
+            if (key != null && inlined != null && inlined.contains(key))
+            {
+                // O3-1: the opt tier inlined this call, so Baseline's must compute the real answer too -- run the
+                // callee's own Baseline code here, untraced and with no collection (the opt tier has no call there)
+                runInlined(e, key);
+                return;
+            }
             boolean dispatch = false;
             if (key == null)
             {
@@ -481,6 +489,20 @@ public final class OptDiff implements OptTier.Diff
             return false;
         }
 
+        /** The callees the opt tier inlined into this method (Baseline's simulation runs them for real). */
+        java.util.Set<String> inlined;
+
+        private void runInlined(A64Emu e, String key)
+        {
+            int[] code = inlinedCode(key);
+            long cbase = inlinedBase(key);
+            if (code == null || !e.nested(code, cbase, e.steps + 100_000))
+            {
+                error = "inlined callee " + key + " could not be run" + (e.unsupported == null ? "" : ": " + e.unsupported);
+                e.unsupported = error;
+            }
+        }
+
         /** x19..x28 on entry (O2-3: the callee-saved contract), and the first breach seen. */
         long[] entryRegs = new long[10];
         String calleeError;
@@ -614,6 +636,67 @@ public final class OptDiff implements OptTier.Diff
             }
             return true;
         }
+    }
+
+    /** O3-1: the keys of the calls the opt tier inlined into this method. */
+    private static java.util.Set<String> inlinedKeys(classfile.ClassFile cf, compiler.opt.OptCompiler oc)
+    {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (int cp : oc.inlinedCps)
+        {
+            var r = cf.memberRef(cp);
+            keys.add(r.owner() + "." + r.name() + r.descriptor());
+        }
+        return keys;
+    }
+
+    private static final java.util.Map<String, int[]> INLINED_CODE = new java.util.HashMap<>();
+    private static final java.util.Map<String, CompiledMethod> INLINED_CM = new java.util.HashMap<>();
+    private static final java.util.Map<String, Long> INLINED_BASE = new java.util.HashMap<>();
+
+    /** An inlined callee's Baseline code, patched as the methods under test are, at an address of its own. */
+    private static int[] inlinedCode(String key)
+    {
+        if (INLINED_CODE.containsKey(key))
+        {
+            return INLINED_CODE.get(key);
+        }
+        int[] words = null;
+        try
+        {
+            int dot = key.indexOf('.');
+            int paren = key.indexOf('(');
+            String owner = key.substring(0, dot);
+            classfile.ClassFile ccf = OptTier.lastResolver.resolve(owner);
+            for (classfile.ClassFile.Method m : ccf.methods())
+            {
+                if ((m.name + m.descriptor).equals(key.substring(dot + 1)))
+                {
+                    long b = 0x0300_0000L + 0x1_0000L * INLINED_BASE.size();
+                    INLINED_BASE.put(key, b);
+                    CompiledMethod c = new compiler.BaselineCompiler(ccf, OptTier.lastResolver).yieldPolls(true)
+                                    .compileMethod(m, b, false);
+                    INLINED_CM.put(key, c);
+                    words = patched(c);
+                }
+            }
+            if (paren < 0)
+            {
+                words = null;
+            }
+        }
+        catch (RuntimeException ex)
+        {
+            words = null;
+        }
+        INLINED_CODE.put(key, words);
+        return words;
+    }
+
+    private static long inlinedBase(String key)
+    {
+        Long b = INLINED_BASE.get(key);
+        return b == null ? 0L : b;
     }
 
     /** The simulated VM.instanceOf: a function of the object and the Type, so the in-method catch tests and the
@@ -805,13 +888,36 @@ public final class OptDiff implements OptTier.Diff
     }
 
     /** Both tiers must name the same symbols: every relocation kind's keys, as multisets. */
-    private static String sameRelocations(CompiledMethod a, CompiledMethod b)
+    private static String sameRelocations(CompiledMethod a, CompiledMethod b, java.util.Set<String> inlined)
     {
         String[] kinds = { "calls", "tibs", "types", "interfaces", "statics", "strings", "stringObjs" };
+        java.util.List<String> calls = keys(a.relocs(), "calls");
         for (String k : kinds)
         {
-            java.util.List<String> x = keys(a.relocs(), k);
-            java.util.List<String> y = keys(b.relocs(), k);
+            java.util.List<String> x = new java.util.ArrayList<>(keys(a.relocs(), k));
+            // O3-1: an inlined call is gone from the opt tier, and its callee's own relocations are the caller's
+            for (String key : calls)
+            {
+                if (inlined.contains(key))
+                {
+                    if (k.equals("calls"))
+                    {
+                        x.remove(key);
+                    }
+                    CompiledMethod c = INLINED_CM.get(key);
+                    if (c == null && inlinedCode(key) != null)
+                    {
+                        c = INLINED_CM.get(key);
+                    }
+                    if (c != null)
+                    {
+                        x.addAll(keys(c.relocs(), k));
+                    }
+                }
+            }
+            java.util.Collections.sort(x);
+            java.util.List<String> y = new java.util.ArrayList<>(keys(b.relocs(), k));
+            java.util.Collections.sort(y);
             if (!x.equals(y))
             {
                 return k + " baseline " + x + " opt " + y;

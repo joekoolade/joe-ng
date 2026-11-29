@@ -4,6 +4,36 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT COMPILER ARC, INCREMENT O3-1: inlining leaf callees -- Pi defines -3.3% (2026-11-28).** Pi-validated.
+  - **What:** `compiler.opt.Inliner`, on the machine IR right after selection. A direct call (invokestatic, or
+    invokespecial, which is non-virtual by definition) whose callee selects as a LEAF is replaced by the callee's
+    body:
+    - the caller block splits at the call, and the callee's blocks (vregs renamed) go between;
+    - its parameters become moves from the arguments, and each return a move into the result and a jump on;
+    - the edges mirror the callee's own arrays, so a phi's operands keep their predecessors;
+    - every inlined instruction takes the call's bci and the caller block's handler coverage.
+
+    A leaf -- no call, poll, allocation or throw -- can never be on a stack anything walks, so it needs no inline
+    metadata.
+  - **What may be inlined** (`OptTier.Leaves`, the writer's `CalleeBodies`):
+    - the method is declared in the named class (static for invokestatic), has code, no handlers, no monitor, and
+      at most 35 bytes;
+    - class initialization is not skipped: the caller's own class, or no `<clinit>` anywhere in the callee's
+      superclass chain;
+    - it is not interrupt code;
+    - from another class, it names nothing in its own constant pool (the caller's relocations resolve against
+      the caller's pool).
+
+    About 800 call sites take a body; 77 leaves inlined everywhere drop out of the image.
+  - **`OptDiff` runs the real callee:** where the opt tier inlined a call, Baseline's simulation executes the callee's
+    own Baseline code in the same emulator (`A64Emu.nested`), untraced and with no simulated collection. The
+    relocation check subtracts the inlined calls and adds their callees' relocations. A planted argument swap in the
+    inlined parameters is 41 mismatches. (Instruction totals are not comparable with earlier cards: Baseline now
+    runs those callees for real.)
+  - **Measured:** `make test` OptDiff 2269 methods, 0 mismatches; QEMU virt **215/215**; raspi4b suite **`checked=160
+    mismatch=0`**, `collections=78`. **Pi**, FrameBench defines against a same-session O2-4 control, three fresh
+    boots each: **661-674 ms against 684-696 (median 673 vs 696, -3.3%)**; kernels level. Build 619ef9d48d625448.
+
 - **OPT COMPILER ARC, INCREMENT O2-4: references and raw words in callee-saved registers -- exact register maps
   (2026-11-28).** Option 2 of the two-step plan. Correct on every check; **no measurable Pi gain**.
   - **What:**
