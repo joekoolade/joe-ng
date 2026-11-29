@@ -95,6 +95,21 @@ final class StackTrace
      */
     private static long frameToElement(Address pc, Address steTib)
     {
+        return frameToElement(pc, steTib, 0);
+    }
+
+    /**
+     * Element {@code d} of the frame at {@code pc}: with inlining (O3-2b) one physical opt frame stands for
+     * {@link #inlineDepth}{@code (pc) + 1} Java frames, innermost first -- {@code d = 0} the innermost inlined
+     * callee, {@code d = inlineDepth(pc)} the method the code belongs to. Without inlining, {@code d} is 0.
+     */
+    private static long frameToElement(Address pc, Address steTib, int d)
+    {
+        long inl = inlineElement(pc, steTib, d);
+        if (inl != 0L)
+        {
+            return inl;
+        }
         // THE BLOCK LOOKUP IS HOISTED, as in printFrameAt and for the same reason: inSameCodeBlock scans every
         // code block, and calling it per candidate made each element O(rgCount * codeBlockN). Pi, 2026-11-05:
         // a failed TLS handshake spent ~465 s here materialising its exceptions' stack traces (hang dump in
@@ -146,7 +161,7 @@ final class StackTrace
             long k = 0;
             while (k < n)
             {
-                Address e = Address.fromLong(tab + k * 40L);
+                Address e = Address.fromLong(tab + k * SYM_ENTRY);
                 long start = e.loadLong();
                 if (pc.toLong() >= start && pc.toLong() < e.plus(8L).loadLong())
                 {
@@ -178,6 +193,14 @@ final class StackTrace
                 }
             }
         }
+        return element(clsStr, methStr, fileStr, line, steTib);
+    }
+
+    /** Allocate a StackTraceElement with these four fields (the strings are guest Strings, or 0). */
+    private static long element(long clsStr0, long methStr0, long fileStr, long line, Address steTib)
+    {
+        long clsStr = clsStr0;
+        long methStr = methStr0;
         // declaringClass MUST NOT be null, and this is not tidiness: a caller that walks EVERY element and
         // asks getClassName() gets a null and NPEs inside its own code, naming ITS class rather than this gap.
         // JUnit's ExceptionUtils.pruneStackTrace does exactly that (className.startsWith("org.junit.start.")),
@@ -221,6 +244,144 @@ final class StackTrace
         return ste.toLong();
     }
 
+
+    /** Bytes per image symbol entry: {codeStart, codeEnd, nameAddr, srcAddr, lineAddr, inlineAddr}. */
+    static final long SYM_ENTRY = 48L;
+
+    /** The image symbol entry whose code contains {@code pc}, or zero. */
+    static Address imageEntryAt(Address pc)
+    {
+        long tab = VM.imageSymTable;
+        long n = VM.imageSymCount;
+        long k = 0;
+        while (tab != 0L && k < n)
+        {
+            Address e = Address.fromLong(tab + k * SYM_ENTRY);
+            if (pc.toLong() >= e.loadLong() && pc.toLong() < e.plus(8L).loadLong())
+            {
+                return e;
+            }
+            k += 1;
+        }
+        return Address.zero();
+    }
+
+    /**
+     * O3-2b: the inline range record ({@code {start, end, site, line}}, word offsets) of entry {@code e}'s table
+     * that contains {@code pc}, or zero when the code there is the method's own. The table is
+     * {@code {nSites, nRanges} {nameAddr, srcAddr, parent, callLine}* {start, end, site, line}*}.
+     */
+    private static Address inlineRangeAt(Address e, Address pc)
+    {
+        Address t = e.plus(40L).loadAddress();
+        if (t.isZero())
+        {
+            return Address.zero();
+        }
+        int ns = t.loadInt();
+        int nr = t.plus(4L).loadInt();
+        int off = (int) ((pc.toLong() - e.loadLong()) >> 2);
+        Address r = t.plus(8L + ns * 24L);
+        int k = 0;
+        while (k < nr)
+        {
+            if (off >= r.loadInt() && off < r.plus(4L).loadInt())
+            {
+                return r;
+            }
+            r = r.plus(16L);
+            k += 1;
+        }
+        return Address.zero();
+    }
+
+    /** Site {@code s}'s record in inline table {@code t}: {nameAddr, srcAddr, int parent, int callLine}. */
+    private static Address inlineSite(Address t, int s)
+    {
+        return t.plus(8L + s * 24L);
+    }
+
+    /** O3-2b: how many inlined callees the code at {@code pc} stands inside (0: none, or not image code). */
+    static int inlineDepth(Address pc)
+    {
+        Address e = imageEntryAt(pc);
+        if (e.isZero())
+        {
+            return 0;
+        }
+        Address r = inlineRangeAt(e, pc);
+        if (r.isZero())
+        {
+            return 0;
+        }
+        Address t = e.plus(40L).loadAddress();
+        int n = 0;
+        int s = r.plus(8L).loadInt();
+        while (s >= 0 && n < 64)
+        {
+            n += 1;
+            s = inlineSite(t, s).plus(16L).loadInt();
+        }
+        return n;
+    }
+
+    /**
+     * O3-2b: element {@code d} (innermost first) of an opt frame whose code at {@code pc} was inlined, or 0 when
+     * the code there is the method's own (the ordinary lookup names it). The innermost element's line is the
+     * range's; each enclosing one's is the line of the call in it.
+     */
+    private static long inlineElement(Address pc, Address steTib, int d)
+    {
+        Address e = imageEntryAt(pc);
+        if (e.isZero())
+        {
+            return 0L;
+        }
+        Address r = inlineRangeAt(e, pc);
+        if (r.isZero())
+        {
+            return 0L;
+        }
+        Address t = e.plus(40L).loadAddress();
+        int s = r.plus(8L).loadInt();
+        long line = r.plus(12L).loadInt();
+        int k = 0;
+        while (k < d && s >= 0)
+        {
+            line = inlineSite(t, s).plus(20L).loadInt();
+            s = inlineSite(t, s).plus(16L).loadInt();
+            k += 1;
+        }
+        Address sym = s >= 0 ? inlineSite(t, s).loadAddress() : e.plus(16L).loadAddress();
+        Address src = s >= 0 ? inlineSite(t, s).plus(8L).loadAddress() : e.plus(24L).loadAddress();
+        return element(symClass(sym), symMethod(sym), Loader.guestStringUtf8(src, 0), line, steTib);
+    }
+
+    /** The index of the last '.' in an {@code owner/Class.method} symbol ({u2 len}{bytes}), or 0 when none. */
+    private static int symDot(Address sym)
+    {
+        int dot = u2(sym) - 1;
+        while (dot > 0 && u1(sym.plus(2L + dot)) != 0x2E)
+        {
+            dot -= 1;
+        }
+        return dot;
+    }
+
+    /** The class half of an image symbol, as a guest String (0 when it has no '.'). */
+    private static long symClass(Address sym)
+    {
+        int dot = symDot(sym);
+        return dot > 0 ? Loader.guestBinaryName(sym.plus(2L), dot) : 0L;
+    }
+
+    /** The method half of an image symbol, as a guest String. */
+    private static long symMethod(Address sym)
+    {
+        int dot = symDot(sym);
+        return dot > 0 ? Loader.guestBytes(sym.plus(2L + dot + 1L), u2(sym) - dot - 1) : Loader.guestStringUtf8(sym, 0);
+    }
+
     /**
      * Walk the frame chain from ({@code pc},{@code sp}) with {@link VM#frameSizeAt}: record each frame's PC into
      * {@code arr} (a StackTraceElement[]) if non-0, else just count. Stops at the run-trampoline (so a spawned
@@ -239,12 +400,18 @@ final class StackTrace
             {
                 break;                                     // run-trampoline: end the trace at run()
             }
-            if (arr != 0L)
+            int dd = inlineDepth(Address.fromLong(cpc));     // O3-2b: the frames inlining folded into this one
+            int k = 0;
+            while (k <= dd)
             {
-                long ste = frameToElement(Address.fromLong(cpc), steTib);   // allocates: store after it (S7-4d''')
-                WriteBarrier.putElem(Address.fromLong(arr), n, ste);
+                if (arr != 0L)
+                {
+                    long ste = frameToElement(Address.fromLong(cpc), steTib, k);   // allocates: store after it (S7-4d''')
+                    WriteBarrier.putElem(Address.fromLong(arr), n, ste);
+                }
+                n += 1;
+                k += 1;
             }
-            n += 1;
             long cfs = VM.frameSizeAt(Address.fromLong(cpc));
             if (cfs == 0L)
             {
@@ -299,21 +466,43 @@ final class StackTrace
                 n += 1;
             }
         }
-        ObjectReference arr = Heap.allocArray(n, 8).toObjectReference();
+        // O3-2b: a pc in inlined code is several Java frames; count them all before allocating
+        int total = 0;
+        int i = 0;
+        while (i < n)
+        {
+            total += 1 + inlineDepth(backtracePc(exc, deep, i));
+            i += 1;
+        }
+        ObjectReference arr = Heap.allocArray(total, 8).toObjectReference();
         if (!tib.isZero())
         {
             arr.toAddress().plus(ObjectModel.TIB_OFFSET).store(ArrayTypes.refArrayTib(tib.loadAddress()));
         }
-        int i = 0;
+        i = 0;
+        int at = 0;
         while (i < n)
         {
-            Address fpc = !deep.isZero() ? deep.plus(ObjectModel.ARRAY_BASE_OFFSET).plus((long) i * 8L).loadAddress()
-                                     : exc.toAddress().plus(16L).plus((long) i * 8L).loadAddress();
-            long ste = frameToElement(fpc, tib.toAddress());          // allocates: arr may be old after it (S7-4d''')
-            WriteBarrier.putElem(arr.toAddress(), i, ste);
+            Address fpc = backtracePc(exc, deep, i);
+            int dd = inlineDepth(fpc);
+            int k = 0;
+            while (k <= dd)
+            {
+                long ste = frameToElement(fpc, tib.toAddress(), k);     // allocates: arr may be old after it (S7-4d''')
+                WriteBarrier.putElem(arr.toAddress(), at, ste);
+                at += 1;
+                k += 1;
+            }
             i += 1;
         }
         return arr.toLong();
+    }
+
+    /** Backtrace pc {@code i} of {@code exc}: from the full-depth array when there is one, else the inline slots. */
+    private static Address backtracePc(ObjectReference exc, Address deep, int i)
+    {
+        return !deep.isZero() ? deep.plus(ObjectModel.ARRAY_BASE_OFFSET).plus((long) i * 8L).loadAddress()
+                              : exc.toAddress().plus(16L).plus((long) i * 8L).loadAddress();
     }
 
     static long throwableBacktraceOff()
@@ -547,19 +736,24 @@ final class StackTrace
         long i = 0;
         while (i < n)
         {
-            Address e = Address.fromLong(tab + i * 40L);                           // 5 longs per entry
+            Address e = Address.fromLong(tab + i * SYM_ENTRY);                     // 6 longs per entry
             long start = e.loadLong();
             if (addr.toLong() >= start && addr.toLong() < e.plus(8L).loadLong())
             {
                 Address nameAddr = e.plus(16L).loadAddress();
                 Address srcAddr = e.plus(24L).loadAddress();
+                printInlined(e, addr);                           // O3-2b: the callees inlined at addr, innermost first
                 Loader.writeName(nameAddr.plus(2), u2(nameAddr));    // "owner/Class.method"
                 int srcLen = u2(srcAddr);
                 if (srcLen > 0)
                 {
                     Uart.putc(0x28);                             // '('
                     Loader.writeName(srcAddr.plus(2), srcLen);       // SourceFile filename
-                    int line = lineAtOffset(e.plus(32L).loadLong(), (int) ((addr.toLong() - start) >> 2));
+                    int line = inlineRootLine(e, addr);
+                    if (line == -2)
+                    {
+                        line = lineAtOffset(e.plus(32L).loadLong(), (int) ((addr.toLong() - start) >> 2));
+                    }
                     if (line >= 0)
                     {
                         Uart.putc(0x3A);                         // ':'
@@ -577,6 +771,59 @@ final class StackTrace
             i += 1;
         }
         return false;
+    }
+
+    /**
+     * O3-2b: in inlined code, the line of the outermost inlined call in the method itself (the line table there
+     * maps the inlined words by the call's bci, which the monotone filter may have dropped), or -2: not inlined.
+     */
+    private static int inlineRootLine(Address e, Address addr)
+    {
+        Address r = inlineRangeAt(e, addr);
+        if (r.isZero())
+        {
+            return -2;
+        }
+        Address t = e.plus(40L).loadAddress();
+        int s = r.plus(8L).loadInt();
+        int line = -1;
+        int guard = 0;
+        while (s >= 0 && guard < 64)
+        {
+            line = inlineSite(t, s).plus(20L).loadInt();
+            s = inlineSite(t, s).plus(16L).loadInt();
+            guard += 1;
+        }
+        return line;
+    }
+
+    /** O3-2b: for a pc in inlined code, print each inlined callee as {@code Class.method(File:line) <- }. */
+    private static void printInlined(Address e, Address addr)
+    {
+        Address r = inlineRangeAt(e, addr);
+        if (r.isZero())
+        {
+            return;
+        }
+        Address t = e.plus(40L).loadAddress();
+        int s = r.plus(8L).loadInt();
+        int line = r.plus(12L).loadInt();
+        int guard = 0;
+        while (s >= 0 && guard < 64)
+        {
+            Address site = inlineSite(t, s);
+            Address name = site.loadAddress();
+            Address src = site.plus(8L).loadAddress();
+            Loader.writeName(name.plus(2), u2(name));
+            Uart.putc(0x28);                                     // '('
+            Loader.writeName(src.plus(2), u2(src));
+            Uart.putc(0x3A);                                     // ':'
+            VM.printDec(line);
+            Uart.write(Magic.bytes(") <- "));
+            line = site.plus(20L).loadInt();
+            s = site.plus(16L).loadInt();
+            guard += 1;
+        }
     }
 
     /** Address of the current class's SourceFile filename Utf8 (persists in the blob), or 0 if none. */

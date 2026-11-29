@@ -148,6 +148,13 @@ public final class OptDiff implements OptTier.Diff
                                    + ((last & 0xFC000000) == 0x94000000 ? " (BL)" : ""));
             }
         }
+        String inl = inlineTableError(oc, opt.words().length);
+        if (inl != null)
+        {
+            mismatches += 1;
+            System.err.println("  INLINE TABLE " + key + ": " + inl);
+            return;
+        }
         String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc));
         if (rel != null)
         {
@@ -885,6 +892,45 @@ public final class OptDiff implements OptTier.Diff
             out.add(v.get(i));
         }
         return out;
+    }
+
+    /**
+     * O3-2b: the inline table the stack-trace code reads must be well formed -- one site per inlined call, each
+     * parent an earlier site, ranges in code order and disjoint, inside the code, each naming a real site -- and
+     * every inlined call must have left a site.
+     */
+    private static String inlineTableError(compiler.opt.OptCompiler oc, int words)
+    {
+        compiler.opt.OptCompiler.InlineRanges t = oc.inline();
+        if (t == null)
+        {
+            return null;
+        }
+        if (t.nSites < oc.inlinedCps.length)
+        {
+            return t.nSites + " sites for " + oc.inlinedCps.length + " inlined calls";
+        }
+        for (int s = 0; s < t.nSites; s++)
+        {
+            if (t.siteParent[s] >= s || t.siteParent[s] < -1 || t.siteCallee[s] == null)
+            {
+                return "site " + s + " has parent " + t.siteParent[s];
+            }
+        }
+        int prev = 0;
+        for (int k = 0; k < t.n; k++)
+        {
+            if (t.start[k] < prev || t.end[k] <= t.start[k] || t.end[k] > words)
+            {
+                return "range " + k + " [" + t.start[k] + "," + t.end[k] + ") after " + prev + " in " + words;
+            }
+            if (t.site[k] < 0 || t.site[k] >= t.nSites)
+            {
+                return "range " + k + " names site " + t.site[k];
+            }
+            prev = t.end[k];
+        }
+        return null;
     }
 
     /** Both tiers must name the same symbols: every relocation kind's keys, as multisets. */

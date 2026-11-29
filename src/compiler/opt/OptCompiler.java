@@ -31,6 +31,8 @@ public final class OptCompiler
     private int[] words;
     private int frameSize;
     private int[] bcToWord;
+    private InlineRanges inline;
+    private int[] pcBci;
     private int gcMapWord;
     private int[] dynWord;
     private int[] dynCp;
@@ -112,6 +114,12 @@ public final class OptCompiler
         }
         frameSize = e.frameSize;
         bcToWord = e.bcToWord;
+        inline = new InlineRanges(f, e);
+        pcBci = new int[2 * e.nPcBci];
+        for (int i = 0; i < pcBci.length; i++)
+        {
+            pcBci[i] = e.pcBci[i];
+        }
         gcMapWord = e.gcMapWord;
         dynWord = e.dynWord;
         dynCp = e.dynCp;
@@ -176,6 +184,45 @@ public final class OptCompiler
     public int[] bcToWord()
     {
         return bcToWord;
+    }
+
+    /** {word, bci} pairs in code order, where the bytecode offset changes (A64Emit.pcBci). */
+    public int[] pcBci()
+    {
+        return pcBci;
+    }
+
+    /** O3-2b: the inline sites and the machine-word ranges each covers, after {@link #generateA64}. */
+    public InlineRanges inline()
+    {
+        return inline;
+    }
+
+    /** The inline sites of an emitted method ({@link MFunc#addSite}) and the emitter's word ranges. */
+    public static final class InlineRanges
+    {
+        public final Object[] siteCallee;
+        public final int[] siteParent;
+        public final int[] siteCallBci;
+        public final int nSites;
+        public final int[] start;
+        public final int[] end;
+        public final int[] site;
+        public final int[] bci;
+        public final int n;
+
+        InlineRanges(MFunc f, A64Emit e)
+        {
+            siteCallee = f.siteCallee;
+            siteParent = f.siteParent;
+            siteCallBci = f.siteCallBci;
+            nSites = f.nSites;
+            start = e.rStart;
+            end = e.rEnd;
+            site = e.rSite;
+            bci = e.rBci;
+            n = e.nRanges;
+        }
     }
 
     /** The cp index of the dispatch (BLR) at word {@code w}, or -1 -- for writer.OptDiff. */

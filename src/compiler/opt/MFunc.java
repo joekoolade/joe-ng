@@ -51,6 +51,37 @@ public final class MFunc
     /** Per spill slot: the virtual register spilled there (its {@link #vgc} types the slot in a GC map). */
     public int[] slotVreg = new int[8];
 
+    /** O3-2b: a callee body's identity, opaque here (the front end's: a class and method), for inline sites. */
+    public Object callee;
+    /** O3-2b, the inline sites: per site its callee ({@link #callee} of the body), the site it was inlined into
+     *  (-1: this method itself), and the bci of the call in that parent. */
+    public Object[] siteCallee = new Object[0];
+    public int[] siteParent = new int[0];
+    public int[] siteCallBci = new int[0];
+    public int nSites;
+
+    /** Add an inline site; answers its index. */
+    public int addSite(Object calleeId, int parent, int callBci)
+    {
+        if (nSites == siteParent.length)
+        {
+            int m = nSites * 2 + 4;
+            Object[] c = new Object[m];
+            for (int i = 0; i < nSites; i++)
+            {
+                c[i] = siteCallee[i];
+            }
+            siteCallee = c;
+            siteParent = growInt(siteParent, m);
+            siteCallBci = growInt(siteCallBci, m);
+        }
+        siteCallee[nSites] = calleeId;
+        siteParent[nSites] = parent;
+        siteCallBci[nSites] = callBci;
+        nSites += 1;
+        return nSites - 1;
+    }
+
     public static final byte GC_REF = 1;
     public static final byte GC_RAW = 2;
     public static final byte GC_DREF = 3;

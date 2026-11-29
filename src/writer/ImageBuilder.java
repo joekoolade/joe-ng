@@ -902,8 +902,9 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
             cur += align8Words(files.get(i).bytes().length);
         }
         // --- image symbol table (stack traces): per image method, in sizeWords order, an entry
-        //     {codeStart, codeEnd, nameAddr, srcAddr, lineAddr} (5 longs) + its Utf8 name/source strings +
-        //     line table {count, (wordOffset, line)*}. Loader.printFrameAt scans it to resolve a VM/driver PC. ---
+        //     {codeStart, codeEnd, nameAddr, srcAddr, lineAddr, inlineAddr} (6 longs) + its Utf8 name/source
+        //     strings + line table {count, (wordOffset, line)*} + (O3-2b) an opt method's inline table, or 0.
+        //     Loader.printFrameAt scans it to resolve a VM/driver PC. ---
         int symCount = sizeWords.size();
         byte[][] symName = new byte[symCount][];
         byte[][] symSrc = new byte[symCount][];
@@ -934,10 +935,14 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
             }
         }
         int symTableWord = cur;
-        cur += symCount * 10;                                       // 5 longs per entry
+        cur += symCount * SYM_ENTRY_WORDS;
         int[] symNameWord = new int[symCount];
         int[] symSrcWord = new int[symCount];
         int[] symLineWord = new int[symCount];
+        int[] symInlWord = new int[symCount];
+        OptTier.InlineTable[] symInl = new OptTier.InlineTable[symCount];
+        int[][] inlNameWord = new int[symCount][];
+        int[][] inlSrcWord = new int[symCount][];
         for (int i = 0; i < symCount; i++)
         {
             symNameWord[i] = cur;
@@ -946,6 +951,24 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
             cur += align8Words(symSrc[i].length);
             symLineWord[i] = cur;
             cur += 1 + symLine[i].length;                          // {count}{(off,line) ints}
+            symInl[i] = OptTier.INLINE_TABLES.get(sizeWords.keyAt(i));
+            if (symInl[i] != null)
+            {
+                // {nSites, nRanges} {nameAddr, srcAddr, parent, callLine}* {start, end, site, line}*, 8-aligned
+                cur = (cur + 1) & ~1;
+                symInlWord[i] = cur;
+                int ns = symInl[i].name().length;
+                cur += 2 + ns * 6 + symInl[i].start().length * 4;
+                inlNameWord[i] = new int[ns];
+                inlSrcWord[i] = new int[ns];
+                for (int s = 0; s < ns; s++)
+                {
+                    inlNameWord[i][s] = cur;
+                    cur += align8Words(utf8(symInl[i].name()[s]).length);
+                    inlSrcWord[i][s] = cur;
+                    cur += align8Words(utf8(symInl[i].source()[s]).length);
+                }
+            }
         }
         // The line tables are 4-byte words and {count} makes each one an ODD number of them, so the run can
         // end 4 bytes off an 8-byte boundary -- and every table after it holds 8-byte entries. It stayed even
@@ -1339,12 +1362,17 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
             {
                 image[symLineWord[i] + 1 + j] = symLine[i][j];
             }
-            int w = symTableWord + i * 10;
+            int w = symTableWord + i * SYM_ENTRY_WORDS;
             writeLong(image, w, addr(base));
             writeLong(image, w + 2, addr(base + sizeWords.get(k)));
             writeLong(image, w + 4, addr(symNameWord[i]));
             writeLong(image, w + 6, addr(symSrcWord[i]));
             writeLong(image, w + 8, addr(symLineWord[i]));
+            writeLong(image, w + 10, symInl[i] == null ? 0L : addr(symInlWord[i]));
+            if (symInl[i] != null)
+            {
+                writeInlineTable(image, symInlWord[i], symInl[i], inlNameWord[i], inlSrcWord[i]);
+            }
         }
         // Debug aid (working agreements: "dump and diff image layouts"): with JOENG_SYMMAP set, print every
         // image method's [start,end) so a bare PC from a QEMU `info registers` -- the only evidence a spin in
@@ -2293,6 +2321,37 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
     }
 
     /** Image words an 8-byte-aligned run of {@code len} bytes occupies. */
+    /** Words per image symbol entry: {codeStart, codeEnd, nameAddr, srcAddr, lineAddr, inlineAddr}. */
+    static final int SYM_ENTRY_WORDS = 12;
+
+    /** O3-2b: an opt method's inline table at word {@code w} (layout in the symbol-table comment). */
+    private void writeInlineTable(int[] image, int w, OptTier.InlineTable t, int[] nameWord, int[] srcWord)
+    {
+        int ns = t.name().length;
+        int nr = t.start().length;
+        image[w] = ns;
+        image[w + 1] = nr;
+        int p = w + 2;
+        for (int s = 0; s < ns; s++)
+        {
+            writeBytes(image, nameWord[s], utf8(t.name()[s]));
+            writeBytes(image, srcWord[s], utf8(t.source()[s]));
+            writeLong(image, p, addr(nameWord[s]));
+            writeLong(image, p + 2, addr(srcWord[s]));
+            image[p + 4] = t.parent()[s];
+            image[p + 5] = t.callLine()[s];
+            p += 6;
+        }
+        for (int k = 0; k < nr; k++)
+        {
+            image[p] = t.start()[k];
+            image[p + 1] = t.end()[k];
+            image[p + 2] = t.site()[k];
+            image[p + 3] = t.line()[k];
+            p += 4;
+        }
+    }
+
     private static int align8Words(int len)
     {
         return ((len + 7) & ~7) / 4;
@@ -2336,6 +2395,22 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
         }
         IntVec out = new IntVec();
         int prev = -1;
+        int[] pcBci = OptTier.PC_BCI.get(key);
+        if (pcBci != null)
+        {
+            // an opt method: its code-order map, exact where the layout is out of bci order
+            for (int i = 0; i + 1 < pcBci.length; i += 2)
+            {
+                int line = ClassReader.lineForBci(r.cf.bytes(), lntOff, pcBci[i + 1]);
+                if (line != prev)
+                {
+                    out.add(pcBci[i]);
+                    out.add(line);
+                    prev = line;
+                }
+            }
+            return out.toArray();
+        }
         for (int bci = 0; bci < bcToWord.length; bci++)
         {
             if (bcToWord[bci] >= 0)

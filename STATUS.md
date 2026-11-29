@@ -4,6 +4,45 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT COMPILER ARC, INCREMENT O3-2b: stack traces through inlined code (2026-11-29).**
+  - **What:**
+    - Every inlined instruction carries its INLINE SITE and its bci in the callee (`MInstr.site`/`siteBci`); `bci`
+      stays the root call's, for the line table and handlers. `MFunc.addSite` records each site's callee, parent
+      site and call bci; a body's own sites nest under the call's.
+    - `A64Emit` records the word ranges each site's instructions emitted. `OptTier.inlineTable` resolves lines
+      on the host -- the callee's at each range, and each site's call line in its parent -- into
+      `OptTier.INLINE_TABLES`.
+    - The image symbol entry grows a sixth long (48 bytes): the inline table
+      `{nSites, nRanges} {nameAddr, srcAddr, parent, callLine}* {start, end, site, line}*`, or 0.
+    - `StackTrace` expands one physical frame into `inlineDepth(pc) + 1` elements, innermost first, in
+      `traceWalk` (Thread/exception capture), `traceFromThrowable` (counted before allocating) and
+      `printImageFrameAt` (`Callee(File:line) <- ...`, the method's line from the outermost call).
+    - The gate for callees that CALL is in, off by default (`JOENG_OPT_INLINE_CALLS=1`): not a Throwable's
+      constructor (the capture drops constructor FRAMES), and depth 1 only (a call inside inlined code names
+      its callee's pool). Frame-reading callees never get there: the opt tier rejects readSP/readLR/
+      getCallerClass outright.
+  - **Found and fixed on the way: opt line tables were wrong wherever blocks are laid out out of bci order.** The
+    image's line table zipped `bcToWord` (bci order) with the LineNumberTable, and `A64Emit.monotone` dropped every
+    entry whose word went backwards -- so in `List.of(E...)`, whose switch cases the opt layout reorders, a pc in
+    case 1 took the line of the entry below it (**1165 for 1171**), with no inlining involved. `A64Emit.pcBci` now
+    records {word, bci} in CODE order and `ImageBuilder.buildLineTable` builds an opt method's table from it
+    (`OptTier.PC_BCI`); Baseline methods keep the bcToWord path. A silent wrong line in every trace through such
+    code since O1.
+  - **Test:** `InlineTraceProbe` throws from `Objects.requireNonNull` inlined into image methods
+    (`Locale.getDefault(Category)`, `List.of(E...)` inlining `List12.<init>` which CALLS requireNonNull) and prints
+    `class.method:line` per frame against the host. With the gate on, metal matches the host frame for frame;
+    with the expansion planted off, the inlined frames vanish and `List.of`'s line is wrong (1165 for 1171).
+    Throwable.addSuppressed was dropped from the probe: Throwable is a guestsrc overlay, its lines are not the
+    host's. OptDiff checks every inline table is well formed (`INLINE TABLE`).
+  - **Measured:** `make test` 0 mismatches (2277 methods); QEMU virt **216/216** (with InlineTraceProbe). **Pi**:
+    boots (build b2dfde8a64dcd0ea), FrameBench runs, and InlineTraceProbe (renamed, through /run) matches the host
+    frame for frame.
+  - **With the gate on (O3-2c's worklist, not fixed here):** the image inlines 2752 more calls (both passes); the
+    trace probes pass, but the full virt run fails twice the same way: `LazyVarHandleProbe` dies on
+    `VIRTUALRESOLVE FAILED java/lang/invoke/VarHandleReferences$FieldStaticReadOnly.set(Ljava/lang/String;)V` and a
+    DENYLIST TRAP, and batch4 HANGS after NativeMissingProbe's (expected) link trap. OptDiff cannot yet run an
+    inlined callee that calls: its Baseline-side runner does not patch the callee's own calls.
+
 - **OPT COMPILER ARC, INCREMENT O3-2a: an inlined callee resolves through its own constant pool (2026-11-29).**
   The enabler for non-leaf inlining (O3-2c), whose callees' calls name their own pool.
   - **What:** `MInstr.pool` names the `Symbols` an instruction's constant-pool operand resolves through (null: the

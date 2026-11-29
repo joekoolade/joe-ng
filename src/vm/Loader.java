@@ -8066,7 +8066,7 @@ public final class Loader
         long k = 0;
         while (k < VM.imageSymCount)
         {
-            Address e = Address.fromLong(tab + k * 40L);
+            Address e = Address.fromLong(tab + k * StackTrace.SYM_ENTRY);
             if (pc.toLong() >= e.loadLong() && pc.toLong() < e.plus(8L).loadLong())
             {
                 Address sym = e.plus(16L).loadAddress();        // "owner/Class.method", length-prefixed

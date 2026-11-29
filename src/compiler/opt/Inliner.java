@@ -12,14 +12,16 @@
 package compiler.opt;
 
 /**
- * Inlining of leaf callees (O3-1), on the machine IR right after selection. A LEAF -- no call, yieldpoint,
- * allocation or throw (A64Select's own leaf decision) -- can never be on the stack when anything walks it: no
- * collection, unwind or stack trace sees its frame. So it needs no inline metadata, and its body can simply
- * replace the call: the caller block is split at the call, the callee's blocks (vregs renamed into the caller)
- * go between, its parameters become moves from the call's arguments, and each return a move into the call's
- * result and a jump to the continuation. Every inlined instruction takes the call's bci and the caller block's
- * handler coverage. The callee is acyclic (Baseline polls every loop, and a poll is a call), so its entry has no
- * predecessor.
+ * Inlining of direct callees, on the machine IR right after selection (O3-1). The caller block is split at the
+ * call, the callee's blocks (vregs renamed into the caller) go between, its parameters become moves from the
+ * call's arguments, and each return a move into the call's result and a jump to the continuation. The callee's
+ * entry must have no predecessor.
+ *
+ * <p>Every inlined instruction keeps the CALL's bci and the caller block's handler coverage, so the caller's
+ * line table and handlers see the call, and a throw from inlined code reaches the handlers that would have caught
+ * it from the callee's frame (an inlined callee has none of its own). O3-2b: it also carries its INLINE SITE and
+ * its bci in the callee ({@link MInstr#site}, {@link MInstr#siteBci}; the sites in {@link MFunc#addSite}), from
+ * which the emitter's ranges give a stack trace the frames inlining removed.
  */
 public final class Inliner
 {
@@ -40,7 +42,8 @@ public final class Inliner
             while (i < blk.n)
             {
                 MInstr x = blk.code[i];
-                MFunc g = x.op == A64Select.CALL ? bodies.leafBody(x.aux, x.imm != 0) : null;
+                // a call that is itself inlined code names its callee's pool: depth 1 only, for now
+                MFunc g = x.op == A64Select.CALL && x.site < 0 ? bodies.leafBody(x.aux, x.imm != 0) : null;
                 if (g != null && fits(g, x))
                 {
                     splice(f, blk, i, x, g);
@@ -120,6 +123,14 @@ public final class Inliner
             nb[k].cover = blk.cover;
             prev = nb[k];
         }
+        // O3-2b: the site, and the callee's own sites (a body that was itself inlined into) under it
+        int site = f.addSite(g.callee, call.site, call.site >= 0 ? call.siteBci : call.bci);
+        int[] sites = new int[g.nSites];
+        for (int s = 0; s < g.nSites; s++)
+        {
+            sites[s] = f.addSite(g.siteCallee[s], g.siteParent[s] < 0 ? site : sites[g.siteParent[s]],
+                                 g.siteCallBci[s]);
+        }
         int res = call.defs.length > 0 ? call.defs[0] : -1;
         for (int k = 0; k < g.nBlocks; k++)
         {
@@ -132,7 +143,7 @@ public final class Inliner
                 {
                     for (int p = 0; p < y.defs.length; p++)
                     {
-                        dst.add(move(map[y.defs[p]], call.uses[p], call.bci));
+                        dst.add(move(map[y.defs[p]], call.uses[p], call));
                     }
                     continue;
                 }
@@ -140,14 +151,17 @@ public final class Inliner
                 {
                     if (res >= 0 && y.uses.length > 0)
                     {
-                        dst.add(move(res, map[y.uses[0]], call.bci));
+                        dst.add(move(res, map[y.uses[0]], call));
                     }
                     MInstr j = MInstr.jump(cont);
-                    j.bci = call.bci;
+                    at(j, call);
                     dst.add(j);
                     continue;
                 }
-                dst.add(copy(y, map, nb, g, call.bci));
+                MInstr c = copy(y, map, nb, g, call.bci);
+                c.site = y.site >= 0 ? sites[y.site] : site;
+                c.siteBci = y.site >= 0 ? y.siteBci : y.bci;
+                dst.add(c);
             }
         }
         // the edges, mirroring the callee's own arrays: a phi's operand k belongs to predecessor k
@@ -182,7 +196,7 @@ public final class Inliner
             }
         }
         MInstr j = MInstr.jump(nb[0]);
-        j.bci = call.bci;
+        at(j, call);
         blk.add(j);
         blk.link(nb[0]);                                     // the callee's entry had no predecessor
     }
@@ -199,11 +213,19 @@ public final class Inliner
         throw new IllegalStateException("inliner: a successor outside the callee");
     }
 
-    private static MInstr move(int dst, int src, int bci)
+    /** A move standing for the call itself: the call's bci and inline site. */
+    private static MInstr move(int dst, int src, MInstr call)
     {
         MInstr m = MInstr.move(dst, src);
-        m.bci = bci;
+        at(m, call);
         return m;
+    }
+
+    private static void at(MInstr m, MInstr call)
+    {
+        m.bci = call.bci;
+        m.site = call.site;
+        m.siteBci = call.siteBci;
     }
 
     private static MInstr copy(MInstr y, int[] map, MBlock[] nb, MFunc g, int bci)
