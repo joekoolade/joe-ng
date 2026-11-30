@@ -175,3 +175,31 @@ Constraints that hold across all phases:
 - **Testing.** Run methods under both tiers and compare results and serial output. Boot-image stress modes:
   opt-compile everything, inline randomly with a seed, deopt at every safepoint. A boot image whose runtime,
   compiler and collector were opt-compiled by the writer is the end-to-end test.
+
+## Startup: java.base code in the image
+
+- **Ship the methods /run defines compile on the board as image code (an AOT code cache).** On the Pi, FrameBench's
+  define (~405 ms after #663) is still ~60% lazy Baseline compiles: 991 methods, 922 of them java.base, 834 in 238
+  classes the image holds no code for. Production analogue: Leyden's AOT code cache and OpenJ9's AOT code in the
+  shared class cache -- code shipped ahead of time, classes still initialized at run time behind class-init
+  barriers. FEASIBILITY CHECK (2026-11-30), prototype not committed:
+  - **Shape:** the writer takes the method list (a training run's `lazylog=1` output, java.base only) as roots; every
+    class NOT already in the image goes on the `noSnapshot` path (statics zeroed, the real `<clinit>` at first use on
+    the board -- `ImageBuilder.noSnapshot`/`bakeNoClinit`, which avoids the host snapshot that killed the earlier
+    "bake the warm set" try on `File.FS`); `WriterSymbols.guardedClass` extends the baked init guards (today
+    `Locale` only) to those classes. Built and booted: image 40.4 -> 43.1 MB, writer opt-compiled 3,611 methods vs
+    2,238. A guarded site's runtime cost is the memoized `ensureInitFor` probe.
+  - **Blockers found, in order:** (1) six `Class`-valued statics newly reached -- `Long/Integer/Short/Character/
+    Boolean/Byte.TYPE` -- which `StaticSnapshot` cannot bake (`Class.typeAddr` is overlay-only): needs the image's
+    class mirrors substituted. (2) itables of `ReferencedKeyMap` and `LazyConstantImpl` bind `hashCode()I`, which
+    their interface redeclares and they do not override: `findImpl` needs an `Object` fallback (the vtables already
+    bind `java/lang/Object.hashCode()I`). (3) **`Locale.<clinit>` threw `ArrayIndexOutOfBoundsException`** on the
+    board, cause unknown (dropping `java/util/Locale*` and `sun/util/locale/*` from the list passed it). (4) **ZIP
+    reading then failed `invalid entry CRC (expected 0x885428af but got 0xffffffff)`** -- a checksum that was never
+    fed, plausibly an uninitialized table. (3) and (4) are SILENT-WRONG-ANSWER class (rule 2): a class reached by a
+    path the baked guards do not cover (they guard getstatic/putstatic/invokestatic/new only, and skip before
+    `bringUpRuntime`).
+  - **Next step if taken:** root-cause (3) and (4) with small probes FIRST -- they decide whether the guard model is
+    sound -- then mirrors for class-valued statics, the itable fallback, a fast inline init check, and the timing.
+    The method list and base class list were /tmp/aot-lazy-jb.full and /tmp/aot-base2.txt; the prototype patch
+    /tmp/aot-prototype.patch + /tmp/aot-prototype-AotSet.java (volatile: /tmp).
