@@ -74,6 +74,46 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
         HELPER_KEY[Symbols.CALLER_CLASS]     = "vm/VMNatives.classAtPc(J)J";
         // REACHED: every baked yieldpoint's slow path (Baseline.emitYieldPoll).
         HELPER_KEY[Symbols.YIELDPOINT]       = "vm/VMScheduler.yieldpoint()V";
+        // The metal JIT's implicit checks (O4-1a): reached only in writer.OptDiff's checks mode (TEST_CHECKS),
+        // which compiles both tiers as the board does; a real build never asks for them.
+        HELPER_KEY[Symbols.NEW_NPE]          = "vm/VM.newNpe()J";
+        HELPER_KEY[Symbols.NEW_AIOOBE]       = "vm/VM.newAioobe()J";
+        HELPER_KEY[Symbols.NEW_AIOOBE_IDX]   = "vm/VM.newAioobeIndex(JJ)J";
+        HELPER_KEY[Symbols.NEW_ARITH]        = "vm/VM.newArith()J";
+        HELPER_KEY[Symbols.NEW_NASE]         = "vm/VM.newNase(J)J";
+        HELPER_KEY[Symbols.NEW_ASE]          = "vm/VM.newAse(J)J";
+        HELPER_KEY[Symbols.NEW_CCE]          = "vm/VM.newCce(Lmagic/ObjectReference;Lmagic/DataReference;)J";
+        HELPER_KEY[Symbols.ARRAY_STORE_OK]   = "vm/VM.arrayStoreOk(Lmagic/ObjectReference;Lmagic/ObjectReference;)I";
+        HELPER_KEY[Symbols.CAST_OK]          = "vm/VM.castOk(Lmagic/ObjectReference;Lmagic/Address;)I";
+        HELPER_KEY[Symbols.CAPTURE_TRACE]    = "vm/VMUnwind.captureTrace(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V";
+    }
+
+    /**
+     * writer.OptDiff's CHECKS MODE (O4-1a, {@code JOENG_OPT_CHECKS=1}): answer as the board's JIT does --
+     * implicit checks and throw-site trace capture on -- so Baseline and the optimizing tier can be compared on the
+     * code they will produce on the board. The late-dispatch pieces (site index, trampoline address) become
+     * placeholders, since the host has no trampoline. Never set in a real build: the image it produces is not one
+     * that boots.
+     */
+    static final boolean TEST_CHECKS = System.getenv("JOENG_OPT_CHECKS") != null;
+
+    public boolean implicitChecks()
+    {
+        return TEST_CHECKS;
+    }
+
+    public boolean captureTraces()
+    {
+        return TEST_CHECKS;
+    }
+
+    public void helperInto(CodeBuffer cb, int reg, int helper)
+    {
+        if (!TEST_CHECKS)
+        {
+            fail(Symbols.FAIL_ARG_COUNT, helper, reg);
+        }
+        cb.emit(asm.A64Enc.movz(reg, helper, 0));
     }
 
     /** The image method a helper id resolves to -- or a loud failure, never a silently wrong neighbour. */
@@ -467,7 +507,11 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
     /** Never reached: the writer compiles a closed world, so every vtable slot resolves. */
     public void virtualSite(CodeBuffer cb, int methodCp)
     {
-        fail(Symbols.FAIL_ARG_COUNT, methodCp, 0);
+        if (!TEST_CHECKS)
+        {
+            fail(Symbols.FAIL_ARG_COUNT, methodCp, 0);
+        }
+        cb.emit(asm.A64Enc.movz(17, methodCp, 0));
     }
 
     public int vtableSlot(int methodCp)

@@ -748,6 +748,49 @@ public final class A64Emit
             cb.emit(A64Enc.ldrx(SCRATCH, 17, (int) x.imm * ObjectModel.WORD));
             dynamic(x.aux);
         }
+        else if (op == A64Select.VTARGET)
+        {
+            // O4-1a: the board's dispatch loads the target first, so the guard can test it (Baseline's order)
+            cb.emit(A64Enc.ldrx(d, a, ObjectModel.TIB_OFFSET));
+            cb.emit(A64Enc.ldrx(d, d, ObjectModel.tibSlotOffset(ObjectModel.tibVMethodSlot((int) x.imm))));
+        }
+        else if (op == A64Select.ITARGET)
+        {
+            // Baseline's itableDispatch with the directory-sentinel test: reaching the 0 terminator answers 0, which
+            // the call resolves late against the receiver (an interface named only by a lazily compiled body)
+            syms.interfaceType(cb, SCRATCH, x.aux);
+            cb.emit(A64Enc.ldrx(17, a, ObjectModel.TIB_OFFSET));
+            cb.emit(A64Enc.ldrx(17, 17, ObjectModel.tibSlotOffset(ObjectModel.TIB_TYPE_SLOT)));
+            cb.emit(A64Enc.ldrx(17, 17, ObjectModel.TYPE_ITABLE_DIR_OFFSET));
+            int search = cb.wordCount();
+            cb.emit(A64Enc.ldrx(18, 17, ObjectModel.ITABLE_ENTRY_IFACE_OFFSET));
+            int miss = cb.emit(A64Enc.cbz(18, 0));
+            cb.emit(A64Enc.cmpReg(18, SCRATCH));
+            int beq = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));
+            cb.emit(A64Enc.addImm(17, 17, ObjectModel.ITABLE_ENTRY_SIZE));
+            cb.emit(A64Enc.b(search - cb.wordCount()));
+            cb.set(beq, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - beq));
+            cb.emit(A64Enc.ldrx(17, 17, ObjectModel.ITABLE_ENTRY_TABLE_OFFSET));
+            cb.emit(A64Enc.ldrx(d, 17, (int) x.imm * ObjectModel.WORD));
+            int done = cb.emit(A64Enc.b(0));
+            cb.set(miss, A64Enc.cbz(18, cb.wordCount() - miss));
+            cb.emit(A64Enc.movReg(d, 31));                   // d = 0: resolve late
+            cb.set(done, A64Enc.b(cb.wordCount() - done));
+        }
+        else if (op == A64Select.CALLR)
+        {
+            // the target is the last use; 0 = never compiled (a null vtable slot, an itable miss): Baseline's
+            // null-slot path -- x17 = the site, x16 = the resolve trampoline, which preserves x0..x15
+            int t = r(x.uses[x.uses.length - 1]);
+            int nz = cb.emit(A64Enc.cbnz(t, 0));
+            syms.virtualSite(cb, x.aux);
+            syms.helperInto(cb, SCRATCH, Symbols.VIRTUAL_RESOLVE);
+            int join = cb.emit(A64Enc.b(0));
+            cb.set(nz, A64Enc.cbnz(t, cb.wordCount() - nz));
+            cb.emit(A64Enc.movReg(SCRATCH, t));
+            cb.set(join, A64Enc.b(cb.wordCount() - join));
+            dynamic(x.aux);
+        }
         else if (op == A64Select.YIELD)
         {
             // Baseline's poll (emitYieldPoll): load the request word; only when any core's byte is set, call the

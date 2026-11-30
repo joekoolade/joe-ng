@@ -117,7 +117,11 @@ public final class A64Select
                                              //   2 ic ivau, 3 dc civac
     public static final int FPOP = 69;       // a float/double bytecode aux (Baseline's sequence through v0/v1):
                                              //   arithmetic, neg, the compares, the conversions; uses/defs hold bits
-    public static final int CSSAVE = 70;     // emitter-only: store the used callee-saved registers (a save edge, O2-3)
+    public static final int CSSAVE = 70;
+    public static final int VTARGET = 71;    // O4-1a: defs[0] = the vtable slot imm of uses[0]'s TIB (the code word)
+    public static final int ITARGET = 72;    // ... the itable slot imm of interface cp aux for uses[0], 0 if absent
+    public static final int CALLR = 73;      // a dispatch through the target in the LAST use (0: resolve late, as
+                                             //   Baseline's null slot -- virtualSite + VIRTUAL_RESOLVE); aux = cp     // emitter-only: store the used callee-saved registers (a save edge, O2-3)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -158,6 +162,14 @@ public final class A64Select
     /** The method makes a call or polls: it saves the link register and gets a GC map. */
     public boolean nonLeaf;
     private boolean polls;
+    /** O4-1a: the on-board JIT's implicit checks ({@link Symbols#implicitChecks}), Baseline's metal sequences --
+     *  null, bounds, divide, casts, array stores and sizes, dispatch targets. The writer's image code has none. */
+    private boolean checks;
+    /** ... and its stop polls at loop headers (a stoppable /run program), and throw-site trace capture. */
+    private boolean stopPolls;
+    private boolean captureTraces;
+    /** An instance-synchronized method on the board: the implicit monitor (Baseline's emitSyncEnter/Exit). */
+    private boolean sync;
 
     public A64Select(Graph g, Symbols syms, boolean uninterruptible)
     {
@@ -242,10 +254,21 @@ public final class A64Select
                 {
                     yieldPoint(-1);                          // the prologue yieldpoint, as Baseline's
                 }
+                if (sync)
+                {
+                    syncEnter(blk);
+                }
             }
             else if (loopPolls != null && blk.startBci >= 0 && loopPolls[blk.startBci] && blk.entryDepth == 0)
             {
-                yieldPoint(blk.startBci);                    // a loop's yieldpoint, where Baseline puts one
+                if (stopPolls)
+                {
+                    stopPoll(blk);                           // Baseline's order: the stop poll, then the yieldpoint
+                }
+                if (polls)
+                {
+                    yieldPoint(blk.startBci);                // a loop's yieldpoint, where Baseline puts one
+                }
             }
             for (int i = 0; i < blk.nCode && reason == OK; i++)
             {
@@ -339,7 +362,26 @@ public final class A64Select
     private void athrow(Instr x)
     {
         int exc = v(x.in[0]);
-        int pos = x.bci;
+        nullCheck(exc, x);                                   // athrow of null throws an NPE (Baseline's metal check)
+        throwValue(exc, x.bci);
+    }
+
+    /**
+     * Throw {@code exc} from {@code pos}, as Baseline's throwStored: on the board record the throw site's trace first
+     * (CAPTURE_TRACE, so a handler in this method still sees frames), then every handler covering {@code pos} in
+     * order -- a catch-all takes it, a typed one when {@code instanceOf} says so -- and otherwise unwind to the
+     * caller. Ends the current block; nothing falls through.
+     */
+    private void throwValue(int exc, int pos)
+    {
+        if (captureTraces)
+        {
+            int tp = temp();
+            emit(CODEPC, tp, null, pos);
+            int ts = temp();
+            emit(SPVAL, ts, null, pos);
+            callInstr(HCALL, -1, new int[] { exc, tp, ts }, Symbols.CAPTURE_TRACE, 0, pos);
+        }
         for (int e = 0; e < g.exCount; e++)
         {
             if (g.exStart[e] > pos || pos >= g.exEnd[e])
@@ -354,31 +396,31 @@ public final class A64Select
             }
             if (g.exCatch[e] == 0)
             {
-                deliver(exc, h, x);
+                deliver(exc, h, pos);
                 return;
             }
             int ty = temp();
-            MInstr ta = emit(TYPEADDR, ty, null, x);
+            MInstr ta = emit(TYPEADDR, ty, null, pos);
             ta.aux = g.exCatch[e];
             int c = temp();
-            callInstr(HCALL, c, new int[] { exc, ty }, Symbols.INSTANCE_OF, 0, x);
+            callInstr(HCALL, c, new int[] { exc, ty }, Symbols.INSTANCE_OF, 0, pos);
             MBlock hit = subBlock(cur);
             MBlock miss = subBlock(hit);
-            MInstr br = emit(CBZ, -1, new int[] { c }, x);
+            MInstr br = emit(CBZ, -1, new int[] { c }, pos);
             br.term = true;
             br.targets = new MBlock[] { miss, hit };
             cur.link(miss);
             cur.link(hit);
             cur = hit;
-            deliver(exc, h, x);
+            deliver(exc, h, pos);
             cur = miss;
         }
         int pc = temp();
-        emit(CODEPC, pc, null, x);
+        emit(CODEPC, pc, null, pos);
         int sp = temp();
-        emit(SPVAL, sp, null, x);
-        callInstr(HCALL, -1, new int[] { exc, pc, sp }, Symbols.UNWIND, 0, x);
-        MInstr halt = emit(HALT, -1, null, x);
+        emit(SPVAL, sp, null, pos);
+        callInstr(HCALL, -1, new int[] { exc, pc, sp }, Symbols.UNWIND, 0, pos);
+        MInstr halt = emit(HALT, -1, null, pos);
         halt.term = true;
     }
 
@@ -391,31 +433,274 @@ public final class A64Select
     }
 
     /** Branch to handler {@code h} with the exception where the unwinder would leave it. */
-    private void deliver(int exc, MBlock h, Instr x)
+    private void deliver(int exc, MBlock h, int pos)
     {
-        MInstr d = emit(DELIVER, -1, new int[] { exc }, x);
+        MInstr d = emit(DELIVER, -1, new int[] { exc }, pos);
         d.fixedUses = new int[] { EXC_REG };
         d.term = true;
         d.targets = new MBlock[] { h };
         cur.link(h);
     }
 
+    // ----- O4-1a: the board's implicit checks, as Baseline's metal sequences ------------------------------------
+
+    /**
+     * End the current block with {@code br}, a branch TAKEN when the check passes, and follow it with the throw block,
+     * laid out as Baseline's (a never-taken fall into it): {@code helper} allocates the exception from {@code args}
+     * (pinned to x0..) and it is thrown from {@code pos} as an athrow there would be. The code after the check goes
+     * on in a new block that takes over the current block's successors.
+     */
+    private void guard(MInstr br, int helper, int[] args, int pos)
+    {
+        MBlock from = cur;
+        MBlock thr = subBlock(from);
+        MBlock ok = subBlock(thr);
+        moveSuccs(from, ok);
+        br.term = true;
+        br.targets = new MBlock[] { ok, thr };
+        from.link(ok);
+        from.link(thr);
+        cur = thr;
+        int exc = valueVreg(Kind.A);
+        callInstr(HCALL, exc, args, helper, 0, pos);
+        throwValue(exc, pos);
+        cur = ok;
+    }
+
+    /** {@code to} (laid out after {@code from}) takes over {@code from}'s successors, keeping each successor's
+     *  predecessor index, which its phis' operands follow (as the Inliner's continuation does). */
+    private static void moveSuccs(MBlock from, MBlock to)
+    {
+        for (int k = 0; k < from.nSuccs; k++)
+        {
+            MBlock s = from.succs[k];
+            to.link(s);
+            for (int p = 0; p < s.nPreds; p++)
+            {
+                if (s.preds[p] == from)
+                {
+                    s.preds[p] = to;
+                    s.nPreds -= 1;                           // link() appended a second entry: drop it
+                    break;
+                }
+            }
+        }
+        from.nSuccs = 0;
+    }
+
+    /** Baseline's nullCheck: a null {@code ref} throws NullPointerException. */
+    private void nullCheck(int ref, Instr x)
+    {
+        if (!checks)
+        {
+            return;
+        }
+        MInstr br = emit(CBNZ, -1, new int[] { ref }, x);
+        guard(br, Symbols.NEW_NPE, new int[0], x.bci);
+    }
+
+    /** Baseline's boundsCheck: null, then an index not below the length (unsigned, so a negative one too) throws
+     *  ArrayIndexOutOfBoundsException naming both. */
+    private void boundsCheck(int arr, int index, Instr x)
+    {
+        if (!checks)
+        {
+            return;
+        }
+        nullCheck(arr, x);
+        int len = temp();
+        MInstr l = emit(LDRX, len, new int[] { arr }, x);
+        l.imm = ObjectModel.ARRAY_LENGTH_OFFSET;
+        MInstr br = emit(BCMP, -1, new int[] { index, len }, x);
+        br.aux = asm.A64Enc.LO;
+        guard(br, Symbols.NEW_AIOOBE_IDX, new int[] { index, len }, x.bci);
+    }
+
+    /** Baseline's divisorCheck: an integer divide or remainder by zero throws ArithmeticException. */
+    private void divisorCheck(int div, Instr x)
+    {
+        if (!checks)
+        {
+            return;
+        }
+        MInstr br = emit(CBNZ, -1, new int[] { div }, x);
+        guard(br, Symbols.NEW_ARITH, new int[0], x.bci);
+    }
+
+    /** Baseline's negativeSizeCheck: the length canonicalised (a W-register result arrives zero-extended), and a
+     *  negative one throws NegativeArraySizeException. Answers the canonical length for the allocation. */
+    private int sizeCheck(int len, Instr x)
+    {
+        if (!checks)
+        {
+            return len;
+        }
+        int c = temp();
+        emit(SXTW, c, new int[] { len }, x);
+        MInstr br = emit(BCMP, -1, new int[] { c }, x);
+        br.imm = 0;
+        br.aux = asm.A64Enc.GE;
+        guard(br, Symbols.NEW_NASE, new int[] { c, c }, x.bci);
+        return c;
+    }
+
+    /** Baseline's arrayStoreCheck (aastore, before the null and bounds checks): a value the array's element type
+     *  cannot hold throws ArrayStoreException. */
+    private void storeCheck(int arr, int val, Instr x)
+    {
+        if (!checks)
+        {
+            return;
+        }
+        int ok = temp();
+        callInstr(HCALL, ok, new int[] { arr, val }, Symbols.ARRAY_STORE_OK, 0, x);
+        MInstr br = emit(CBNZ, -1, new int[] { ok }, x);
+        guard(br, Symbols.NEW_ASE, new int[] { val, val }, x.bci);
+    }
+
+    /**
+     * Baseline's metal checkcast: null, or an object whose own Type IS the target, holds without a call (the exact-type
+     * fast path -- a raw array, whose TIB word is at most MAX_RAW_ARRAY_TIB, has no Type and asks); otherwise
+     * {@code VM.castOk} decides, and a failure throws ClassCastException(object, target) here, where the unwinder sees
+     * this method's pc (a helper cannot throw for its caller). The result is the object.
+     */
+    private void checkCast(Instr x, int d)
+    {
+        int obj = v(x.in[0]);
+        int ty = temp();
+        MInstr ta = emit(TYPEADDR, ty, null, x);
+        ta.aux = (int) x.aux;
+        MBlock from = cur;
+        MBlock tibB = subBlock(from);
+        MBlock typeB = subBlock(tibB);
+        MBlock slow = subBlock(typeB);
+        MBlock thr = subBlock(slow);
+        MBlock hold = subBlock(thr);
+        moveSuccs(from, hold);
+        MInstr isNull = emit(CBZ, -1, new int[] { obj }, x);  // null casts to anything
+        isNull.term = true;
+        isNull.targets = new MBlock[] { hold, tibB };
+        from.link(hold);
+        from.link(tibB);
+        cur = tibB;
+        int tib = temp();
+        MInstr lt = emit(LDRX, tib, new int[] { obj }, x);
+        lt.imm = ObjectModel.TIB_OFFSET;
+        MInstr raw = emit(BCMP, -1, new int[] { tib }, x);
+        raw.imm = ObjectModel.MAX_RAW_ARRAY_TIB;
+        raw.aux = asm.A64Enc.LS;                             // a raw array: no Type to compare
+        raw.term = true;
+        raw.targets = new MBlock[] { slow, typeB };
+        tibB.link(slow);
+        tibB.link(typeB);
+        cur = typeB;
+        int own = temp();
+        MInstr lo = emit(LDRX, own, new int[] { tib }, x);
+        lo.imm = 0;                                          // TIB -> Type
+        MInstr ne = emit(BCMP, -1, new int[] { own, ty }, x);
+        ne.aux = asm.A64Enc.NE;                              // not the exact Type: ask castOk
+        ne.term = true;
+        ne.targets = new MBlock[] { slow, hold };
+        typeB.link(slow);
+        typeB.link(hold);
+        cur = slow;
+        int ok = temp();
+        callInstr(HCALL, ok, new int[] { obj, ty }, Symbols.CAST_OK, 0, x);
+        MInstr br = emit(CBNZ, -1, new int[] { ok }, x);
+        br.term = true;
+        br.targets = new MBlock[] { hold, thr };
+        slow.link(hold);
+        slow.link(thr);
+        cur = thr;
+        int ty2 = temp();
+        MInstr tb = emit(TYPEADDR, ty2, null, x);            // the target again, as Baseline (the call clobbered it)
+        tb.aux = (int) x.aux;
+        int exc = valueVreg(Kind.A);
+        callInstr(HCALL, exc, new int[] { obj, ty2 }, Symbols.NEW_CCE, 0, x);
+        throwValue(exc, x.bci);
+        cur = hold;
+        MInstr m = MInstr.move(d, obj);
+        m.bci = x.bci;
+        cur.add(m);
+    }
+
+    /**
+     * Baseline's emitStopPoll, at a loop header: when a stop is pending anywhere, {@code VM.stopPoll} answers this
+     * task's stop error (or 0), and a non-zero one is thrown from the header's bci.
+     */
+    private void stopPoll(Block blk)
+    {
+        int pos = blk.startBci;
+        int cell = temp();
+        MInstr k = emit(LIMM, cell, null, pos);
+        k.imm = syms.stopCellAddr();
+        int w = temp();
+        MInstr l = emit(LDRX, w, new int[] { cell }, pos);
+        l.imm = 0;
+        MBlock from = cur;
+        MBlock slow = subBlock(from);
+        MBlock ok = subBlock(slow);
+        moveSuccs(from, ok);
+        MInstr br = emit(CBZ, -1, new int[] { w }, pos);
+        br.term = true;
+        br.targets = new MBlock[] { ok, slow };
+        from.link(ok);
+        from.link(slow);
+        cur = slow;
+        int err = valueVreg(Kind.A);
+        callInstr(HCALL, err, new int[0], Symbols.STOP_POLL, 0, pos);
+        MBlock thr = subBlock(slow);
+        MInstr keep = emit(CBZ, -1, new int[] { err }, pos);
+        keep.term = true;
+        keep.targets = new MBlock[] { ok, thr };
+        slow.link(ok);
+        slow.link(thr);
+        cur = thr;
+        throwValue(err, pos);
+        cur = ok;
+    }
+
+    /** Baseline's emitSyncEnter for an instance method: take {@code this}'s monitor, keyed by this frame's sp (the
+     *  unwinder releases it there if an exception leaves the method). Before bci 0, so no handler covers it. */
+    private void syncEnter(Block entry)
+    {
+        int recv = -1;
+        for (int i = 0; i < entry.nCode; i++)
+        {
+            if (entry.code[i].op == Op.PARAM && entry.code[i].aux == 0)
+            {
+                recv = vreg[entry.code[i].id];
+            }
+        }
+        int sp = temp();
+        emit(SPVAL, sp, null, -1);
+        callInstr(HCALL, -1, new int[] { recv, sp }, Symbols.MON_ENTER_SYNC, 0, -1);
+    }
+
     /** Everything this increment does not select, decided before any machine IR exists. */
     private int screen()
     {
+        checks = syms.implicitChecks();
+        stopPolls = checks && syms.stopPolls() && syms.stopCellAddr() != 0L;
+        captureTraces = syms.captureTraces();
         polls = syms.yieldCellAddr() != 0L && !uninterruptible;
-        loopPolls = polls ? baselineLoopHeaders(g.code) : null;
+        loopPolls = polls || stopPolls ? baselineLoopHeaders(g.code) : null;
         if (loopPolls != null && anyTrue(loopPolls))
         {
-            nonLeaf = true;                                  // a loop's yieldpoint is a call
+            nonLeaf = true;                                  // a loop's yieldpoint (or stop poll) is a call
         }
         if (baselineNonLeaf(g.code))
         {
             nonLeaf = true;                                  // Baseline's leaf decision, so the polls and LR match
         }
-        if (g.isSynchronized && syms.implicitChecks())
+        if (g.isSynchronized && checks)
         {
-            return R_SYNC;                                   // the implicit monitor is metal-JIT only, as Baseline's
+            if (g.isStatic)
+            {
+                return R_SYNC;                               // the class's own monitor: not yet (Baseline takes it)
+            }
+            sync = true;                                     // the implicit monitor is metal-JIT only, as Baseline's
+            nonLeaf = true;
         }
         int args = 0;
         for (int b = 0; b < g.nBlocks; b++)
@@ -555,7 +840,7 @@ public final class A64Select
         nonLeaf = true;
         if (x.aux2 == 0xB9 && !syms.isObjectPublicMethod(cp))
         {
-            return OK;                                       // itable dispatch
+            return checks && syms.interfaceSlot(cp) < 0 ? R_UNRESOLVED : OK;   // itable dispatch (board: late = later)
         }
         if (syms.isGetClass(cp) || syms.isArrayClone(cp) || syms.monitorOp(cp) != 0)
         {
@@ -629,8 +914,13 @@ public final class A64Select
 
     private MInstr emit(int op, int d, int[] uses, Instr from)
     {
+        return emit(op, d, uses, from.bci);
+    }
+
+    private MInstr emit(int op, int d, int[] uses, int bci)
+    {
         MInstr m = new MInstr(op, d < 0 ? null : new int[] { d }, uses);
-        m.bci = from.bci;
+        m.bci = bci;
         cur.add(m);
         return m;
     }
@@ -680,6 +970,10 @@ public final class A64Select
         {
             int mop = op == Op.ADD ? ADD : (op == Op.SUB ? SUB : (op == Op.MUL ? MUL : SDIV));
             int[] in = { v(x.in[0]), v(x.in[1]) };
+            if (op == Op.DIV)
+            {
+                divisorCheck(in[1], x);
+            }
             if (isInt)
             {
                 int t = temp();
@@ -695,6 +989,7 @@ public final class A64Select
         {
             int a = v(x.in[0]);
             int b = v(x.in[1]);
+            divisorCheck(b, x);
             int q = temp();
             emit(SDIV, q, new int[] { a, b }, x);
             emit(MSUB, d, new int[] { q, b, a }, x);       // a - (a / b) * b: in range for ints, as Baseline's
@@ -728,6 +1023,7 @@ public final class A64Select
         else if (op == Op.GETFIELD)
         {
             int cp = (int) x.aux;
+            nullCheck(v(x.in[0]), x);
             MInstr m = emit(LDRX, d, new int[] { v(x.in[0]) }, x);
             m.imm = syms.fieldOffset(cp);
             m.aux = syms.isVolatileField(cp, false) ? 1 : 0;
@@ -758,6 +1054,7 @@ public final class A64Select
         {
             int cp = (int) x.aux;
             int obj = v(x.in[0]);
+            nullCheck(obj, x);
             store(STRX, obj, v(x.in[1]), syms.fieldOffset(cp), syms.isVolatileField(cp, false), x);
             if (compiler.Baseline.fieldIsRef(g.cls, g.cpOff, cp))
             {
@@ -781,7 +1078,7 @@ public final class A64Select
         else if (op == Op.NEWARRAY || op == Op.ANEWARRAY)
         {
             boolean ref = op == Op.ANEWARRAY;
-            int t = newArray(x, v(x.in[0]), ref ? 8 : elemSize(x.aux2));
+            int t = newArray(x, sizeCheck(v(x.in[0]), x), ref ? 8 : elemSize(x.aux2));
             MInstr tag = emit(TAGARRAY, -1, new int[] { t }, x);
             tag.aux = ref ? (int) x.aux : x.aux2;
             tag.imm = ref ? 1 : 0;
@@ -792,6 +1089,11 @@ public final class A64Select
         else if (op == Op.MULTIANEWARRAY)
         {
             int dims = x.in.length;
+            int[] counts = new int[dims];
+            for (int i = 0; i < dims; i++)
+            {
+                counts[i] = sizeCheck(v(x.in[i]), x);        // JVMS 6.5: every count, before anything is allocated
+            }
             int[] args = new int[2 + MAX_MULTI_DIMS];        // vm/VM.multiNewArray(desc, dims, c0..c3)
             args[0] = temp();
             MInstr da = emit(DESCADDR, args[0], null, x);
@@ -803,7 +1105,7 @@ public final class A64Select
             {
                 if (i < dims)
                 {
-                    args[2 + i] = v(x.in[i]);
+                    args[2 + i] = counts[i];
                 }
                 else
                 {
@@ -813,6 +1115,10 @@ public final class A64Select
                 }
             }
             callInstr(HCALL, d, args, Symbols.MULTI_NEW_ARRAY, 0, x);
+        }
+        else if (op == Op.CHECKCAST && checks)
+        {
+            checkCast(x, d);
         }
         else if (op == Op.CHECKCAST || op == Op.INSTANCEOF)
         {
@@ -830,6 +1136,7 @@ public final class A64Select
         }
         else if (op == Op.ARRAYLENGTH)
         {
+            nullCheck(v(x.in[0]), x);
             MInstr m = emit(LDRX, d, new int[] { v(x.in[0]) }, x);
             m.imm = ObjectModel.ARRAY_LENGTH_OFFSET;
         }
@@ -879,11 +1186,16 @@ public final class A64Select
         }
         else if (op == Op.MONITORENTER || op == Op.MONITOREXIT)
         {
+            nullCheck(v(x.in[0]), x);
             callInstr(HCALL, -1, new int[] { v(x.in[0]) }, op == Op.MONITORENTER ? Symbols.MON_ENTER
                       : Symbols.MON_EXIT, 0, x);
         }
         else if (op == Op.RETURN)
         {
+            if (sync)
+            {
+                callInstr(HCALL, -1, new int[0], Symbols.MON_EXIT_SYNC, 0, x);   // Baseline's emitSyncExit
+            }
             MInstr m;
             if (x.in.length == 0)
             {
@@ -926,11 +1238,16 @@ public final class A64Select
         }
         if (x.aux2 != 0xB7 && syms.isIntrinsicCall(cp))
         {
+            MBlock fromBlk = cur;
             int from = cur.n;
             intrinsic(x, d, syms.intrinsicId(cp));
-            for (int i = from; i < cur.n; i++)
+            for (int i = from; i < fromBlk.n; i++)
             {
-                cur.code[i].pinned = true;                   // magic intrinsics are pinned (BACKLOG O-constraints)
+                fromBlk.code[i].pinned = true;               // magic intrinsics are pinned (BACKLOG O-constraints)
+            }
+            for (int i = 0; cur != fromBlk && i < cur.n; i++)
+            {
+                cur.code[i].pinned = true;                   // ... and after a check's throw block (O4-1a)
             }
             return;
         }
@@ -939,6 +1256,10 @@ public final class A64Select
             int mh = syms.mathIntrinsicId(cp);
             emit(mh == compiler.Intrinsics.SMULH ? SMULH : UMULH, d, new int[] { v(x.in[0]), v(x.in[1]) }, x);
             return;
+        }
+        if ((x.aux2 == 0xB6 && !syms.isDesiredAssertionStatus(cp)) || x.aux2 == 0xB9)
+        {
+            nullCheck(v(x.in[0]), x);                        // a call on a null receiver (Baseline's order: first)
         }
         if (x.aux2 == 0xB6 || (x.aux2 == 0xB9 && syms.isObjectPublicMethod(cp)))
         {
@@ -967,17 +1288,78 @@ public final class A64Select
             mop = VCALL;
             imm = syms.vtableSlot(cp);
         }
+        if (checks && (mop == VCALL || mop == ICALL))
+        {
+            dispatchChecked(x, d, args, cp, mop, imm);
+            return;
+        }
         callInstr(mop, d, args, cp, imm, x);
     }
 
+    /**
+     * The board's dispatch, as Baseline's with implicit checks: the target is loaded first (VTARGET, or ITARGET's
+     * itable search, which answers 0 when the receiver's directory lacks the interface), then Baseline's
+     * dispatchTargetGuard -- a word that is misaligned or at or above the code ceiling is not code, and throws
+     * ArrayIndexOutOfBoundsException here -- and the call goes through the target (CALLR), whose 0 (a slot never
+     * compiled, or the itable miss) is resolved late against the receiver, as Baseline's null-slot path does.
+     */
+    private void dispatchChecked(Instr x, int d, int[] args, int cp, int mop, long slot)
+    {
+        int t = temp();
+        MInstr ld = emit(mop == VCALL ? VTARGET : ITARGET, t, new int[] { args[0] }, x);
+        ld.aux = cp;
+        ld.imm = slot;
+        int lo = temp();
+        MInstr a = emit(ANDLOW, lo, new int[] { t }, x);
+        a.imm = 2;                                           // the low two bits: misaligned
+        int sh = temp();
+        MInstr k = emit(LIMM, sh, null, x);
+        k.imm = 24;
+        int hi = temp();
+        emit(LSRV, hi, new int[] { t, sh }, x);
+        int lim = temp();
+        MInstr kl = emit(LIMM, lim, null, x);
+        kl.imm = Symbols.CODE_TOP_BYTE_MAX + 1;
+        int over = temp();
+        MInstr c = emit(CSET, over, new int[] { hi, lim }, x);
+        c.aux = asm.A64Enc.HS;                               // the top byte at or above the ceiling
+        int bad = temp();
+        emit(ORR, bad, new int[] { lo, over }, x);
+        MInstr br = emit(CBZ, -1, new int[] { bad }, x);
+        guard(br, Symbols.NEW_AIOOBE, new int[0], x.bci);
+        int n = args.length;
+        int[] uses = new int[n + 1];
+        int[] pins = new int[n + 1];
+        for (int i = 0; i < n; i++)
+        {
+            uses[i] = args[i];
+            pins[i] = i;
+        }
+        uses[n] = t;
+        pins[n] = -1;                                        // the target: any register the arguments leave
+        MInstr m = emit(CALLR, d, uses, x);
+        m.fixedUses = pins;
+        if (d >= 0)
+        {
+            m.fixedDefs = new int[] { 0 };
+        }
+        m.aux = cp;
+        m.clobbers = callerSaved();
+    }
+
     private void callInstr(int mop, int d, int[] args, int aux, long imm, Instr x)
+    {
+        callInstr(mop, d, args, aux, imm, x.bci);
+    }
+
+    private void callInstr(int mop, int d, int[] args, int aux, long imm, int bci)
     {
         int[] pins = new int[args.length];
         for (int i = 0; i < args.length; i++)
         {
             pins[i] = i;                                     // argument i in xi (receiver first)
         }
-        MInstr m = emit(mop, d, args, x);
+        MInstr m = emit(mop, d, args, bci);
         m.fixedUses = pins;
         if (d >= 0)
         {
@@ -1045,9 +1427,9 @@ public final class A64Select
             if (intrinsic && syms.intrinsicId(idx) >= compiler.Intrinsics.AA_NEW
                 && syms.intrinsicId(idx) <= compiler.Intrinsics.AA_LENGTH)
             {
-                if (syms.intrinsicId(idx) == compiler.Intrinsics.AA_NEW)
+                if (syms.intrinsicId(idx) == compiler.Intrinsics.AA_NEW || checks)
                 {
-                    return true;
+                    return true;                             // checks: a BL on the throw path (Baseline's rule)
                 }
             }
             else if (op == 0xB6 && intrinsic && !syms.intrinsicEmitsCall(idx))
@@ -1071,6 +1453,11 @@ public final class A64Select
                 {
                     return true;
                 }
+            }
+            else if (checks && (op == 0xB4 || op == 0xB5 || op == 0xBE || (op >= 0x2E && op <= 0x35)
+                                || (op >= 0x4F && op <= 0x56) || op == 0x6C || op == 0x6D || op == 0x70 || op == 0x71))
+            {
+                return true;                                 // checks: the throw path's helper call (Baseline's)
             }
             else if (op == 0xB8 && (!intrinsic || syms.intrinsicEmitsCall(idx)))
             {
@@ -1344,7 +1731,7 @@ public final class A64Select
         }
         else if (id == compiler.Intrinsics.AA_NEW)
         {
-            int t = newArray(x, a, 8);                       // a long[] (newarray long) ...
+            int t = newArray(x, sizeCheck(a, x), 8);                       // a long[] (newarray long) ...
             MInstr tag = emit(TAGARRAY, -1, new int[] { t }, x);
             tag.aux = 11;
             MInstr un = emit(TAGUNBOXED, -1, new int[] { t }, x);   // ... retyped when its elements are refs
@@ -1355,10 +1742,12 @@ public final class A64Select
         }
         else if (id == compiler.Intrinsics.AA_GET)
         {
+            boundsCheck(a, b, x);
             elementAddress(x, a, b, 3, d, LDRX);
         }
         else if (id == compiler.Intrinsics.AA_SET)
         {
+            boundsCheck(a, b, x);
             int elem = elementAddress(x, a, b, 3, -1, -1);
             store(STRX, elem, v(x.in[2]), 0, false, x);
             if (ownerHoldsRefs((int) x.aux))
@@ -1368,6 +1757,7 @@ public final class A64Select
         }
         else if (id == compiler.Intrinsics.AA_LENGTH)
         {
+            nullCheck(a, x);
             MInstr m = emit(LDRX, d, new int[] { a }, x);
             m.imm = ObjectModel.ARRAY_LENGTH_OFFSET;
         }
@@ -1676,6 +2066,7 @@ public final class A64Select
         boolean four = c == 0x2E || c == 0x30;               // iaload, faload: Baseline's sign-extending 4-byte load
         int shift = c == 0x33 ? 0 : (c == 0x34 || c == 0x35 ? 1 : (four ? 2 : 3));
         int lop = c == 0x33 ? LDRSB : (c == 0x34 ? LDRH : (c == 0x35 ? LDRSH : (four ? LDRSW : LDRX)));
+        boundsCheck(v(x.in[0]), v(x.in[1]), x);
         int base = temp();
         MInstr a = emit(ADDI, base, new int[] { v(x.in[0]) }, x);
         a.imm = ObjectModel.ARRAY_BASE_OFFSET;
@@ -1723,6 +2114,11 @@ public final class A64Select
         boolean four = c == 0x4F || c == 0x51;               // iastore, fastore
         int shift = c == 0x54 ? 0 : (c == 0x55 || c == 0x56 ? 1 : (four ? 2 : 3));
         int sop = c == 0x54 ? STRB : (c == 0x55 || c == 0x56 ? STRH : (four ? STRW : STRX));
+        if (c == 0x53)
+        {
+            storeCheck(v(x.in[0]), v(x.in[2]), x);           // aastore: the covariant check comes first
+        }
+        boundsCheck(v(x.in[0]), v(x.in[1]), x);
         int base = temp();
         MInstr a = emit(ADDI, base, new int[] { v(x.in[0]) }, x);
         a.imm = ObjectModel.ARRAY_BASE_OFFSET;

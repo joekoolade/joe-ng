@@ -348,6 +348,11 @@ public final class OptDiff implements OptTier.Diff
                 runInlined(e, key, word);
                 return;
             }
+            if (TRACE != null && (cf.thisClassName() + "." + method.name).contains(TRACE))
+            {
+                System.err.println("    " + (oc == null ? "base" : "opt ") + " " + key + (dispatch ? "@" + Long.toHexString(e.lastTarget) : "")
+                                   + " x0=" + Long.toHexString(e.x[0]) + " x1=" + Long.toHexString(e.x[1]));
+            }
             if (dispatch)
             {
                 key = key + "@" + Long.toHexString(e.lastTarget);   // the target both tiers loaded
@@ -367,6 +372,15 @@ public final class OptDiff implements OptTier.Diff
                 trace = trace * 31 + h;
                 clobber(e);
                 e.x[0] = result('J', h);
+                return;
+            }
+            if (key.startsWith("vm/VMUnwind.captureTrace("))
+            {
+                // checks mode (O4-1a): the throw site's trace -- the pc and sp are each tier's own, as unwind's.
+                // Not a simulated collection: Baseline's map there types the bytecode's operand slots, not the
+                // throw block's exception (a real Baseline gap, BACKLOG 2026-11-30), so the two would part on it.
+                trace = trace * 31 + e.x[0] * 5;
+                clobber(e);
                 return;
             }
             boolean collected = ctx == null ? collect(e, cm, e.x[31], word + 1, true)
@@ -391,6 +405,13 @@ public final class OptDiff implements OptTier.Diff
                 long exc = e.x[0];
                 trace = trace * 31 + exc;
                 unwind(e, exc, (int) ((e.x[1] - base) >> 2), e.x[2]);
+                return;
+            }
+            if (key.startsWith("vm/VM.monEnterSync("))
+            {
+                // checks mode: a synchronized method's monitor is keyed by its frame's sp -- each tier's own
+                trace = trace * 31 + e.x[0] * 3;
+                clobber(e);
                 return;
             }
             if (key.startsWith("vm/VM.instanceOf("))
@@ -850,6 +871,8 @@ public final class OptDiff implements OptTier.Diff
 
     /** The VM helpers' callee keys (they never throw here). */
     private static final java.util.Set<String> HELPERS = helperKeys();
+    /** Debug: print every simulated call of the methods whose class.name contains this (both tiers). */
+    private static final String TRACE = System.getenv("OPTDIFF_TRACE");
 
     private static java.util.Set<String> helperKeys()
     {

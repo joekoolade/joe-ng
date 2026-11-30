@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-1a: THE OPT TIER EMITS THE BOARD'S IMPLICIT CHECKS, TESTED ON THE HOST (2026-11-30).** First step of O4
+  (hot methods recompiled by the opt tier on the board; plan in PLAN.md, decided with the user: a recompiled method
+  is reached by patching its old entry). The opt tier only ever produced the writer's trusted, check-free form;
+  the board's JIT code needs Baseline's metal checks. Nothing on the board uses this yet.
+  - **What:** when `Symbols.implicitChecks()` is true, `A64Select` emits Baseline's sequences, each a branch over
+    an out-of-line throw block that allocates the exception through Baseline's helper and throws it through opt's
+    `athrow` path (handlers in the method still catch it): null checks (fields, arraylength, array access,
+    invokevirtual/invokeinterface receivers, getClass/clone/wait/notify, monitors, athrow of null), bounds,
+    divide-by-zero, negative array sizes (canonicalised first, every multianewarray count), the aastore store
+    check, checkcast with Baseline's null/exact-type fast path and an inline ClassCastException, throw-site trace
+    capture, loop-header stop polls, and the instance-synchronized method's monitor. Dispatch becomes
+    load-target (`VTARGET`, or `ITARGET`'s itable search answering 0 on a directory miss), Baseline's
+    corrupt-target guard, then a call through the register (`CALLR`), whose 0 resolves late as Baseline's null
+    slot does. Baseline's metal leaf rules are mirrored. Declined (Baseline compiles them): static synchronized
+    methods, late interface slots.
+  - **Tested:** `writer.OptDiff` gained a checks mode (`JOENG_OPT_CHECKS=1`: `WriterSymbols` answers as the board
+    does), now in `make test` beside the normal run: **2,403 methods, 229,252 runs, 0 mismatches**, 61,573 of
+    them throwing out of the method and 622 caught inside it; opt/Baseline instructions 0.853 geomean. The `--opt
+    all` image is byte-identical to main (pinned `SOURCE_DATE_EPOCH`). `make test` 0 failures.
+  - **Found on the way (BACKLOG, Collector):** Baseline's throw block keeps the new exception in an operand slot
+    its GC map types only by coincidence, and `captureTrace` can allocate -- a moved exception would be thrown
+    stale. The opt tier keeps it typed. OptDiff does not simulate a collection at `captureTrace` so the two agree.
 - **PI: THE ARM CLOCK IS ASKED FOR ITS MAXIMUM AT BOOT (2026-11-30).** The board fell from 1,500 to 600 MHz
   partway through a boot -- /threads read 600 with throttle flags 0 at 60-61 C, and FrameBench `fib(32)` went from
   69.9 to 162.5 ms in the same boot -- and also came up at 600 after a power cycle (2026-11-21, 2026-11-30). A soft
