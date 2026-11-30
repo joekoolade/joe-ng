@@ -52,6 +52,8 @@ public final class Bcm2711
      */
     public static final int  TAG_GET_CLOCK_RATE_MEASURED = 0x0003_0047;
     public static final int  TAG_GET_CLOCK_RATE = 0x0003_0002;   // requested (not measured) rate
+    public static final int  TAG_GET_MAX_CLOCK_RATE = 0x0003_0004; // in: clock id; out: the highest rate it allows
+    public static final int  TAG_SET_CLOCK_RATE = 0x0003_8002;   // in: clock id, rate, skip-turbo (0 = may set it)
     public static final int  TAG_SET_REBOOT_FLAGS = 0x0003_8064; // 1 = next boot reads tryboot.txt (one-shot)
     public static final int  TAG_SET_GPIO_STATE = 0x0003_8041;   // drive a firmware GPIO-expander pin (128+n)
     public static final int  CLOCK_ID_CORE = 4;           // the clock feeding the mini-UART

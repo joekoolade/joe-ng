@@ -102,18 +102,13 @@ the item leaves this list; new findings that are not fixed on the spot come here
   without maps). The small heap was as fragmented when tried as a fallback. Non-moving collector; S7 compaction is
   the real fix. Also: what is the ~37 MB live (two image TIBs, ~45 blocks of ~320 KB and ~100 of ~132 KB)? Same
   question as the item below.
-- **Pi did not come back from a soft `/reboot` once; a cold boot ran at 600 MHz (2026-11-21).** The `gcroots=0` S5
-  image hung on 1 of 4 reboots (no ping until power-cycled; no serial captured). After that power-on the firmware
-  measured the ARM clock at 600 MHz until a soft reboot (then 1,500). Neither attributed; capture serial next time.
-  **Seen again 2026-11-30:** after a power cycle /threads read 600 MHz, and 4 MB uploads slowed with each upload
-  (network 7.5 -> 15.8 -> 19.6 s); a soft `/reboot` gave 1,500 MHz and 2.3-2.8 s -- but the SAME boot later fell
-  to 600 MHz again with throttle flags 0 at 60 C (FrameBench fib 69.9 -> 162.5 ms), so a reboot is not a fix. Likely
-  cause: nothing asks the firmware for a clock (Linux's cpufreq sets the ARM rate and turbo over the mailbox;
-  `Mailbox` only reads). Fix candidates: SET_CLOCK_RATE to the GET_MAX_CLOCK_RATE for the ARM clock at boot, or
-  `force_turbo=1`. A push should check the clock first.
+- **Pi did not come back from a soft `/reboot` once (2026-11-21).** The `gcroots=0` S5 image hung on 1 of 4
+  reboots (no ping until power-cycled; no serial captured). Not attributed; capture serial next time. (The 600 MHz
+  cold boot seen beside it was the firmware dropping an ARM clock nobody asked for -- fixed 2026-11-30, STATUS.md;
+  still to confirm: a boot straight after a POWER CYCLE reads 1,500 on /threads.)
 - **A kernel PUT can stall outright (2026-11-30, twice).** The 40 MB `kernel8.img.new` upload got 0 bytes back
   (curl timeout after 1,054 s once; the console stuck at `web: #2 1` the second time) and the Pi stopped
-  answering until power-cycled. The clock at the time was not read (possibly the 600 MHz state above). Separately, a
+  answering until power-cycled. The clock at the time was not read (possibly the 600 MHz state, fixed since). Separately, a
   push at 1,500 MHz took 151 s (263 KB/s) where the next took 22 s. Capture serial and /threads on the next one.
 - **41.5 MB live in the large-object region during an upload (2026-11-14).** Of ~60 MB live; the trace takes a
   steady ~413 ms. Unexplained -- measure what holds it before changing anything.
