@@ -4,6 +4,27 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **COLLECTOR: THE CLINITRACEPROBE `pc 0x80` EXPLAINED -- THE SAME WINDOW, ONE HELPER DEEPER (2026-11-30).** BACKLOG
+  carried "a call inside `WriteBarrier.log`/`logSlot` broke ClinitRaceProbe (S7-4d''', UNEXPLAINED)". Reproduced on
+  #634's tree (`aa38d4c`), and the recorded wording pointed at the wrong class:
+  - **The VM `WriteBarrier` with a private `setBit` helper passes:** 9 of 9 boots on main, 4 of 4 on #634 with the
+    nursery on (`gcnursery=1 nursery=4096`). A VM helper was never the failure.
+  - **The guest `MetalBarrier` with the same helper fails 4 of 4** with the recorded signature, `TRAP ec=0
+    elr=0x80`. The S7-4d''' card says the CAS loop went into both classes, and "the Java side reverted" covers
+    both, so this is the shape that was measured then. Arms: nursery off 2 of 2 pass; VERIFY (`gcnursery=2`, every
+    collection full) 2 of 2 pass. Only minor collections fail.
+  - **The instrument:** a debug line in `LazyCompiler.lazyCompile` for every minor collection inside a lazy compile.
+    The failing boot's last one is **`of jdk/internal/misc/MetalBarrier`**, then the trap. The control (#634
+    without the helper, same instrument) has no MetalBarrier line and matches the expected output once the debug
+    lines are removed. A trap dump showed `x29=0` and `x30` a heap address (`0x63F6098`): a frame popped from
+    corrupted state, run as code in the heap.
+  - **So it is #665's bug:** the helper is a second lazily compiled guest call between `Unsafe`'s store and its log
+    bit. Its first call allocates, a minor collection runs in the window, and the old->young edge is lost. The
+    inline loop passed only because it left one lazy compile in that window instead of two -- the timing, not the
+    cause. #665 removed the window (inline `Magic.logRef`/`logSlot`, `MetalBarrier` deleted), so nothing is left
+    to fix. The `WriteBarrier.log`/`logSlot` comments now say this, and the BACKLOG item is closed. Both
+    worktrees and the instrument are discarded.
+
 - **COLLECTOR: THE 256 KB NURSERY CORRUPTION -- A WRITE BARRIER THAT WAS A CALL (2026-11-30).** BACKLOG had it as
   "`nursery=256` corrupts the nursery at boot, on every tier" (O2-4a hunt, 2026-11-28). Current main PASSED it --
   216/216 with `nursery=256`, also with `--opt all` -- because the defect is layout-sensitive, not because it was
