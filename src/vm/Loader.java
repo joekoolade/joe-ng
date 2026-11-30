@@ -1566,6 +1566,7 @@ public final class Loader
         ClassInitializer.clDepN = new int[MAXBLOB];
         ClassInitializer.clDepTop = 0;
         ClassInitializer.clinitN = 0;
+        ClinitIndex.reset();
         ClassInitializer.clinitFdFirst = -1;
         ClassInitializer.clinitRunFrom = 0;
         ArrayTypes.primArrTib = DataReferenceArray.create(12);         // array Types live in the (reclaimed) demand heap: recreate per batch

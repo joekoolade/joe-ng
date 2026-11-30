@@ -320,6 +320,7 @@ final class ClassInitializer
             {
                 clinitFdFirst = clinitN;   // run FIRST in runClinits: it registers the JavaIOFileDescriptorAccess
             }                              // that NativeDispatcher/NioSocketImpl <clinit>s read via SharedSecrets
+            ClinitIndex.add(clinitN, Loader.gView.base.toAddress());
             clinitN += 1;
         }
     }
@@ -1399,15 +1400,12 @@ final class ClassInitializer
             return false;
         }
         ClassRegistry.clTab[reg].state = RVMClass.ST_INITIALIZED;
-        int i = 0;
-        while (i < clinitN)
+        int i = ClinitIndex.firstOf(ClassRegistry.clTab[reg].base.toAddress());
+        while (i >= 0)
         {
-            if (clinitBase.get(i).EQ(ClassRegistry.clTab[reg].base.toAddress()))
-            {
-                clinitRan[i] = 1;
-                clinitDone[i] = 1;
-            }
-            i += 1;
+            clinitRan[i] = 1;
+            clinitDone[i] = 1;
+            i = ClinitIndex.nextOf(i);
         }
         return true;
     }
@@ -1603,14 +1601,14 @@ final class ClassInitializer
     /** True if {@code reg}'s initializer is claimed -- by any task, this one included -- and has not finished. */
     private static boolean initInFlight(int reg)
     {
-        int i = 0;
-        while (i < clinitN)
+        int i = ClinitIndex.firstOf(ClassRegistry.clTab[reg].base.toAddress());
+        while (i >= 0)
         {
-            if (clinitBase.get(i).EQ(ClassRegistry.clTab[reg].base.toAddress()) && clinitBusy[i] != 0 && clinitDone[i] == 0)
+            if (clinitBusy[i] != 0 && clinitDone[i] == 0)
             {
                 return true;
             }
-            i += 1;
+            i = ClinitIndex.nextOf(i);
         }
         return false;
     }
@@ -1623,15 +1621,14 @@ final class ClassInitializer
             return false;
         }
         int me = VM.curTask() + 1;
-        int i = 0;
-        while (i < clinitN)
+        int i = ClinitIndex.firstOf(ClassRegistry.clTab[reg].base.toAddress());
+        while (i >= 0)
         {
-            if (clinitBase.get(i).EQ(ClassRegistry.clTab[reg].base.toAddress()) && clinitOwner[i] != 0 && clinitOwner[i] != me
-                    && clinitDone[i] == 0)
+            if (clinitOwner[i] != 0 && clinitOwner[i] != me && clinitDone[i] == 0)
             {
                 return true;
             }
-            i += 1;
+            i = ClinitIndex.nextOf(i);
         }
         return false;
     }
@@ -1648,15 +1645,14 @@ final class ClassInitializer
     private static boolean awaitOtherInitializer(int reg)
     {
         int me = VM.curTask() + 1;
-        int i = 0;
-        while (i < clinitN)
+        int i = ClinitIndex.firstOf(ClassRegistry.clTab[reg].base.toAddress());
+        while (i >= 0)
         {
-            if (clinitBase.get(i).EQ(ClassRegistry.clTab[reg].base.toAddress()) && clinitOwner[i] != 0 && clinitOwner[i] != me
-                    && clinitDone[i] == 0)
+            if (clinitOwner[i] != 0 && clinitOwner[i] != me && clinitDone[i] == 0)
             {
                 return awaitInitializer(i, reg);
             }
-            i += 1;
+            i = ClinitIndex.nextOf(i);
         }
         return false;
     }
@@ -1708,10 +1704,10 @@ final class ClassInitializer
     private static int runPendingClinit(int reg)
     {
         int ran = 0;
-        int i = 0;
-        while (i < clinitN)
+        int i = ClinitIndex.firstOf(ClassRegistry.clTab[reg].base.toAddress());
+        while (i >= 0)
         {
-            if (clinitRan[i] == 0 && clinitCode[i] != 0L && clinitBase.get(i).EQ(ClassRegistry.clTab[reg].base.toAddress()))
+            if (clinitRan[i] == 0 && clinitCode[i] != 0L)
             {
                 int me = VM.curTask() + 1;
                 long daif = VMScheduler.schedLock();     // test-and-claim is ONE step: two tasks must not both
@@ -1864,7 +1860,7 @@ final class ClassInitializer
                 ran = 1;
                 break;
             }
-            i += 1;
+            i = ClinitIndex.nextOf(i);
         }
         if (INIT_GUARD_LOG && ran == 0)
         {
@@ -2068,14 +2064,14 @@ final class ClassInitializer
     /** True if class {@code reg} has an enqueued {@code <clinit>} that has not executed yet. */
     static boolean clinitPendingFor(int reg)
     {
-        int i = 0;
-        while (i < clinitN)
+        int i = ClinitIndex.firstOf(ClassRegistry.clTab[reg].base.toAddress());
+        while (i >= 0)
         {
-            if (clinitRan[i] == 0 && clinitCode[i] != 0L && clinitBase.get(i).EQ(ClassRegistry.clTab[reg].base.toAddress()))
+            if (clinitRan[i] == 0 && clinitCode[i] != 0L)
             {
                 return true;
             }
-            i += 1;
+            i = ClinitIndex.nextOf(i);
         }
         return false;
     }
