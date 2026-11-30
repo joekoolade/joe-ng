@@ -322,6 +322,8 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
         //     Instantiating a class pulls in all its virtual methods so their code
         //     is laid out and the vtable can point at it (even if not directly called).
         StrIntTable sizeWords = new StrIntTable();                  // layout order, entry first
+        // O3-3: a virtual callee inlines only when the image holds it anyway (compiled, not a stub)
+        OptTier.inImage = k -> sizeWords.containsKey(k) && !stubbedKeys.contains(k);
         StrSet tibClasses = new StrSet();
         ByteKeySet strings = new ByteKeySet();
         StrSet statics = new StrSet();

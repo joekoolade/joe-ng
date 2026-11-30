@@ -82,6 +82,22 @@ final class OptShapes
         return a + OptShapesPool.check(a & 0xFF);
     }
 
+    /** O3-3: invokevirtuals of a final class's methods (inherited, private and final ones are the writer's). */
+    static int shapeFinalVirtual(int x)
+    {
+        OptShapesPool p = OptShapesPool.make();
+        int a = p.add(x);
+        try
+        {
+            a = a + p.checked(x - 5);
+        }
+        catch (IllegalStateException e)
+        {
+            a = a + g(7);
+        }
+        return a + p.add(a & 3) + p.hashCode();
+    }
+
     /** Nested try ranges with different handlers, and a finally. */
     static int shapeNested(int x)
     {

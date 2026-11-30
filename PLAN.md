@@ -5198,6 +5198,11 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   frame would have); GC maps need nothing, and `getCallerClass` answers 0 for image code either way.
   **a** #657, **b** #658, **c** (2026-11-29): on by default; an inlined callee stays compiled (the image's method
   set must not depend on inlining: stashed addresses); OptDiff runs inlined callees that call. Pi level.
+- **O3-3 (2026-11-29): invokevirtuals that bind statically** -- lookup from the named class finds a final or
+  private method, or the named class is final -- inline under O3-2's rules, with no guard and no dependency: no
+  class loaded later can override them (HotSpot inlines these the same way, before CHA). No class-init rule (a
+  receiver exists). An inlined dispatch adds nothing to the writer's worklist (a dispatch never did), so the
+  image's method set stays put. `JOENG_OPT_INLINE_VIRTUAL=0` turns it off.
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

@@ -4,6 +4,31 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT COMPILER ARC, INCREMENT O3-3: inlining invokevirtuals that bind statically (2026-11-29).**
+  - **What:** an invokevirtual inlines, under O3-2's rules, when the method lookup finds from the named class is
+    final or private, or the named class is final: no class loaded later can override it, so there is no guard
+    and no dependency (HotSpot inlines these the same way, ahead of CHA). No class-initialization rule (a
+    receiver exists). `ClassFile.Method` keeps `isFinal`/`isPrivate` and `ClassFile.isFinal()` the class's bit.
+    `JOENG_OPT_INLINE_VIRTUAL=0` turns it off.
+  - **The trap: inlining a dispatch target GREW the image.** A java.base vtable slot that no call relocation reaches
+    bakes as a trap stub; inlining its body put ITS relocations in the caller, so its callees compiled and its
+    statics baked -- the first build died in the static snapshot on `ReferenceQueue.NULL_QUEUE` (java.lang.ref is
+    not opened to the writer). Rule, as Graal native-image inlines only within the reachable set it has already
+    computed: a virtual callee inlines only when the image holds it anyway (`OptTier.inImage`: compiled, not a
+    stub), decided at the caller's first compile and cached so the sizing and final passes agree. An inlined
+    dispatch adds nothing to the worklist (a dispatch never did). Measured: built 2405 methods and the same 592
+    stubs, line for line, as the gate off; 0 `helper-stash MISS`.
+  - **OptDiff:** a Baseline dispatch the opt tier inlined runs the callee's code (looked up from the named class up
+    its superclass chain), and its relocations join the expected set. New shape `shapeFinalVirtual` (a final
+    class's field-writing and throwing methods, a catch in the caller) inlines both calls.
+  - **Measured:** 264 dispatches inlined. OptDiff 0 mismatches (2381 methods, 18/18 shapes); geomean
+    opt/Baseline instructions **0.7838 vs 0.7862** off; dispatches simulated 327K vs 395K (-17%). Virt
+    regression (`--opt all`) 216/216.
+  - **Pi (OPT=all, three fresh boots each):** build 84bdd3ca262ab0b8 defines FrameBench in 599 / 598 / 601 ms
+    against main (eca58ff6c8c33d44) 596 / 595 / 595 -- level (+0.6%): the define is the board's lazy JIT of
+    java.base, which the opt tier never touches. Runs 3259-3342 ms against 3337-3472 (median -2.7%, inside the
+    run-to-run spread).
+
 - **JIT: COMPILE ONCE, RELOCATABLE (2026-11-29).** The board's JIT compiled every method twice -- at a dummy
   base to learn its size, then at the real one. A lazy single-method compile (the class's TIB already exists) now
   compiles ONCE at base 0 and relocates on install, as HotSpot (CodeBuffer + relocations, copied into an exact
