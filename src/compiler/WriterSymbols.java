@@ -566,6 +566,8 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
         case "dcCVAU(J)V" -> Intrinsics.DC_CVAU;
         case "dcCVAC(J)V" -> Intrinsics.DC_CVAC;
         case "copyWords(JJJ)V" -> Intrinsics.COPY_WORDS;
+        case "logRef(Ljava/lang/Object;Ljava/lang/Object;)V" -> Intrinsics.LOG_REF;
+        case "logSlot(JLjava/lang/Object;)V" -> Intrinsics.LOG_SLOT;
         case "dcCIVAC(J)V" -> Intrinsics.DC_CIVAC;
         case "icIALLU()V" -> Intrinsics.IC_IALLU;
         case "icIVAU(J)V" -> Intrinsics.IC_IVAU;

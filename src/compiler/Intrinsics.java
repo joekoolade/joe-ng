@@ -175,6 +175,8 @@ public final class Intrinsics
     public static final int AA_SET = 145;            // set(int, Address): lastore
     public static final int AA_LENGTH = 146;         // length(): arraylength
     public static final int SAVE_CALLEE_SAVED = 149; // magic.saveCalleeSaved(buf): x19..x28 -> [buf..buf+80) (O2-3 unwind)
+    public static final int LOG_REF = 150;           // magic.logRef(holder, value): the write barrier, object log
+    public static final int LOG_SLOT = 151;          // magic.logSlot(slot, value): the write barrier, slot log
     public static final int COPY_WORDS = 148;        // magic.copyWords(dst, src, bytes): ldp/stp loop, bytes % 8 == 0
     public static final int CALL3 = 147;             // magic.call3(addr, a, b, c): x0..x2 <- a..c, blr addr, x0 result
 }

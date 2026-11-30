@@ -1100,6 +1100,7 @@ public final class A64Select
                || id == compiler.Intrinsics.STORE64 || id == compiler.Intrinsics.BYTES
                || id == compiler.Intrinsics.ADDR_OF || id == compiler.Intrinsics.FROM_ADDR
                || id == compiler.Intrinsics.DSB || id == compiler.Intrinsics.ISB
+               || id == compiler.Intrinsics.LOG_REF || id == compiler.Intrinsics.LOG_SLOT
                || id == compiler.Intrinsics.READ_CNTPCT_EL0 || id == compiler.Intrinsics.READ_CNTFRQ_EL0
                || fenceKind(id) >= 0 || readReg(id) >= 0 || writeReg(id) >= 0 || cacheKind(id) >= 0 || rawCall(id);
     }
@@ -1254,6 +1255,11 @@ public final class A64Select
     {
         int a = x.in.length > 0 ? v(x.in[0]) : -1;
         int b = x.in.length > 1 ? v(x.in[1]) : -1;
+        if (id == compiler.Intrinsics.LOG_REF || id == compiler.Intrinsics.LOG_SLOT)
+        {
+            barrier(a, b, id == compiler.Intrinsics.LOG_SLOT, x);   // Baseline's inline barrier, pinned (BARRIER)
+            return;
+        }
         if (id == compiler.Intrinsics.UB_MOVE || id == compiler.Intrinsics.BYTES
             || id == compiler.Intrinsics.ADDR_OF || id == compiler.Intrinsics.FROM_ADDR)
         {

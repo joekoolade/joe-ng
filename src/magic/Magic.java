@@ -107,6 +107,25 @@ public final class Magic
     }
 
     /**
+     * The WRITE BARRIER after a raw reference store of {@code value} into the object {@code holder} -- what a compiled
+     * {@code putfield} emits after its store: log {@code holder} for the next minor collection, unless {@code value}
+     * cannot need it (null, or an image object). Instructions, not a call: a barrier that is a call can reach a
+     * collection between the store and the log -- a lazily compiled one did (the 256 KB nursery corruption,
+     * 2026-11-30): the young value moved and the slot kept its old address.
+     */
+    public static void logRef(Object holder, Object value)
+    {
+        throw intrinsic();
+    }
+
+    /** {@link #logRef} into the SLOT log, for a raw store of {@code value} into the reference slot at address
+     *  {@code slot} -- a static's cell, or an array element -- as {@code putstatic} and {@code aastore} log. */
+    public static void logSlot(long slot, Object value)
+    {
+        throw intrinsic();
+    }
+
+    /**
      * Copy {@code bytes} (a multiple of 8, at least 0) from {@code src} to {@code dst}, 16 bytes per {@code ldp}/{@code
      * stp} pair and one 8-byte tail. Forward only: the ranges must not overlap with {@code dst} above {@code src}.
      * Instructions, not a call. The minor collection's copy loop (frames/GC arc S7-4d''''), where a word at a time
