@@ -131,6 +131,37 @@ public final class Mailbox
         return w[1];
     }
 
+    /** The highest rate clock {@code clockId} may be set to, in Hz; 0 if the firmware does not answer. */
+    public static int maxClockRate(int clockId)
+    {
+        int[] w = new int[2];
+        w[0] = clockId;
+        w[1] = 0;
+        if (!tag(Bcm2711.TAG_GET_MAX_CLOCK_RATE, w))
+        {
+            return 0;
+        }
+        return w[1];
+    }
+
+    /**
+     * Ask the firmware to run clock {@code clockId} at {@code hz}, letting it switch turbo on when the rate needs it
+     * (the third word, skip-turbo, is 0 -- what Linux's {@code clk-raspberrypi} sends). Returns the rate the firmware
+     * says it set, 0 if it did not answer.
+     */
+    public static int setClockRate(int clockId, int hz)
+    {
+        int[] w = new int[3];
+        w[0] = clockId;
+        w[1] = hz;
+        w[2] = 0;
+        if (!tag(Bcm2711.TAG_SET_CLOCK_RATE, w))
+        {
+            return 0;
+        }
+        return w[1];
+    }
+
     /** Drive a firmware GPIO-expander pin ({@code expanderPin} = {@link Bcm2711#EXPANDER_GPIO_BASE}+n), e.g.
      *  the WiFi WL_ON power line. Returns the firmware's reply success. */
     public static boolean setExpanderGpio(int expanderPin, boolean on)

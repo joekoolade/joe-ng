@@ -53,6 +53,10 @@ public final class Uart implements magic.Uninterruptible
     /** Core clock the board's UART init measured, in Hz, for the boot's {@code core NNNMHz} line (0 = none). */
     public static int coreHz;
 
+    /** ARM clock the board's UART init asked the firmware for and then measured, in Hz, for the boot's
+     *  {@code arm NNNMHz} line (0 = none: no firmware to ask). */
+    public static int armHz;
+
     /**
      * Write one byte, translating LF to CRLF. A raw serial console (screen/minicom)
      * treats a bare {@code \n} as line-feed only — no column reset — so without the

@@ -4,6 +4,26 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **PI: THE ARM CLOCK IS ASKED FOR ITS MAXIMUM AT BOOT (2026-11-30).** The board fell from 1,500 to 600 MHz
+  partway through a boot -- /threads read 600 with throttle flags 0 at 60-61 C, and FrameBench `fib(32)` went from
+  69.9 to 162.5 ms in the same boot -- and also came up at 600 after a power cycle (2026-11-21, 2026-11-30). A soft
+  reboot did not fix it: the clock came back at 1,500 and then fell again. That made uploads slow and stalled
+  console output, and it is a hidden variable in every Pi timing.
+  - **Why:** nothing asked the firmware for an ARM rate. Under Linux the cpufreq driver (`raspberrypi-cpufreq` over
+    `clk-raspberrypi`) sets it over the mailbox; with no request the firmware falls back to its minimum. `Mailbox`
+    only read clocks.
+  - **What:** `Bcm2711Platform.consoleInit` asks GET_MAX_CLOCK_RATE (`0x00030004`) for the ARM clock (id 3) and
+    sets it with SET_CLOCK_RATE (`0x00038002`, skip-turbo 0, as Linux sends), BEFORE `MiniUart.init`, so the baud
+    divisor is computed from the core clock as it is after any change the request makes. The boot banner prints
+    the measured result: `core NNNMHz  arm NNNMHz` (`Uart.armHz`; 0 on QEMU and virt, which have no firmware to
+    ask).
+  - **Pi (`OPT=all`, build d4a3391dd15df544):** pushed over the 600 MHz board (168 s, 236 KB/s). The new boot read
+    **1,500 MHz**; eight FrameBench runs back to back in that one boot each started at 1,500 and gave **`fib(32)`
+    65.0 ms every time** (total 492-530 ms); still 1,500 with throttle flags 0 after >10 minutes up -- the old
+    image had fallen by ~4 minutes. Not yet seen: a boot straight after a POWER CYCLE (BACKLOG).
+    The cost: the SoC sits at **76 C** at 1,500 (60-63 C at 600), near the firmware's ~80 C soft limit; watch the
+    throttle flags on long runs (a heatsink, or dropping to the minimum when idle as Linux's governor does).
+  - **QEMU:** `make test` 0 failures; raspi4b ClinitRaceProbe passes, banner `core 0MHz  arm 0MHz`.
 - **LOADER: A CLASS'S `<clinit>` RECORDS FOUND BY ITS BASE, NOT BY SCANNING ALL OF THEM (2026-11-30).** A fresh
   profile of the /run define (raspi4b TCG, `OPT=all`, 5 runs pooled, 479 busy samples, idle and FrameBench's own
   run excluded) was flat: the loader's lookups ~12%, minor collections ~11%, Baseline + assembler ~10%, guest

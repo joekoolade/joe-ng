@@ -144,8 +144,21 @@ public final class Bcm2711Platform implements magic.Uninterruptible
 
     // ----- the console: the mini-UART ------------------------------------------------------------------------
 
+    /**
+     * Pin the ARM clock at its maximum, then bring up the mini-UART. Nothing else asks the firmware for an ARM rate
+     * -- on Linux the cpufreq driver does, over this same mailbox -- and without a request the firmware let the clock
+     * fall from 1,500 to 600 MHz partway through a boot, throttle flags 0 at 60 C (2026-11-30: FrameBench fib 69.9 ->
+     * 162.5 ms in one boot). The request comes first so the UART's divisor is computed from the core clock as it is
+     * after any change the ARM request makes to it.
+     */
     public static void consoleInit()
     {
+        int max = Mailbox.maxClockRate(Bcm2711.CLOCK_ID_ARM);
+        if (max > 0)
+        {
+            Mailbox.setClockRate(Bcm2711.CLOCK_ID_ARM, max);
+        }
+        Uart.armHz = Mailbox.measuredClockHz(Bcm2711.CLOCK_ID_ARM);
         MiniUart.init();
     }
 

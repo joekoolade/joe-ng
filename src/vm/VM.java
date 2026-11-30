@@ -5073,6 +5073,8 @@ public final class VM
         Uart.write(Magic.bytes("hello from joe-ng\n"));     // putc turns \n into \r\n
         Uart.write(Magic.bytes("core "));                 // the clock we calibrated the baud to
         printDec(Uart.coreHz / 1000000);                  // MHz (0 = mailbox gave no answer)
+        Uart.write(Magic.bytes("MHz  arm "));             // the ARM clock after asking for its maximum
+        printDec(Uart.armHz / 1000000);
         Uart.write(Magic.bytes("MHz\n"));
         printBuildId();
 
