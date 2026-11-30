@@ -233,11 +233,24 @@ final class OptTier
                         }
                     }
                     PC_BCI.put(key, oc.pcBci());
-                    String[] ik = new String[oc.inlinedCps.length];
+                    // O3-3: an inlined DISPATCH adds nothing: a dispatch never named its target to the worklist
+                    // (vtable slots do), so the image's method set stays what it was
+                    Leaves lv = oc.inliner instanceof Leaves l ? l : null;
+                    java.util.ArrayList<String> ikv = new java.util.ArrayList<>();
+                    for (int i = 0; i < oc.inlinedCps.length; i++)
+                    {
+                        int icp = oc.inlinedCps[i];
+                        if (lv != null && lv.virtualCps.contains(icp) && !lv.directCps.contains(icp))
+                        {
+                            continue;
+                        }
+                        ClassFile.MemberRef mr = cf.memberRef(oc.inlinedCps[i]);
+                        ikv.add(mr.owner() + "." + mr.name() + mr.descriptor());
+                    }
+                    String[] ik = new String[ikv.size()];
                     for (int i = 0; i < ik.length; i++)
                     {
-                        ClassFile.MemberRef mr = cf.memberRef(oc.inlinedCps[i]);
-                        ik[i] = mr.owner() + "." + mr.name() + mr.descriptor();
+                        ik[i] = ikv.get(i);
                     }
                     INLINED_CALLEES.put(key, ik);
                     InlineTable it = inlineTable(cf, m, oc);
@@ -359,6 +372,24 @@ final class OptTier
     /** The largest callee inlined, in bytecode bytes (HotSpot's MaxInlineSize). */
     static final int INLINE_MAX = 35;
     private static long inlinedCalls;
+    /** O3-3: of {@link #inlinedCalls}, invokevirtuals that bind statically. */
+    private static long inlinedVirtual;
+    /** O3-3: inline invokevirtuals that bind statically; {@code JOENG_OPT_INLINE_VIRTUAL=0} turns it off. */
+    static final boolean INLINE_VIRTUAL = !"0".equals(System.getenv("JOENG_OPT_INLINE_VIRTUAL"));
+
+    /**
+     * O3-3: whether a method is in the image anyway -- compiled, not a trap stub (the writer sets it; null: no
+     * image, every callee qualifies). A dispatch target is reached by no call relocation: a java.base vtable slot
+     * nothing calls directly bakes as a stub, and inlining its body would pull ITS callees and statics in (one
+     * such body baked ReferenceQueue.NULL_QUEUE, which the static snapshot cannot read). As Graal native-image
+     * inlines only within the reachable set it has already computed, a virtual callee inlines only when the
+     * image holds it -- so inlining changes the image's contents in neither direction.
+     */
+    static java.util.function.Predicate<String> inImage;
+
+    /** O3-3: each (caller, cp)'s answer, from the caller's first compile: every later pass must agree with it
+     *  (the sizing pass and the one at the address), whatever was compiled in between. */
+    private static final java.util.HashMap<String, Boolean> VIRTUAL_DECIDED = new java.util.HashMap<>();
     /** O3-2c: also inline callees that CALL (on by default; JOENG_OPT_INLINE_CALLS=0 turns it off for an A/B). */
     static final boolean INLINE_CALLS = !"0".equals(System.getenv("JOENG_OPT_INLINE_CALLS"));
     private static long inlinedNonLeaf;
@@ -541,9 +572,106 @@ final class OptTier
                     m = c;
                 }
             }
-            if (m == null || m.code == null || m.code.length > INLINE_MAX || m.exceptions.length > 0
-                || m.isSynchronized || m.isStatic == hasReceiver || m.name.equals("onIrq") || uninterruptible(ccf)
-                || (!same && clinitInChain(ccf)))
+            if (m == null || m.isStatic == hasReceiver || (!same && clinitInChain(ccf)))
+            {
+                return null;
+            }
+            compiler.opt.MFunc g = body(ccf, m, same);
+            if (g != null)
+            {
+                directCps.add(cp);
+            }
+            return g;
+        }
+
+        /** The Methodref cps {@link #leafBody} offered. */
+        final java.util.HashSet<Integer> directCps = new java.util.HashSet<>();
+
+        /** O3-3: the Methodref cps {@link #virtualBody} offered (their callees stay dispatched: see OptTier). */
+        final java.util.HashSet<Integer> virtualCps = new java.util.HashSet<>();
+
+        /**
+         * O3-3: an invokevirtual that binds statically. Lookup (JVMS 5.4.3.3) walks the named class and its
+         * superclasses; the method it finds is the one every receiver runs when it is private (JVMS 6.5: selected
+         * as resolved), final (no subclass overrides it), or the named class is final (the receiver's class IS that
+         * class). An interface default it would fall through to, an abstract method or an interface owner: no.
+         * No class-initialization rule: a receiver exists, so its class has been initialized (JVMS 5.5), and an
+         * invokevirtual initializes nothing.
+         */
+        public compiler.opt.MFunc virtualBody(int cp)
+        {
+            if (!INLINE_VIRTUAL)
+            {
+                return null;
+            }
+            ClassFile.MemberRef r;
+            try
+            {
+                r = cf.memberRef(cp);
+            }
+            catch (RuntimeException e)
+            {
+                return null;
+            }
+            ClassFile named = r.owner().equals(cf.thisClassName()) ? cf : resolver.resolve(r.owner());
+            if (named == null || named.isInterface() || r.name().startsWith("<"))
+            {
+                return null;
+            }
+            ClassFile k = named;
+            ClassFile.Method m = null;
+            int guard = 0;
+            while (k != null && m == null && guard < 32)
+            {
+                for (ClassFile.Method c : k.methods())
+                {
+                    if (c.name.equals(r.name()) && c.descriptor.equals(r.descriptor()) && !c.isStatic)
+                    {
+                        m = c;
+                    }
+                }
+                if (m == null)
+                {
+                    String sup = k.superClassName();
+                    k = sup == null ? null : resolver.resolve(sup);
+                }
+                guard += 1;
+            }
+            if (m == null || !(m.isFinal || named.isFinal() || (m.isPrivate && k == named)))
+            {
+                return null;
+            }
+            boolean same = k.thisClassName().equals(cf.thisClassName());
+            if (same && (r.name() + r.descriptor()).equals(callerKey.substring(callerKey.indexOf('.') + 1)))
+            {
+                return null;                                 // the caller itself (recursion)
+            }
+            String decided = callerKey + "#" + cp;
+            Boolean ok = VIRTUAL_DECIDED.get(decided);
+            if (ok == null)
+            {
+                ok = inImage == null || inImage.test(k.thisClassName() + "." + m.name + m.descriptor);
+                VIRTUAL_DECIDED.put(decided, ok);
+            }
+            if (!ok)
+            {
+                return null;
+            }
+            compiler.opt.MFunc g = body(k, m, same);
+            if (g != null)
+            {
+                virtualCps.add(cp);
+                inlinedVirtual += 1;
+            }
+            return g;
+        }
+
+        /** {@code m} of {@code ccf}, selected, when it may be inlined at all (size, handlers, monitor, interrupt
+         *  code, and a callee that calls only under {@link #callsOk}). */
+        private compiler.opt.MFunc body(ClassFile ccf, ClassFile.Method m, boolean same)
+        {
+            if (m.code == null || m.code.length > INLINE_MAX || m.exceptions.length > 0 || m.isSynchronized
+                || m.name.equals("onIrq") || uninterruptible(ccf))
             {
                 return null;
             }
@@ -678,7 +806,8 @@ final class OptTier
           .append(" interrupt=").append(interruptSkipped)
           .append(" deadCode=").append(deadRemoved).append(" reloadsReused=").append(reloadsReused)
           .append(" homesShared=").append(homesShared)
-          .append(" inlined=").append(inlinedCalls).append(" nonLeaf=").append(inlinedNonLeaf);
+          .append(" inlined=").append(inlinedCalls).append(" nonLeaf=").append(inlinedNonLeaf)
+          .append(" virtual=").append(inlinedVirtual);
         for (int i = 1; i < byReason.length; i++)
         {
             if (byReason[i] > 0)

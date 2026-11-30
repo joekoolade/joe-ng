@@ -20,4 +20,14 @@ public interface CalleeBodies
      * null. Its constant-pool-relocated instructions must name the caller's pool: the same class, or none at all.
      */
     MFunc leafBody(int cp, boolean hasReceiver);
+
+    /**
+     * O3-3: the body an invokevirtual of Methodref {@code cp} BINDS to without a guard -- the method lookup from
+     * the named class finds is final, or private, or the named class is final -- under {@link #leafBody}'s rules,
+     * else null. Nothing is speculated: no class loaded later can override it.
+     */
+    default MFunc virtualBody(int cp)
+    {
+        return null;
+    }
 }

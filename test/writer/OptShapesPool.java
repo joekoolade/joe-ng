@@ -52,6 +52,31 @@ final class OptShapesPool
         return x + 1;
     }
 
+    int count;
+
+    /** O3-3: an instance; the invokevirtuals below bind statically (a final class), so they inline. */
+    static OptShapesPool make()
+    {
+        return null;
+    }
+
+    /** O3-3: a field read and write through the receiver, and a call. */
+    int add(int v)
+    {
+        count = count + v;
+        return OptShapes.f(count);
+    }
+
+    /** O3-3: a callee that throws, dispatched: the CALLER's handler catches it. */
+    int checked(int v)
+    {
+        if (v < 0)
+        {
+            throw new IllegalStateException();
+        }
+        return count + v;
+    }
+
     /** O3-2c: a callee that calls (OptShapes.f is a placeholder answering a hash). */
     static int twice(int x)
     {

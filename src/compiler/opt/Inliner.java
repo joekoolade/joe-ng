@@ -43,7 +43,15 @@ public final class Inliner
             {
                 MInstr x = blk.code[i];
                 // a call that is itself inlined code names its callee's pool: depth 1 only, for now
-                MFunc g = x.op == A64Select.CALL && x.site < 0 ? bodies.leafBody(x.aux, x.imm != 0) : null;
+                MFunc g = null;
+                if (x.site < 0 && x.op == A64Select.CALL)
+                {
+                    g = bodies.leafBody(x.aux, x.imm != 0);
+                }
+                else if (x.site < 0 && x.op == A64Select.VCALL)
+                {
+                    g = bodies.virtualBody(x.aux);           // O3-3: a dispatch that binds statically
+                }
                 if (g != null && fits(g, x))
                 {
                     splice(f, blk, i, x, g);

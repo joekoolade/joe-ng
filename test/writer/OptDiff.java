@@ -71,6 +71,7 @@ public final class OptDiff implements OptTier.Diff
         }
         int shapes = 0;
         int shapesIn = 0;
+        OptTier.inImage = null;                              // the shapes' callees are in no image
         classfile.ClassFile sc = classfile.ClassFile.parse(classes.resolve("writer/OptShapes.class"));
         for (classfile.ClassFile.Method m : sc.methods())
         {
@@ -155,7 +156,7 @@ public final class OptDiff implements OptTier.Diff
             System.err.println("  INLINE TABLE " + key + ": " + inl);
             return;
         }
-        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc));
+        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc), inlinedList(cf, oc));
         if (rel != null)
         {
             mismatches += 1;
@@ -339,6 +340,12 @@ public final class OptDiff implements OptTier.Diff
             {
                 error = "call at word " + word + " has no relocation and is no dispatch site";
                 e.unsupported = error;
+                return;
+            }
+            if (dispatch && ctx == null && inlined != null && inlined.contains(key))
+            {
+                // O3-3: a dispatch the opt tier inlined (it binds statically): Baseline runs the callee it reaches
+                runInlined(e, key, word);
                 return;
             }
             if (dispatch)
@@ -733,6 +740,18 @@ public final class OptDiff implements OptTier.Diff
         }
     }
 
+    /** The keys of the calls the opt tier inlined, once per inlined site. */
+    private static java.util.List<String> inlinedList(classfile.ClassFile cf, compiler.opt.OptCompiler oc)
+    {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        for (int cp : oc.inlinedCps)
+        {
+            var r = cf.memberRef(cp);
+            keys.add(r.owner() + "." + r.name() + r.descriptor());
+        }
+        return keys;
+    }
+
     /** O3-1: the keys of the calls the opt tier inlined into this method. */
     private static java.util.Set<String> inlinedKeys(classfile.ClassFile cf, compiler.opt.OptCompiler oc)
     {
@@ -768,9 +787,17 @@ public final class OptDiff implements OptTier.Diff
             int paren = key.indexOf('(');
             String owner = key.substring(0, dot);
             classfile.ClassFile ccf = OptTier.lastResolver.resolve(owner);
+            // O3-3: an inlined invokevirtual names a class whose SUPERCLASS may declare the method
+            int guard = 0;
+            while (ccf != null && declares(ccf, key.substring(dot + 1)) == null && guard < 32)
+            {
+                String sup = ccf.superClassName();
+                ccf = sup == null ? null : OptTier.lastResolver.resolve(sup);
+                guard += 1;
+            }
             for (classfile.ClassFile.Method m : ccf.methods())
             {
-                if ((m.name + m.descriptor).equals(key.substring(dot + 1)))
+                if ((m.name + m.descriptor).equals(key.substring(dot + 1)) && m.code != null)
                 {
                     long b = 0x0300_0000L + 0x1_0000L * INLINED_BASE.size();
                     INLINED_BASE.put(key, b);
@@ -793,6 +820,18 @@ public final class OptDiff implements OptTier.Diff
         }
         INLINED_CODE.put(key, words);
         return words;
+    }
+
+    private static classfile.ClassFile.Method declares(classfile.ClassFile c, String nameDesc)
+    {
+        for (classfile.ClassFile.Method m : c.methods())
+        {
+            if ((m.name + m.descriptor).equals(nameDesc))
+            {
+                return m;
+            }
+        }
+        return null;
     }
 
     private static long inlinedBase(String key)
@@ -1029,7 +1068,8 @@ public final class OptDiff implements OptTier.Diff
     }
 
     /** Both tiers must name the same symbols: every relocation kind's keys, as multisets. */
-    private static String sameRelocations(CompiledMethod a, CompiledMethod b, java.util.Set<String> inlined)
+    private static String sameRelocations(CompiledMethod a, CompiledMethod b, java.util.Set<String> inlined,
+                                          java.util.List<String> inlinedSites)
     {
         String[] kinds = { "calls", "tibs", "types", "interfaces", "statics", "strings", "stringObjs" };
         java.util.List<String> calls = keys(a.relocs(), "calls");
@@ -1054,6 +1094,24 @@ public final class OptDiff implements OptTier.Diff
                     {
                         x.addAll(keys(c.relocs(), k));
                     }
+                }
+            }
+            // O3-3: an inlined DISPATCH had no call relocation to drop -- only the callee's own relocations come
+            java.util.List<String> extra = new java.util.ArrayList<>(inlinedSites);
+            for (String key : calls)
+            {
+                extra.remove(key);
+            }
+            for (String key : extra)
+            {
+                CompiledMethod c = INLINED_CM.get(key);
+                if (c == null && inlinedCode(key) != null)
+                {
+                    c = INLINED_CM.get(key);
+                }
+                if (c != null)
+                {
+                    x.addAll(keys(c.relocs(), k));
                 }
             }
             java.util.Collections.sort(x);

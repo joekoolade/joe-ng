@@ -40,7 +40,9 @@ public final class ClassFile
     /** A field: name, descriptor, static-ness, and {@code isVolatile} -- which the compiler fences. */
     public record FieldInfo(String name, String descriptor, boolean isStatic, boolean isVolatile) {}
 
+    private static final int ACC_PRIVATE = 0x0002;
     private static final int ACC_STATIC = 0x0008;
+    private static final int ACC_FINAL = 0x0010;
     private static final int ACC_VOLATILE = 0x0040;
     private static final int ACC_SYNCHRONIZED = 0x0020;
 
@@ -65,11 +67,17 @@ public final class ClassFile
         public final int codeBodyOff;  // Code attribute body offset (at max_stack), for the LineNumberTable, or -1
         /** Carries the {@code @magic.Optimize} pragma (a CLASS-retention annotation): opt-compile it. */
         public final boolean optimize;
+        /** ACC_FINAL: no subclass overrides it, so a virtual call that resolves here binds here. */
+        public final boolean isFinal;
+        /** ACC_PRIVATE: an invokevirtual of it (a nestmate call) selects exactly this method (JVMS 6.5). */
+        public final boolean isPrivate;
         Method(String name, String descriptor, int descOff, boolean isStatic, boolean isSynchronized,
                int maxStack, int maxLocals,
-               byte[] code, ExceptionEntry[] exceptions, int codeBodyOff, boolean optimize)
+               byte[] code, ExceptionEntry[] exceptions, int codeBodyOff, boolean optimize, int access)
         {
             this.optimize = optimize;
+            this.isFinal = (access & ACC_FINAL) != 0;
+            this.isPrivate = (access & ACC_PRIVATE) != 0;
             this.name = name;
             this.descriptor = descriptor;
             this.descOff = descOff;
@@ -159,6 +167,12 @@ public final class ClassFile
     public boolean isInterface()
     {
         return ClassReader.isInterface(bytes(), afterCp);
+    }
+
+    /** ACC_FINAL on the class: no subclass exists, so a virtual call on it binds to what lookup finds. */
+    public boolean isFinal()
+    {
+        return (ClassReader.u2(bytes(), afterCp) & ACC_FINAL) != 0;
     }
     public String[] interfaceNames()
     {
@@ -906,7 +920,7 @@ public final class ClassFile
             }
             ms[i] = new Method(name, desc, descOff, (access & ACC_STATIC) != 0,
                                (access & ACC_SYNCHRONIZED) != 0, maxStack, maxLocals, code, exceptions, codeBodyOff,
-                               optimize);
+                               optimize, access);
         }
         return ms;
     }
