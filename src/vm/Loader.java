@@ -5774,7 +5774,9 @@ public final class Loader
         // unless gcroots=0) or the gcmaps=1 shadow check -- and never in the sizing pass (base 0), which needs only
         // the code's length. The maps are about a fifth of the code; S2 kept them off by default because cores 1-3's
         // arenas were never collected, and S5a collects them.
-        b.setGcMaps(real && (StackRoots.on != 0 || GcMapShadow.on != 0));
+        boolean defer = real && LazyMaps.defer();
+        b.setGcMaps(real && (StackRoots.on != 0 || GcMapShadow.on != 0) && !defer);
+        b.setMapNotes(defer);                           // LazyMaps: the map's inputs, kept for a map built later
         int[] words = b.compileBody(extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0,
                                     mLocals[i], base, false);
         lastBaseRead = relocatable && b.baseRead();
@@ -5933,6 +5935,12 @@ public final class Loader
      * collector does not scan. It stays alive while the JIT frame table names it ({@link VMGc}); a swept body's
      * entry is dropped, and the map goes with the next collection.
      */
+    /** LazyMaps: a map built late, {@code words} = the code then the map words, kept as installCompiled keeps one. */
+    static long mapOf(int[] words, int codeLen)
+    {
+        return gcMapOf(words, codeLen);
+    }
+
     private static long gcMapOf(int[] words, int codeLen)
     {
         int n = words.length - codeLen;
@@ -5978,6 +5986,12 @@ public final class Loader
     private static void installCompiled(int i, CompileResult r)
     {
         int[] words = r.words;
+        if (r.mapInputs != null && r.frameSize > 0)
+        {
+            // the map was deferred (LazyMaps): keep its inputs, should a collection find this method on a stack
+            LazyMaps.record(mBuf.get(i), gView.base.toAddress(), gView.thisNameOff, gView.bytes.length, r.mapInputs,
+                            words.length);
+        }
         mLine.set(i, StackTrace.buildLineTable(i, r.bcToWord));       // stack-trace debug info (PC-offset -> source line)
         mSrc.set(i, StackTrace.sourceFileAddr());
         long out = mBuf.get(i);

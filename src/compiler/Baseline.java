@@ -4208,7 +4208,7 @@ public final class Baseline
      *  {@code w1}. */
     private void noteRefTransient(int w0, int w1, int slot)
     {
-        if (!gcMaps)
+        if (!gcMaps && !mapNotes)
         {
             return;
         }
@@ -4256,7 +4256,7 @@ public final class Baseline
      */
     private void restoreSpillNote(CodeBuffer cb, int mark)
     {
-        if (!gcMaps || spillN == mark)
+        if ((!gcMaps && !mapNotes) || spillN == mark)
         {
             return;
         }
@@ -4270,7 +4270,7 @@ public final class Baseline
 
     private void noteSpillDepth(CodeBuffer cb, int depth)
     {
-        if (!gcMaps)
+        if (!gcMaps && !mapNotes)
         {
             return;
         }
@@ -5575,6 +5575,22 @@ public final class Baseline
      *  only measures the code, and on cores 1-3 every allocation it makes is never reclaimed. */
     public void setGcMaps(boolean on) { gcMaps = on; }
 
+    /** Without a map ({@link #setGcMaps} off): still record the notes a map needs, and keep them
+     *  ({@link #mapInputs}) so the map can be built later. */
+    public void setMapNotes(boolean on)
+    {
+        mapNotes = on;
+    }
+
+    private boolean mapNotes;
+    private MapInputs mapInputs;
+
+    /** After a compile with {@link #setMapNotes}: the deferred map's inputs, or null (no map wanted). */
+    public MapInputs mapInputs()
+    {
+        return mapInputs;
+    }
+
     /** A relocatable compile (see {@link CodeBuffer#relocatable}): the body is compiled at base 0. */
     public void setRelocatable(boolean on)
     {
@@ -5852,6 +5868,20 @@ public final class Baseline
         // The reference map (frames/GC arc S2) rides after the last instruction, so it lives and dies with the
         // code. Only a framed method that calls has a site; the frameless entry keeps its locals in registers.
         gcMapWord = 0;
+        mapInputs = null;
+        if (!gcMaps && mapNotes && saveLR && !isEntry)
+        {
+            // deferred (vm.LazyMaps): keep exactly what RefMaps would have been handed, for a map built later
+            int nLoc = needLocals > maxLocals ? needLocals : maxLocals;
+            int opSlots = deepStack ? opStackSlots : OP_MAX;
+            if (maxActualDepth + OPSTACK_MARGIN > opSlots)
+            {
+                opSlots = maxActualDepth + OPSTACK_MARGIN;
+            }
+            mapInputs = new MapInputs(code, nLoc, opSlots, exStartPc, exEndPc, exHandlerPc, exCount, descOff, isStatic,
+                                      bcToWord, overflowBase, spillBase, outArgsBase, outArgsSlots, spillW, spillD,
+                                      spillN, trW0, trW1, trSlot, trN);
+        }
         if (gcMaps && saveLR && !isEntry)
         {
             int nLoc = needLocals > maxLocals ? needLocals : maxLocals;

@@ -2728,6 +2728,18 @@ public final class VM
             Loader.singleCompile = false;
             Uart.write(Magic.bytes("jit1 off: two-pass compiles\n"));
         }
+        DataReference lm = Heap.allocData(16);
+        int lmn = manifestValue(conf, flen, Magic.bytes("lazymaps"), lm.toAddress(), 8);
+        if (lmn > 0 && lm.loadUnsignedByte() == 0x30)
+        {
+            LazyMaps.on = false;
+            Uart.write(Magic.bytes("lazymaps off: every JIT compile builds its map\n"));
+        }
+        if (lmn > 0 && lm.loadUnsignedByte() == 0x32)
+        {
+            LazyMaps.forced = true;
+            Uart.write(Magic.bytes("lazymaps forced: deferred under the shadow check too\n"));
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {
@@ -3956,6 +3968,16 @@ public final class VM
     }
 
     /** The third word of the JIT local table's entry covering {@code pc}, or -1 when none does. */
+    /** LazyMaps: give the JIT method starting at {@code start} its (late) reference map. */
+    static void setJitMap(long start, long map)
+    {
+        long i = jitIndex(start);
+        if (i >= 0L && jitLocalTable.plus(i * 24L).loadLong() == start)
+        {
+            jitLocalTable.plus(i * 24L).plus(16L).store(map);
+        }
+    }
+
     private static long jitLocalValue(Address pc)
     {
         long i = jitIndex(pc.toLong());

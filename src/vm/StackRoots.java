@@ -83,6 +83,7 @@ final class StackRoots implements Uninterruptible
     static void init()
     {
         FrameMaps.init();
+        MapQueue.init();
         if (seen == null)
         {
             seen = new long[SEEN_SLOTS];
@@ -264,6 +265,10 @@ final class StackRoots implements Uninterruptible
                 consFrames += 1L;
                 report(ret, Magic.bytes("no-map"), fs);
                 conservative(sp + 8L, sp + fs);
+                if (ma == 0L)
+                {
+                    MapQueue.note(FrameMaps.fStart);           // a JIT method whose map was deferred: build it later
+                }
             }
             long next = Address.fromLong(sp).loadLong();
             sp = sp + fs;

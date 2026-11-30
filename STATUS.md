@@ -4,6 +4,51 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **JIT: DEFERRED REFERENCE MAPS (2026-11-30).** Building a JIT method's reference map (`RefMaps`: the type
+  dataflow, then the per-site encoding) was 13.7% of the /run define's work in the post-#662 profile, and most
+  methods are never on a stack when a collection walks it.
+  - **What:** the board's JIT compiles without a map and keeps what building one takes -- the compile's own spill
+    and transient notes and its bci -> word table (`compiler.MapInputs`, recorded by Baseline under
+    `setMapNotes`; code generation does not depend on whether a map is built). A collection that finds such a frame
+    scans it conservatively -- the walk's existing, always-correct fallback (pinned in a minor collection) -- and
+    notes the method in a fixed, allocation-free queue (`MapQueue`). The next top-level lazy compile, which already
+    holds the loader lock, builds the noted maps from the kept inputs and the installed code (`LazyMaps.drain`)
+    and installs each in the JIT frame table (`VM.setJitMap`). Same inputs, same code: the map an eager compile
+    would have appended. HotSpot's OopMapCache and OpenJ9's stack mapper build interpreted frames' maps on demand
+    the same way, but inside the collection; here the collector must not allocate, so it waits for the pause to end.
+    `lazymaps=0` in /etc/init turns it off; the gcmaps= shadow check turns it off unless `lazymaps=2` keeps it on.
+  - **Tried first and dropped, measured:** building the map by COMPILING THE METHOD AGAIN with maps, installing it
+    only if that compile reproduced the running code word for word. 51 of 130 rebuilds differed -- nearly all in
+    LENGTH, the running code a few words longer: resolution had moved on since the first compile (a call or
+    dispatch that went through a trampoline then is a direct `bl` now), so the same method legitimately compiles to
+    different code later. Keeping the inputs has no such window.
+  - **Limit:** maps are built only when a lazy compile runs. A program that has stopped compiling keeps its
+    unmapped frames on the conservative scan -- correct, less precise (more pinning in minor collections).
+  - **Audited:** `gcmaps=2` (shadow check + a collection every 1 MB) with `lazymaps=2`, the define: 67 checks,
+    **mapErr=0 MISS=0**, 1,499 of 1,680 frames mapped (the rest conservative until their maps were built), 134 maps
+    built late and every one checked from then on; eager control 0 errors too.
+  - **Measured (virt, alternating boots):** FrameBench define **129 / 134 / 130 ms vs 142 / 141 / 143 with
+    `lazymaps=0` (-7.6%)**; 2,715 compiles deferred their map, 123 maps built, 0 unsolvable, 0 stale. `make test` 0
+    failures (OptDiff 2400 methods, 0 mismatches); virt regression 216/216, GC-stressed 216/216; raspi4b suite
+    `checked=160 mismatch=0`, no failure markers, `collections=74`.
+  - **Pi (OPT=all, three fresh boots each), with the vtable name-hash prefilter below:** build 2732ff5179abdc3d
+    **419 / 404 / 405 ms against main (73b4ed515d36b3dc) 459 / 449 / 451 -- -9.8%** (the prefilter alone was
+    -2.3%); runs level. Since #660 the board's define has gone 669 -> ~405 ms (-39%).
+
+- **LOADER: VTABLE LOOKUPS COMPARE A NAME HASH FIRST (2026-11-30).** After #662 a re-profile of the /run define
+  (raspi4b TCG, 10 ms samples, idle excluded) had `utf8EqAt` at 19% of the work and 21% of the Baseline compile:
+  `vtEntryOf`'s chains are keyed by CLASS name, so each `invokevirtual` lookup compared method names across the
+  class's whole flattened vtable, and every lazy compile's `parseVtable` (via `restoreCtxForCompile`) compared each
+  virtual method against every inherited slot (`findVtSlot`). Only 32% of lazy compiles follow one in the same
+  class, so caching the context would not have paid.
+  - **What:** each vtable-table entry carries the FNV hash of its method name (`vtNameHash`, set as
+    `buildVtIndex` takes the entry), each `VtSlot` its own (`nameHash`, set by `parseVtable` and copied by
+    `inheritVtable`); a lookup hashes its probe name once and compares ints before any byte -- the effect a
+    production VM gets from interned symbols. Equal names hash equal, so it only rejects sooner.
+  - **Measured:** virt define of FrameBench, alternating against #662: **139 / 141 / 143 ms vs 146 / 146 / 148
+    (-4.5%)**. Virt regression (`--opt all`) 216/216. Pi (three fresh boots each): build a0a8ce15ce38e1e1 **443 /
+    435 / 443 ms against 450 / 451 / 459 (-2.3%)**; runs level.
+
 - **JIT: COMPILE ONCE FOR THE WHOLE BATCH (2026-11-29).** #660 compiled a lazy method once only when it compiled
   ALONE. A re-profile of the /run define (raspi4b TCG, 10 ms samples, idle excluded) still had the sizing pass at
   12% of the work: a lazy compile brings the class's uncompiled direct callees along (`scanCallees`), and a batch
