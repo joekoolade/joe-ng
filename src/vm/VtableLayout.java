@@ -69,7 +69,10 @@ final class VtableLayout
     private static final int VTTAB = 8192;               // power of two; chained
     static int[] vtBucket;                       // class-name hash -> FIRST entry, -1 when empty
     private static int[] vtBucketTail;                   // ... and the last, so appends keep the chain ascending
-    private static int[] vtNextIdx;                      // entry -> next entry with the same class-name hash
+    private static int[] vtNextIdx;
+    /** Entry -> the FNV hash of its method name, set as the index takes it: compared before any byte, as a
+     *  production VM compares interned symbols by identity. Equal names hash equal, so it only rejects sooner. */
+    private static int[] vtNameHash;                      // entry -> next entry with the same class-name hash
     private static int vtIndexed;
     /**
      * Vtable slot of a cross-class virtual/interface method. For invokevirtual the
@@ -117,7 +120,8 @@ final class VtableLayout
             int attrs = u2(p.plus(6));                      // access, name, descriptor, attrs
             if (Loader.isVirtual(u2(p), Loader.gView.cp[u2(p.plus(2))]))
             {
-                int slot = findVtSlot(Loader.gView.cp[u2(p.plus(2))], Loader.gView.cp[u2(p.plus(4))]);   // override an inherited slot?
+                int nh = Utf8.utf8Hash(Loader.gView.base.toAddress(), Loader.gView.cp[u2(p.plus(2))]);
+                int slot = findVtSlot(Loader.gView.cp[u2(p.plus(2))], Loader.gView.cp[u2(p.plus(4))], nh);   // override an inherited slot?
                 if (slot < 0)
                 {
                     if (gvCount >= MAXMV) { Loader.capHalt(Magic.bytes("Loader.MAXMV-vt"), gvCount); }   // loader-table overflow guard: halt with a clear message rather than OOB-corrupt
@@ -126,6 +130,7 @@ final class VtableLayout
                 }
                 gvTab[slot].base = Loader.gView.base;
                 gvTab[slot].name = Loader.gView.cp[u2(p.plus(2))];
+                gvTab[slot].nameHash = nh;
                 gvTab[slot].desc = Loader.gView.cp[u2(p.plus(4))];
                 gvTab[slot].implCode = Loader.findCode(bytes, p.plus(8), attrs);   // this class's own impl
                 gvTab[slot].isSync = (u2(p) & 0x0020) != 0 ? 1 : 0;     // ACC_SYNCHRONIZED (for mintPrunedStub)
@@ -143,6 +148,7 @@ final class VtableLayout
             vtBucket = new int[VTTAB];
             vtBucketTail = new int[VTTAB];
             vtNextIdx = new int[MAXVT];
+            vtNameHash = new int[MAXVT];
             int b = 0;
             while (b < VTTAB)
             {
@@ -156,6 +162,7 @@ final class VtableLayout
         {
             int h = Utf8.utf8Hash(vtClassBase.get(vtIndexed), vtClassOff[vtIndexed]) & (VTTAB - 1);
             vtNextIdx[vtIndexed] = -1;
+            vtNameHash[vtIndexed] = Utf8.utf8Hash(vtNameBase.get(vtIndexed), vtNameOff[vtIndexed]);
             if (vtBucketTail[h] < 0)
             {
                 vtBucket[h] = vtIndexed;
@@ -183,6 +190,7 @@ final class VtableLayout
     static int vtEntryOf(Address clsBase, int clsOff, Address nameBase, int nameOff, Address descBase, int descOff)
     {
         buildVtIndex();
+        int nh = Utf8.utf8Hash(nameBase, nameOff);
         int i = vtBucket[Utf8.utf8Hash(clsBase, clsOff) & (VTTAB - 1)];
         while (i >= 0)
         {
@@ -192,7 +200,7 @@ final class VtableLayout
             // walking 4,017,803 entries, 3,753,438 of them full successful class-name compares. A method name
             // rejects on its length or its first bytes. The three tests are pure and ANDed, so only the order
             // of rejection changes, never the answer.
-            if (Loader.utf8EqAt(nameBase, nameOff, vtNameBase.get(i), vtNameOff[i])
+            if (vtNameHash[i] == nh && Loader.utf8EqAt(nameBase, nameOff, vtNameBase.get(i), vtNameOff[i])
                     && Loader.utf8EqAt(descBase, descOff, vtNameBase.get(i), vtDescOff[i])
                     && Loader.utf8EqAt(clsBase, clsOff, vtClassBase.get(i), vtClassOff[i]))
             {
@@ -216,6 +224,7 @@ final class VtableLayout
                 int slot = vtSlot[i];
                 gvTab[slot].base = DataReference.fromAddress(vtNameBase.get(i));
                 gvTab[slot].name = vtNameOff[i];
+                gvTab[slot].nameHash = vtNameHash[i];
                 gvTab[slot].desc = vtDescOff[i];
                 gvTab[slot].implBuf = vtBuf[i];             // inherited (already-compiled) impl
                 gvTab[slot].implCode = 0L;
@@ -232,10 +241,15 @@ final class VtableLayout
     /** Flattened-vtable slot whose name+descriptor match, or -1 (used for override detection). */
     private static int findVtSlot(int nameOff, int descOff)
     {
+        return findVtSlot(nameOff, descOff, Utf8.utf8Hash(Loader.gView.base.toAddress(), nameOff));
+    }
+
+    private static int findVtSlot(int nameOff, int descOff, int nameHash)
+    {
         int s = 0;
         while (s < gvCount)
         {
-            if (Loader.utf8EqAt(Loader.gView.base.toAddress(), nameOff, gvTab[s].base.toAddress(), gvTab[s].name)
+            if (gvTab[s].nameHash == nameHash && Loader.utf8EqAt(Loader.gView.base.toAddress(), nameOff, gvTab[s].base.toAddress(), gvTab[s].name)
                     && Loader.utf8EqAt(Loader.gView.base.toAddress(), descOff, gvTab[s].base.toAddress(), gvTab[s].desc))
             {
                 return s;
@@ -265,10 +279,11 @@ final class VtableLayout
     /** Like {@link #findVtSlot} but for a name+descriptor living in another blob. */
     static int findVtSlotAt(Address base, int nameOff, int descOff)
     {
+        int nameHash = Utf8.utf8Hash(base, nameOff);
         int s = 0;
         while (s < gvCount)
         {
-            if (Loader.utf8EqAt(base, nameOff, gvTab[s].base.toAddress(), gvTab[s].name)
+            if (gvTab[s].nameHash == nameHash && Loader.utf8EqAt(base, nameOff, gvTab[s].base.toAddress(), gvTab[s].name)
                     && Loader.utf8EqAt(base, descOff, gvTab[s].base.toAddress(), gvTab[s].desc))
             {
                 return s;

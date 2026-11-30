@@ -26,6 +26,7 @@ final class VtSlot
     DataReference base;    // blob holding this slot's name/descriptor
     int  name;      // method name Utf8 offset (in base)
     int  desc;      // descriptor Utf8 offset (in base)
+    int  nameHash;  // Utf8.utf8Hash of the name: findVtSlot compares it before any byte
     long implBuf;   // inherited impl buffer (0 => this class's own)
     long implCode;  // this class's own method bytecode (0 => inherited)
     int  isSync;    // ACC_SYNCHRONIZED of that own method -- mintPrunedStub has no method_info to read it
