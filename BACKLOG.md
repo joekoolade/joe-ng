@@ -25,13 +25,9 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Collector
 
-- **A 256 KB nursery corrupts the nursery at boot, on every tier (found 2026-11-28, opt arc O2-4a hunt).**
-  `nursery=256` in `/etc/init`: `nursery: a block with a bad size @0x000000001E812150 size 0x1C...` then `nursery:
-  corrupt`, or an NPE in `ConcurrentHashMap.tabAt` during `BootSeeds.seedStandardProps`. The SAME address on the
-  Baseline-only image, on main's `--opt all` and on the O2-4a branch, so it is the nursery's, not a compiler's.
-  1024 KB and up boot and pass the full virt list (also with `gcnursery=2`). Likely a block larger than a small
-  nursery placed in it, or a size field that overflows the slot; unmeasured.
-- **One unexplained heap corruption in a full virt run of the O2-4a branch (2026-11-27).** Run 1 of 7: batch4 printed
+- **One unexplained heap corruption in a full virt run of the O2-4a branch (2026-11-27).** POSSIBLY the write barrier that
+  was a call (fixed 2026-11-30, STATUS "the 256 KB nursery corruption"): an old->young store whose barrier's first
+  call compiled lazily, with a minor collection inside -- unverified, since this never reproduced. Run 1 of 7: batch4 printed
   a memory dump in place of `NurseryFillProbe`'s text and `MethodHandleProbe` reported `GCVERIFY: an exact word names a
   FREE block` (status 0x4, a nursery FILLER), and `demo/RunProbe` hung after run #27. Not reproduced by:
   6 more full runs; 28 parallel stress boots of the failing batch; the full list with `gcnursery=2`, with a 1 MiB
@@ -150,8 +146,6 @@ deoptimization target and the test oracle.
 - **O2: local cleanups and AArch64 lowering.** Canonicalize/fold, GVN, DCE; shifts folded into operands, scaled
   addressing (`[base, idx, lsl #3]`), `CBZ`/`CBNZ`/`TBZ`, `MADD`, `CSEL` for simple diamonds. The A72 is out of
   order, so register allocation and removing loads and checks matter more than instruction scheduling.
-- **O3: inlining that needs no speculation.** Static, private, final and `invokespecial` calls, constructors, small
-  accessors; magic intrinsics inlined everywhere.
 - **O4: profiling and speculation.** Invocation and back-edge counters in Baseline code trigger recompiles; receiver
   type profiles at `invokevirtual`/`invokeinterface`; CHA devirtualization that registers dependencies, so runtime
   class loading invalidates the right methods; deopt by OSR into a Baseline frame. Compile synchronously at the

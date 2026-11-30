@@ -4412,6 +4412,14 @@ public final class Baseline
         {
             cb.emit(A64Enc.stlrw(31, popReg()));            // STLR wzr, [lock]  (release)
         }
+        else if (id == Intrinsics.LOG_REF || id == Intrinsics.LOG_SLOT)
+        {
+            // logRef(holder, value) / logSlot(slot, value): the inline write barrier, as putfield / aastore emit it
+            // after their store -- no call, so no collection can fall between a raw store and its log
+            int val = popReg();
+            int holder = popReg();
+            emitWriteBarrier(cb, holder, val, id == Intrinsics.LOG_SLOT);
+        }
         else if (id == Intrinsics.DSB)
         {
             cb.emit(A64Enc.dsb());

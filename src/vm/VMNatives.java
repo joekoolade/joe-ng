@@ -358,17 +358,7 @@ final class VMNatives
         }
         long size = ref.toAddress().plus(8L).loadLong() & -8L;          // block size from the status word
         ObjectReference copy = Heap.alloc((int) size).toObjectReference();
-        copy.toAddress().store(ref.toAddress().loadLong());            // same TIB (raw elem size or typed array TIB)
-        long i = 16L;
-        while (i < size)
-        {
-            copy.toAddress().plus(i).store(ref.toAddress().plus(i).loadLong());
-            i += 8L;
-        }
-        if (!Nursery.contains(copy.toLong()))
-        {
-            WriteBarrier.log(copy.toLong());               // a LARGE copy is old: raw stores of young referents (S7-4)
-        }
+        RawCopy.cloneInto(ref, copy, size);              // no safepoint in the copy or before its barrier (RawCopy)
         return copy.toLong();
     }
 

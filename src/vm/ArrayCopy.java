@@ -122,23 +122,27 @@ final class ArrayCopy
             return;
         }
         long es = VMNatives.elemSize(src);
-        if (dk != PRIM && es == 8L)
-        {
-            WriteBarrier.log(dst.toLong());                // references copied in raw: log the destination (S7-2)
-        }
-        Address from = src.toAddress().plus((long) ObjectModel.ARRAY_BASE_OFFSET + (long) srcPos * es);
-        Address to = dst.toAddress().plus((long) ObjectModel.ARRAY_BASE_OFFSET + (long) dstPos * es);
+        boolean refs = dk != PRIM && es == 8L;
+        long srcOff = (long) ObjectModel.ARRAY_BASE_OFFSET + (long) srcPos * es;
+        long dstOff = (long) ObjectModel.ARRAY_BASE_OFFSET + (long) dstPos * es;
         if (sk == REF && dk == REF && src.NE(dst))
         {
             Address bound = elemTypeOf(dst);
             Address stype = elemTypeOf(src);
             if (!bound.isZero() && !stype.isZero() && VM.typesAssignable(stype, bound) == 0)
             {
-                copyChecked(from, to, len, stype, bound);
+                // JLS: the elements before the first that does not fit are copied, then ArrayStoreException
+                int ok = firstMisfit(src, srcPos, len, bound);
+                RawCopy.copy(src, srcOff, dst, dstOff, (long) ok * 8L, 8L, true);
+                if (ok < len)
+                {
+                    throwMisfit(stype, bound);
+                }
                 return;
             }
         }
-        move(from, to, (long) len * es, es);
+        // the copy itself has no safepoint, and logs a reference destination after it (RawCopy)
+        RawCopy.copy(src, srcOff, dst, dstOff, (long) len * es, es, refs);
     }
 
     /** The ArrayStoreException checks that need no element: what each side IS. */
@@ -220,70 +224,38 @@ final class ArrayCopy
      * The element-by-element copy between reference arrays of unrelated element types: each non-null element must
      * be an instance of the destination's element type, and the ones before the first that is not stay copied.
      */
-    private static void copyChecked(Address from, Address to, int len, Address stype, Address bound)
+    /**
+     * How many of {@code src}'s {@code len} elements from {@code srcPos} fit an array of {@code bound} before the first
+     * that does not. Reads through {@code src} each time -- never a raw address held across this loop's yieldpoint,
+     * where a minor collection can move the array.
+     */
+    private static int firstMisfit(ObjectReference src, int srcPos, int len, Address bound)
     {
-        long i = 0L;
-        while (i < (long) len)
+        int i = 0;
+        while (i < len)
         {
-            ObjectReference v = from.plus(i * 8L).loadObjectReference();
+            ObjectReference v = src.toAddress().plus((long) ObjectModel.ARRAY_BASE_OFFSET + (long) (srcPos + i) * 8L)
+                    .loadObjectReference();
             if (!v.isNull() && VM.instanceOf(v, bound) == 0)
             {
-                byte[] s = Loader.typeNameBytes(stype);
-                byte[] b = Loader.typeNameBytes(bound);
-                if (VM.typesAssignable(bound, stype) == 0)
-                {
-                    throwAse(cat(cat(Magic.bytes("arraycopy: type mismatch: can not copy "), s,
-                            Magic.bytes("[] into ")), b, Magic.bytes("[]")));
-                }
-                throwAse(cat(cat(Magic.bytes("arraycopy: element type mismatch: can not cast one of the elements of "),
-                        s, Magic.bytes("[] to the type of the destination array, ")), b, new byte[0]));
+                return i;
             }
-            to.plus(i * 8L).store(v);
-            i += 1L;
+            i += 1;
         }
+        return len;
     }
 
-    /**
-     * Copy {@code n} bytes, overlap-safe like {@code memmove}, a whole element at a time where the element is a
-     * word or an int so no reference or long is ever half-written.
-     */
-    private static void move(Address from, Address to, long n, long es)
+    private static void throwMisfit(Address stype, Address bound)
     {
-        long step = es == 8L || es == 4L ? es : 1L;
-        if (to.LE(from))
+        byte[] s = Loader.typeNameBytes(stype);
+        byte[] b = Loader.typeNameBytes(bound);
+        if (VM.typesAssignable(bound, stype) == 0)
         {
-            long i = 0L;
-            while (i < n)
-            {
-                moveOne(from.plus(i), to.plus(i), step);
-                i += step;
-            }
+            throwAse(cat(cat(Magic.bytes("arraycopy: type mismatch: can not copy "), s,
+                    Magic.bytes("[] into ")), b, Magic.bytes("[]")));
         }
-        else
-        {
-            long i = n;
-            while (i > 0L)
-            {
-                i -= step;
-                moveOne(from.plus(i), to.plus(i), step);
-            }
-        }
-    }
-
-    private static void moveOne(Address from, Address to, long step)
-    {
-        if (step == 8L)
-        {
-            to.store(from.loadLong());
-        }
-        else if (step == 4L)
-        {
-            to.store(from.loadInt());
-        }
-        else
-        {
-            to.store((byte) from.loadUnsignedByte());
-        }
+        throwAse(cat(cat(Magic.bytes("arraycopy: element type mismatch: can not cast one of the elements of "),
+                s, Magic.bytes("[] to the type of the destination array, ")), b, new byte[0]));
     }
 
     private static void throwAse(byte[] msg)

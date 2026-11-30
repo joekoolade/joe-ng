@@ -4,6 +4,47 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **COLLECTOR: THE 256 KB NURSERY CORRUPTION -- A WRITE BARRIER THAT WAS A CALL (2026-11-30).** BACKLOG had it as
+  "`nursery=256` corrupts the nursery at boot, on every tier" (O2-4a hunt, 2026-11-28). Current main PASSED it --
+  216/216 with `nursery=256`, also with `--opt all` -- because the defect is layout-sensitive, not because it was
+  gone: #655's tree failed every boot (`HelloDemo`: ClassCastException, TIB `0xd280000a`, an A64 `movz`); a bisect
+  "fixed" it at #660 (compile once), but #660 with compile-once forced off failed again, #661/#662 likewise, and
+  #663 with both compile-once AND lazy maps off passed -- #663's other change, the vtable prefilter, only allocates
+  a table. CLAUDE.md's rule held: a bisect over a layout-sensitive bug ranks perturbations, not causes.
+  - **How it was found (instruments, on #662 with two-pass compiles, which failed deterministically):**
+    `gcnursery=2` (VERIFY) named a STALE slot: a `ConcurrentHashMap$Node[]` in the mature heap, `+0x60`, naming
+    evacuated nursery space. A debug walk of arena 0 at the START of each minor -- reference arrays only, and a
+    slot logged in EITHER log (an `aastore` logs the ELEMENT in the slot log: the first version of the walk missed
+    that and reported a correctly logged `int[][]`) -- found exactly one unlogged old->young slot, at minor #151,
+    absent at the end of minor #150 and after #150's full trace: a mutator store between collections. The young
+    Node was `os.name -> joe-ng`: `BootSeeds.seedStandardProps`' FIRST property, through `Properties.setProperty`
+    -> `ConcurrentHashMap.putVal` -> `casTabAt` -> `Unsafe.compareAndSetReference`. `lazylog=1` showed the order:
+    the CAS stored the Node, then the FIRST call to the barrier, `MetalBarrier.logAt`, went through a lazy-compile
+    stub (21 ms) -- and minor #151 ran inside that compile, between the store and its log.
+  - **Fix: the barrier is never a call.** New intrinsics `Magic.logRef(holder, value)` (object log) and
+    `Magic.logSlot(slot, value)` (slot log) emit `Baseline.emitWriteBarrier` inline -- the very sequence `putfield`
+    / `putstatic` / `aastore` emit -- in both tiers (Baseline's intrinsic lowering; the opt tier's pinned `BARRIER`),
+    mapped by name in the writer, the metal writer and the board's `magicId`. `Unsafe`'s reference stores and CASes,
+    `AtomicReferenceFieldUpdater` and `Field.set` use them; `MetalBarrier` is deleted. HotSpot's barriers are
+    emitted inline the same way, and its `Unsafe` reference stores are intrinsics that carry them.
+  - **The same family, fixed by reading after the measurement pointed there:** (1) `ArrayCopy.arraycopy` logged the
+    destination BEFORE a copy whose loop had yieldpoints, over RAW addresses of both arrays -- a minor collection
+    mid-copy moves either array (the rest reads or writes evacuated space) or forwards and un-logs the slots
+    copied so far; `VMNatives.arrayClone` copied in a yieldpointing loop and logged after it. Both now copy in
+    `vm.RawCopy` (`Uninterruptible`: no yieldpoints), which logs after the last store; the element-type check of a
+    checked reference copy is a separate pass over `ObjectReference`s that may yield, then the copy, then the
+    `ArrayStoreException` -- JLS order kept. (2) `Field.set` computed the slot's raw address, then called
+    `getType()`/`isInstance()` (which can compile, so allocate, so collect) before storing through it: the address
+    is taken again after them.
+  - **Measured:** #662 with two-pass compiles -- the build that failed every boot -- now passes `nursery=256`
+    plain and under VERIFY, with the arena walk reporting no unlogged old->young slot. On main: `make test` 0
+    failures (OptDiff 2399 methods, 0 mismatches; overlaycheck OK); virt regression (`--opt all`) 216/216; the
+    full virt list at `nursery=256` + `gcnursery=2` (VERIFY) 216/216 on Baseline and 216/216 with `--opt all`, no
+    STALE report; raspi4b suite `checked=160 mismatch=0`, `collections=74`, no failure markers.
+  - **Pi (OPT=all):** build 08d1d6fb03fc56cd, six fresh boots, FrameBench defines 405-418 ms, every run clean --
+    level with #663's 404-419 for the same code without this fix. (The same-session main control's upload timed
+    out after 17 min -- `PUT ... FAILED`, nothing staged -- and the A/B script, which checked only for a failed
+    BOOT, timed the fix build twice; noted rather than re-run.)
 - **JIT: DEFERRED REFERENCE MAPS (2026-11-30).** Building a JIT method's reference map (`RefMaps`: the type
   dataflow, then the per-site encoding) was 13.7% of the /run define's work in the post-#662 profile, and most
   methods are never on a stack when a collection walks it.

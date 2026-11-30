@@ -44,7 +44,7 @@ public class AtomicReferenceFieldUpdater<T, V>
         long off = fieldOffset0(fname, obj);
         Address a = Address.fromObject(obj).plus(off);
         a.store((newValue == null) ? 0L : Magic.addrOf(newValue));
-        jdk.internal.misc.MetalBarrier.log(obj);           // a reference store the compiler cannot see (S7-2)
+        Magic.logRef(obj, newValue);                       // inline barrier, never a call (Magic.logRef)
     }
 
     public void lazySet(T obj, V newValue)
@@ -66,7 +66,7 @@ public class AtomicReferenceFieldUpdater<T, V>
         long e = (expect == null) ? 0L : Magic.addrOf(expect);
         long u = (update == null) ? 0L : Magic.addrOf(update);
         boolean ok = Magic.cas64(Magic.addrOf(obj) + off, e, u);
-        jdk.internal.misc.MetalBarrier.log(obj);
+        Magic.logRef(obj, update);
         return ok;
     }
 }

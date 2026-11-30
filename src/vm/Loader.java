@@ -9448,6 +9448,8 @@ public final class Loader
         if (Utf8.isName(gView.base.toAddress(), n, 0x6D70696472L, 5))      { return Intrinsics.READ_MPIDR; }  // "mpidr" (which core am I?)
         if (Utf8.isName(gView.base.toAddress(), n, 0x7365747072696FL, 7))  { return Intrinsics.SET_PRIO; }    // "setprio"
         if (Utf8.isName(gView.base.toAddress(), n, 0x6765747072696FL, 7))  { return Intrinsics.GET_PRIO; }    // "getprio"
+        if (Utf8.isName(gView.base.toAddress(), n, 0x6C6F67526566L, 6))    { return Intrinsics.LOG_REF; }     // "logRef" (barrier)
+        if (Utf8.isName(gView.base.toAddress(), n, 0x6C6F67536C6F74L, 7))  { return Intrinsics.LOG_SLOT; }    // "logSlot"
         return -1;
     }
 

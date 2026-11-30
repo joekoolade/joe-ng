@@ -293,14 +293,18 @@ public final class Field extends AccessibleObject implements Member
             {
                 throw new IllegalArgumentException(name);
             }
+            // The address AGAIN, after those calls: each may compile, so allocate, so run a minor collection that
+            // moves a young obj -- a raw address taken before it names evacuated space (frames/GC arc S7-4)
+            boolean isStatic = Modifier.isStatic(modifiers);
+            a = writableAddr(obj);
             Address.fromLong(a).store(value == null ? 0L : Magic.addrOf(value));
-            if (Modifier.isStatic(modifiers))
+            if (isStatic)
             {
-                jdk.internal.misc.MetalBarrier.logSlot(a);  // a static's cell: the slot log, as putstatic (S7-4d'')
+                Magic.logSlot(a, value);                   // a static's cell: the slot log, as putstatic (S7-4d'')
             }
             else
             {
-                jdk.internal.misc.MetalBarrier.log(obj);   // a raw reference store: log the object (S7-2)
+                Magic.logRef(obj, value);                  // inline barrier, never a call (Magic.logRef)
             }
             return;
         }
