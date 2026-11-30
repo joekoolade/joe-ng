@@ -729,6 +729,14 @@ final class LazyCompiler
         VM.printDec(Loader.singleDone);
         Uart.putc(0x2F);
         VM.printDec(Loader.singleFellBack);
+        Uart.write(Magic.bytes(" maps="));
+        VM.printDec((int) LazyMaps.built);
+        Uart.putc(0x2F);
+        VM.printDec((int) LazyMaps.noMap);
+        Uart.putc(0x2F);
+        VM.printDec((int) LazyMaps.gone);
+        Uart.putc(0x2F);
+        VM.printDec((int) LazyMaps.deferred);
         Uart.putc(0x0A);
     }
 
@@ -809,6 +817,10 @@ final class LazyCompiler
         if (lzTab[idx].cache.toLong() != 0L)
         {
             return lzTab[idx].cache.toLong();                    // another core compiled it while we waited for the lock
+        }
+        if (VM.loaderDepth == 1)
+        {
+            LazyMaps.drain();                           // maps collections asked for: before this compile's own context
         }
         ClassInitializer.ensureClinit(lzTab[idx].reg);                   // JVMS 5.5 barrier: first call into the class initializes it.
                                                         // BEFORE restoreCtxForCompile -- the initializer re-enters here

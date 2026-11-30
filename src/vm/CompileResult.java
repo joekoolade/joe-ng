@@ -34,6 +34,7 @@ final class CompileResult
     final int[] handlerW;
     final int[] catchCp;      // ... and each one's catch_type cp index (0 = catch-all)
     final int[] bcToWord;     // bci -> machine word offset (-1 where no instruction starts), for the line table
+    final compiler.MapInputs mapInputs;   // LazyMaps: the deferred reference map's inputs, or null
 
     CompileResult(Baseline b, int[] words, int[] catchCp)
     {
@@ -56,5 +57,6 @@ final class CompileResult
             h += 1;
         }
         this.bcToWord = b.bcToWord();
+        this.mapInputs = b.mapInputs();
     }
 }
