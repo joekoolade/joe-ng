@@ -98,9 +98,10 @@ final class WriteBarrier implements Uninterruptible
         long bit = 1L << (int) ((o >> 3) & 63L);
         long old = w.loadLong();
         // The OR is ATOMIC, as the compiled barrier's is (S7-4d'''): a word covers 512 bytes, so two cores logging
-        // neighbouring objects share it, and a plain load/or/store loses a bit. INLINE, not a helper: MEASURED, a
-        // shared private helper here sent ClinitRaceProbe (nursery on) to a wild pc 0x80 in 24 of 24 boots; why is
-        // not established -- this runs inside collections (the drain, fullEdge), so keep it call-free.
+        // neighbouring objects share it, and a plain load/or/store loses a bit. Inline: this runs inside
+        // collections (the drain, fullEdge). The S7-4d''' "helper -> wild pc 0x80" failure was the GUEST
+        // MetalBarrier's helper, a lazy compile between a store and its log (STATUS 2026-11-30); a helper here
+        // passes.
         while ((old & bit) == 0L && !w.attempt(old, old | bit))
         {
             old = w.loadLong();
@@ -123,9 +124,10 @@ final class WriteBarrier implements Uninterruptible
         long bit = 1L << (int) ((a >> 3) & 63L);
         long old = w.loadLong();
         // The OR is ATOMIC, as the compiled barrier's is (S7-4d'''): a word covers 512 bytes, so two cores logging
-        // neighbouring objects share it, and a plain load/or/store loses a bit. INLINE, not a helper: MEASURED, a
-        // shared private helper here sent ClinitRaceProbe (nursery on) to a wild pc 0x80 in 24 of 24 boots; why is
-        // not established -- this runs inside collections (the drain, fullEdge), so keep it call-free.
+        // neighbouring objects share it, and a plain load/or/store loses a bit. Inline: this runs inside
+        // collections (the drain, fullEdge). The S7-4d''' "helper -> wild pc 0x80" failure was the GUEST
+        // MetalBarrier's helper, a lazy compile between a store and its log (STATUS 2026-11-30); a helper here
+        // passes.
         while ((old & bit) == 0L && !w.attempt(old, old | bit))
         {
             old = w.loadLong();

@@ -59,10 +59,6 @@ the item leaves this list; new findings that are not fixed on the spot come here
 - **Pretenure the JIT map entries (2026-11-25, S7-4d'').** The statics-and-JIT-maps phase was ~11 ms of the Pi's
   minor phases before S7-4d''''; the map entries are young when created and long-lived, so allocating them mature
   removes them from every minor.
-- **A call inside `WriteBarrier.log`/`logSlot` broke ClinitRaceProbe (2026-11-25, S7-4d''', UNEXPLAINED).** Sharing a
-  private `setBit` helper between them sent ClinitRaceProbe (nursery on, 4 MB) to a wild pc `0x80` in 24 of 24
-  boots; inlining the same CAS loop passes 24 of 24. They run inside collections; why a call there breaks is not
-  established, and the rule "keep them call-free" stands only on the measurement.
 - **`gcpromote=1` is a dead A/B switch (2026-11-26).** S7-4c measured that skipping the general free list for copies
   costs a full collection; S7-4d'''' kept the default order on the lean path. Remove the switch and its branch.
 - **SslEngineProbe exceeds the 900 s cap in the 64 KB VERIFY arm at `-j 4` (2026-11-25, low).** 12,793 collections;
