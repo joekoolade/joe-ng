@@ -5203,6 +5203,57 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   class loaded later can override them (HotSpot inlines these the same way, before CHA). No class-init rule (a
   receiver exists). An inlined dispatch adds nothing to the writer's worklist (a dispatch never did), so the
   image's method set stays put. `JOENG_OPT_INLINE_VIRTUAL=0` turns it off.
+- **O4 (planned 2026-11-30): the opt tier on the board, for hot methods.** What stands between `compiler.opt` and
+  the board JIT (survey 2026-11-30):
+  - **Not in the image.** Only `writer.OptTier` calls it; nothing in `vm/` reaches it.
+  - **It emits only the trusted image form** (`A64Select`'s header): no null, bounds, divide-by-zero, aastore or
+    negative-size checks, checkcast through a helper that halts on metal, no null-vtable or itable-sentinel guard,
+    no stop polls, and every synchronized method declined (`R_SYNC` when `implicitChecks()`). Baseline emits all of
+    these when `MetalSymbols.implicitChecks()` is true.
+  - **Failure model.** The writer declines a method by catching a RuntimeException from a symbol query;
+    `MetalSymbols.fail` halts the board instead.
+  - **Inlining** needs a board `CalleeBodies` and a Symbols per callee class (`MetalSymbols` is one instance bound to
+    `Loader.gView`).
+  - **Metadata.** Unwinding and GC already work for JIT opt code -- `VMUnwind`/`StackRoots` read only the map at
+    `VM.gcMapAt(pc)`, which the JIT tables answer, and the opt map is self-contained (callee-saved bitmaps
+    included). Two gaps: the opt map must be registered eagerly (`LazyMaps` rebuilds a BASELINE map), and the line
+    table must come from `pcBci` (the JIT's `bcToWord` filter is wrong for opt block order). Inline tables exist
+    only in the image symbol entry.
+  - **Callers hold the old entry everywhere:** direct BLs in other methods' code, same-class co-compiled calls,
+    static cells, deferral stubs (TIB/itable), site memos, the registry.
+
+  **Decided with the user (2026-11-30): a recompiled method is reached by PATCHING ITS OLD ENTRY** -- the first
+  word of the Baseline body becomes `B <opt entry>` (B is in the ARM ARM's list of instructions that may be
+  modified while another core executes them), followed by the code-install maintenance on every core. Every
+  holder of the old address arrives and jumps; frames already inside the Baseline body finish there. HotSpot marks
+  an old nmethod "not entrant" the same way. The redirectable holders (static cell, `stubLit`, `lzTab.cache`,
+  `rgTab.buf` + `markRegDirty`) are updated as well, so most calls skip the extra branch. Rejected: Jikes RVM's
+  call-through-a-code-pointer (every Baseline BL becomes load + BLR) and rewriting call sites (needs a complete
+  edge census that does not exist). Counters, not sampling, trigger it (decided 2026-11-26), and the compile is
+  synchronous at the threshold first.
+
+  **Increments:**
+  - **O4-1a: the metal checks in opt, tested on the host.** When `implicitChecks()` is true, A64Select/A64Emit
+    emit Baseline's metal sequences: null, bounds, divide-by-zero, aastore, negative size, checkcast that throws,
+    the null-vtable and itable-sentinel guards, stop polls, the synchronized-method monitor. `OptDiff` runs every
+    image method with checks ON against Baseline with checks ON (a test Symbols that says yes), and its shapes
+    gain throwing cases. Nothing on the board changes.
+  - **O4-1b: opt in the image, forced from `/etc/init`.** A board driver (`vm.OptJit`, no JDK collections)
+    compiles at the final address inside `JitFixups`, registers the map eagerly and a `pcBci` line table, and
+    declines (Baseline instead) on any refusal without halting. `optjit=<keys|all>` makes a method's FIRST compile
+    an opt one, with no inlining. Measured: image growth, on-board compile time per method vs Baseline.
+  - **O4-1c: `optjit=all` through the probe regression on virt and a Pi /run** -- the board's opt code behaves
+    exactly like Baseline before anything chooses it.
+  - **O4-2: counters and recompile.** An invocation counter in the Baseline prologue and a back-edge counter at
+    loop headers (Baseline code only; image opt code has none); at the threshold, compile synchronously under the
+    loader lock and patch the old entry. Thresholds measured on FrameBench and the /run define (the define must
+    not get slower).
+  - **O4-3: inlining on the board** -- a board `CalleeBodies`, a Symbols per callee class, inline tables for JIT
+    code so traces keep inlined frames.
+  - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's
+    invokevirtual/invokeinterface; opt inlines the dominant receiver behind a TIB compare with the normal dispatch
+    as the fallback. No deopt needed.
+  - **Later (O5 or BACKLOG): CHA with dependencies and deopt, OSR for long-running loops.**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

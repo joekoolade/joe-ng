@@ -25,6 +25,15 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Collector
 
+- **Baseline's throw block holds the new exception in a slot its GC map may not type (found 2026-11-30, O4-1a).** An
+  implicit throw (`throwImplicit`, and `throwStored`'s CAPTURE_TRACE call) resets the operand stack to 0 and pushes
+  the exception there, but the reference map at those calls is the BYTECODE's state at that bci, so slot 0 is a
+  reference only when the bytecode's own stack happens to hold one there. `VMUnwind.captureTrace` allocates (a
+  backtrace array when the stack is deeper than 8 frames), and a nursery collection then moves a young exception
+  and leaves Baseline throwing the stale address. Found by `OptDiff`'s checks mode: the opt tier keeps the
+  exception typed and the simulated collector moved it, Baseline's not (`String.length()` -- the slot under the
+  throw holds an int). Rare (a deep implicit throw that triggers a collection), and unconfirmed on hardware. Fix:
+  map the throw block's slot 0 as a reference at its calls, or keep the exception in a typed home.
 - **One unexplained heap corruption in a full virt run of the O2-4a branch (2026-11-27).** POSSIBLY the write barrier that
   was a call (fixed 2026-11-30, STATUS "the 256 KB nursery corruption"): an old->young store whose barrier's first
   call compiled lazily, with a minor collection inside -- unverified, since this never reproduced. Run 1 of 7: batch4 printed
