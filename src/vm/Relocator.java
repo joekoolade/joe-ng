@@ -217,12 +217,12 @@ final class Relocator
     }
 
     /** Record an unresolved cross-class call at {@code blAddr} (the ref names class/name/desc in the current cp). */
-    /** A relocatable compile's call and static sites, recorded since the marks as tagged offsets: make them
+    /** A relocatable compile's call and static sites in [from, to), recorded as tagged offsets: make them
      *  addresses in the buffer at {@code base} (a nested compile's entries in between are untagged). */
-    static void rebaseFrom(int rcMark, int rsMark, long base)
+    static void rebaseRange(int rcFrom, int rcTo, int rsFrom, int rsTo, long base)
     {
-        int k = rcMark;
-        while (k < rcCount)
+        int k = rcFrom;
+        while (k < rcTo)
         {
             long a = rcAddr.get(k);
             if ((a & JitFixups.REL_TAG) != 0L)
@@ -231,14 +231,77 @@ final class Relocator
             }
             k += 1;
         }
-        k = rsMark;
-        while (k < rsCount)
+        k = rsFrom;
+        while (k < rsTo)
         {
             if ((rsAddr[k] & JitFixups.REL_TAG) != 0L)
             {
                 rsAddr[k] = base + (rsAddr[k] & ~JitFixups.REL_TAG);
             }
             k += 1;
+        }
+    }
+
+    /** A failed relocatable compile: drop its tagged sites from the marks on, keeping (in order) the untagged
+     *  ones a nested compile recorded in between, with all their state. */
+    static void dropTagged(int rcFrom, int rsFrom)
+    {
+        int kept = rcFrom;
+        int k = rcFrom;
+        while (k < rcCount)
+        {
+            if ((rcAddr.get(k) & JitFixups.REL_TAG) == 0L)
+            {
+                if (kept != k)
+                {
+                    moveCall(k, kept);
+                }
+                kept += 1;
+            }
+            k += 1;
+        }
+        rcCount = kept;
+        kept = rsFrom;
+        k = rsFrom;
+        while (k < rsCount)
+        {
+            if ((rsAddr[k] & JitFixups.REL_TAG) == 0L)
+            {
+                if (kept != k)
+                {
+                    rsAddr[kept] = rsAddr[k];
+                    rsReg[kept] = rsReg[k];
+                    rsBase.set(kept, rsBase.get(k));
+                    rsClass[kept] = rsClass[k];
+                    rsName[kept] = rsName[k];
+                }
+                kept += 1;
+            }
+            k += 1;
+        }
+        rsCount = kept;
+    }
+
+    private static void moveCall(int from, int to)
+    {
+        rcAddr.set(to, rcAddr.get(from));
+        rcBase.set(to, rcBase.get(from));
+        rcClass[to] = rcClass[from];
+        rcName[to] = rcName[from];
+        rcDesc[to] = rcDesc[from];
+        rcTail[to] = rcTail[from];
+        rcRecv[to] = rcRecv[from];
+        rcReg[to] = rcReg[from];
+        rcStub[to] = rcStub[from];
+        rcDone.set(to, rcDone.get(from));
+        rcGate[to] = rcGate[from];
+        rcGateCell[to] = rcGateCell[from];
+        rcGateDl[to] = rcGateDl[from];
+        int g = 0;
+        while (g < GATE_RG)
+        {
+            rcGateRg[to * GATE_RG + g] = rcGateRg[from * GATE_RG + g];
+            g += 1;
         }
     }
 

@@ -4,6 +4,29 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **JIT: COMPILE ONCE FOR THE WHOLE BATCH (2026-11-29).** #660 compiled a lazy method once only when it compiled
+  ALONE. A re-profile of the /run define (raspi4b TCG, 10 ms samples, idle excluded) still had the sizing pass at
+  12% of the work: a lazy compile brings the class's uncompiled direct callees along (`scanCallees`), and a batch
+  of more than one took the two passes.
+  - **What:** `Loader.compileOnce` takes the batch. Each member compiles at base 0 with its own `JitFixups` and
+    Relocator window; a call to another member names that member's sentinel (`JitFixups.sentinel(i)`, member 0's
+    is #660's SELF) and its code roots a per-member placeholder owner; a deferred member gets its 32-byte stub
+    buffer first, as `sizeMethod` gave it. Then every buffer is allocated at its exact size, every fixup applied
+    with the sentinel -> buffer map, each window rebased (`Relocator.rebaseRange`), and the members installed in
+    order. A sentinel-resolved BL target is pinned, as the two-pass emit pinned it (#146); `slotBuf` answers 0
+    for a member mid-batch, never a sentinel into a table.
+  - **Fixed on the way (latent in #660, never fired: 0 fallbacks):** the back-out truncated the Relocator tables to
+    the marks, discarding what a NESTED compile had recorded in between. `Relocator.dropTagged` now removes only
+    this compile's tagged sites.
+  - **Measured (virt, no lazylog, alternating boots):** a /run define of FrameBench **161 / 146 / 147 ms against
+    188 / 181 / 183 two-pass (`jit1=0`), -20%** -- #660 alone was -6%. With lazylog: ~1,969 batches compiled
+    once, 0 fell back. `make test` 0 failures (OptDiff 2388 methods, 0 mismatches); virt regression 216/216, GC
+    stressed (nursery 1024, `gcnursery=2`) 216/216; raspi4b suite `checked=160 mismatch=0`, no failure markers,
+    `collections=75` (77 at #660).
+  - **Pi (OPT=all, three fresh boots each):** build 14283bf394bc457e defines FrameBench in **458 / 450 / 451 ms
+    against main (5c1f663c1e34c04b) 598 / 598 / 598 -- -24.6%**; runs 3238-3417 against 3248-3417 (level). With
+    #660 the board's define has gone 669 -> 451 ms (-33%).
+
 - **OPT COMPILER ARC, INCREMENT O3-3: inlining invokevirtuals that bind statically (2026-11-29).**
   - **What:** an invokevirtual inlines, under O3-2's rules, when the method lookup finds from the named class is
     final or private, or the named class is final: no class loaded later can override it, so there is no guard
