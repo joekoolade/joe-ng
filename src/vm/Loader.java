@@ -4221,73 +4221,147 @@ public final class Loader
     /**
      * COMPILE ONCE, as HotSpot (a CodeBuffer with relocations, copied into an exact-size nmethod) and Jikes RVM (a
      * position-independent baseline body) do. The two-pass path compiles at a dummy base to learn the size, then
-     * again at the real one -- under QEMU the sizing pass was about a quarter of a /run define's busy time. Here the
+     * again at the real one -- under QEMU the sizing pass was about a quarter of a /run define's busy time. Here each
      * body is compiled at base 0 with {@link JitFixups} recording what depends on the address (BL displacements,
-     * code-pc loads, code edges; Relocator sites as tagged offsets; code roots owned by a placeholder), the buffer is
-     * allocated at the exact size, and the fixups are applied.
+     * code-pc loads, code edges; Relocator sites as tagged offsets; code roots owned by a placeholder), the buffers
+     * are allocated at the exact sizes, and the fixups are applied.
      *
-     * <p>Only for one method whose class already has its TIB ({@code compileReuseTib}: the lazy path), so nothing
-     * waits on this buffer's address. Answers false -- with every table it touched left as it found them -- when
-     * something read the base no fixup covers or a call cannot reach from the buffer; the caller then sizes and
-     * emits as before.
+     * <p>The whole BATCH: a lazy compile brings the class's uncompiled direct callees along ({@link #scanCallees}).
+     * A call to another member names that member's sentinel ({@link JitFixups#sentinel}) until every buffer exists;
+     * a deferred member gets its stub buffer first, as {@link #sizeMethod} gives it. Only where the class already
+     * has its TIB ({@code compileReuseTib}: the lazy path), so nothing waits on these addresses. Answers false --
+     * every table it touched left as it found them -- when something read the base no fixup covers or a call cannot
+     * reach from its buffer; the caller then sizes and emits as before.
      */
-    private static boolean compileOnce(int i)
+    private static boolean compileOnce()
     {
-        int rcMark = Relocator.rcCount;
-        int rsMark = Relocator.rsCount;
+        int n = mCount;
+        int[] rcMark = new int[n + 1];
+        int[] rsMark = new int[n + 1];
+        CompileResult[] res = new CompileResult[n];
+        JitFixups[] fx = new JitFixups[n];
+        long[] bufs = new long[n];
+        int rcStart = Relocator.rcCount;
+        int rsStart = Relocator.rsCount;
         long rootMark = codeRootN;
         long droppedMark = codeRootsDropped;
         long ownerBefore = codeRootOwner;
-        mBuf.set(i, JitFixups.SELF);                    // a call to itself resolves here, fixed at install
-        JitFixups fx = JitFixups.begin();
-        codeRootOwner = 1L;                             // a placeholder owner, never inside a swept range
-        Relocator.relocRecording = 1;
-        CompileResult r;
-        try
+        int i = 0;
+        while (i < n)
         {
-            r = compileMethod(i, 0L, true, true);
+            if (mDefer[i] != 0)
+            {
+                mBuf.set(i, Heap.allocCode(32).toLong());     // the stub's buffer: a real address from the start
+            }
+            else
+            {
+                mBuf.set(i, JitFixups.sentinel(i));           // a call to it resolves here, fixed at install
+            }
+            i += 1;
         }
-        finally
+        boolean ok = true;
+        i = 0;
+        while (i < n && ok)
         {
-            Relocator.relocRecording = 0;
-            fx.end();
+            rcMark[i] = Relocator.rcCount;
+            rsMark[i] = Relocator.rsCount;
+            if (mDefer[i] == 0)
+            {
+                fx[i] = JitFixups.begin();
+                codeRootOwner = JitFixups.owner(i);         // a placeholder owner, never inside a swept range
+                Relocator.relocRecording = 1;
+                try
+                {
+                    res[i] = compileMethod(i, 0L, true, true);
+                }
+                finally
+                {
+                    Relocator.relocRecording = 0;
+                    fx[i].end();
+                }
+                ok = !lastBaseRead;
+            }
+            i += 1;
         }
-        int codeLen = r.gcMapWord != 0 ? r.gcMapWord : r.words.length;
-        long nb = 0L;
-        boolean ok = !lastBaseRead;
-        if (ok)
+        rcMark[n] = Relocator.rcCount;
+        rsMark[n] = Relocator.rsCount;
+        i = 0;
+        while (i < n && ok)
         {
-            nb = Heap.allocCode(codeLen * 4).toLong();
-            ok = fx.install(r.words, nb);
+            if (mDefer[i] == 0)
+            {
+                int codeLen = res[i].gcMapWord != 0 ? res[i].gcMapWord : res[i].words.length;
+                bufs[i] = Heap.allocCode(codeLen * 4).toLong();
+            }
+            else
+            {
+                bufs[i] = mBuf.get(i);
+            }
+            i += 1;
+        }
+        i = 0;
+        while (i < n && ok)
+        {
+            if (mDefer[i] == 0)
+            {
+                ok = fx[i].install(res[i].words, bufs[i], bufs);
+            }
+            i += 1;
         }
         long lo = rootMark - (codeRootsDropped - droppedMark);
         if (lo < 0L)
         {
             lo = 0L;
         }
+        codeRootOwner = ownerBefore;
         if (!ok)
         {
-            // back out: the Relocator sites and the placeholder roots name no buffer (the latter are harmless --
-            // owner 1 is never swept -- but are dropped so the table does not keep what this compile baked)
-            Relocator.rcCount = rcMark;
-            Relocator.rsCount = rsMark;
-            ownRoots(lo, 0L);
-            codeRootOwner = ownerBefore;
-            mBuf.set(i, 0L);
+            // back out: this compile's Relocator sites and placeholder roots name no buffer; what a NESTED
+            // compile recorded in between (untagged, owned by real buffers) stays
+            Relocator.dropTagged(rcStart, rsStart);
+            ownRoots(lo, 0);
+            i = 0;
+            while (i < n)
+            {
+                mBuf.set(i, 0L);
+                i += 1;
+            }
             singleFellBack += 1;
             return false;
         }
-        Relocator.rebaseFrom(rcMark, rsMark, nb);
-        ownRoots(lo, nb);
-        codeRootOwner = ownerBefore;
-        mBuf.set(i, nb);
-        installCompiled(i, r);
+        i = 0;
+        while (i < n)
+        {
+            if (mDefer[i] == 0)
+            {
+                Relocator.rebaseRange(rcMark[i], rcMark[i + 1], rsMark[i], rsMark[i + 1], bufs[i]);
+            }
+            mBuf.set(i, bufs[i]);
+            i += 1;
+        }
+        ownRoots(lo, n);
+        i = 0;
+        while (i < n)
+        {
+            if (mDefer[i] == 0)
+            {
+                installCompiled(i, res[i]);
+            }
+            else
+            {
+                emitMethod(i);                              // the deferral stub, in its buffer
+            }
+            i += 1;
+        }
         singleDone += 1;
         return true;
     }
 
-    /** Give the placeholder-owned code roots from {@code lo} the owner {@code nb} (0: drop them). */
-    private static void ownRoots(long lo, long nb)
+    /**
+     * Give the placeholder-owned code roots from {@code lo} their buffers: {@code n} members, owner
+     * {@link JitFixups#owner}(i) becomes {@code mBuf(i)}; {@code n == 0} drops every placeholder-owned root.
+     */
+    private static void ownRoots(long lo, int n)
     {
         long kept = lo;
         long k = lo;
@@ -4295,14 +4369,15 @@ public final class Loader
         {
             Address src = Address.fromLong(CODE_ROOTS + k * CODE_ROOT_ENTRY);
             long owner = src.plus(8L).loadLong();
-            if (owner == 1L && nb == 0L)
+            int m = JitFixups.ownerIndex(owner);
+            if (m >= 0 && n == 0)
             {
                 k += 1;
                 continue;                               // dropped with the failed compile
             }
             Address dst = Address.fromLong(CODE_ROOTS + kept * CODE_ROOT_ENTRY);
             dst.store(src.loadLong());
-            dst.plus(8L).store(owner == 1L ? nb : owner);
+            dst.plus(8L).store(m >= 0 && m < n ? mBuf.get(m) : owner);
             kept += 1;
             k += 1;
         }
@@ -4325,7 +4400,7 @@ public final class Loader
             scanCallees(mCode[i], mLen[i]);
             i += 1;
         }
-        if (singleCompile && compileReuseTib && mCount == 1 && mDefer[0] == 0 && compileOnce(0))
+        if (singleCompile && compileReuseTib && compileOnce())
         {
             publishEmitted();
             return mBuf.get(0);
@@ -7753,7 +7828,10 @@ public final class Loader
             // link one here so a VIRTUAL call reaches it, as invokestatic/invokespecial already do.
             return nativeBufAt(gView.base.toAddress(), gView.thisNameOff, VtableLayout.gvTab[s].base.toAddress(), VtableLayout.gvTab[s].name);
         }
-        return bufOf(VtableLayout.gvTab[s].implCode);                     // this class's own method
+        long b = bufOf(VtableLayout.gvTab[s].implCode);                   // this class's own method
+        // mid-batch (compileOnce) a member has a sentinel, not a buffer: answer 0, as the two-pass sizing pass
+        // answered for a member not yet placed -- never a sentinel into a table
+        return JitFixups.isSentinel(b) ? 0L : b;
     }
 
     /**

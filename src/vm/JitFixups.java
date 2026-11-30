@@ -28,9 +28,49 @@ final class JitFixups
     /** The relocatable compile in progress, or null: the ordinary at-base compile. */
     static JitFixups current;
 
-    /** A call to the method being compiled: its buffer does not exist until {@link #install}. Never a real
-     *  address (below the image), so pinCodeAt and CodeEdges ignore it. */
+    /** Batch member 0's sentinel; member i's is {@link #sentinel}(i). A call to a member of the batch being
+     *  compiled names it, as no buffer exists until {@link #install}. Never a real address (below the image), so
+     *  pinCodeAt and CodeEdges ignore it. */
     static final long SELF = 8L;
+
+    /** Members a batch may have: sentinels and placeholder owners stay below the image (0x80000). */
+    static final int MAX_MEMBERS = 0x4000;
+
+    /** Batch member {@code i}'s call target until its buffer exists. */
+    static long sentinel(int i)
+    {
+        return SELF + 8L * i;
+    }
+
+    /** Batch member {@code i}'s placeholder code-root owner (0 means none; a real owner is a buffer). */
+    static long owner(int i)
+    {
+        return 1L + i;
+    }
+
+    /** The member a placeholder owner names, or -1: a real owner. */
+    static int ownerIndex(long owner)
+    {
+        return owner >= 1L && owner < 1L + MAX_MEMBERS ? (int) (owner - 1L) : -1;
+    }
+
+    /** Whether {@code a} is a batch member's sentinel: no buffer yet. */
+    static boolean isSentinel(long a)
+    {
+        long d = a - SELF;
+        return d >= 0L && d < 8L * MAX_MEMBERS && (d & 7L) == 0L;
+    }
+
+    /** {@code target} with a member's sentinel replaced by its buffer. */
+    private static long resolve(long target, long[] bufs)
+    {
+        long d = target - SELF;
+        if (d >= 0L && d < 8L * bufs.length && (d & 7L) == 0L)
+        {
+            return bufs[(int) (d >> 3)];
+        }
+        return target;
+    }
 
     /** Tag on a Relocator site recorded during a relocatable compile: the rest is a byte offset into the body. */
     static final long REL_TAG = 1L << 62;
@@ -66,7 +106,7 @@ final class JitFixups
         current = outer;
     }
 
-    /** A BL at {@code word} to {@code target} (absolute, or {@link #SELF}). */
+    /** A BL at {@code word} to {@code target} (absolute, or a member's {@link #sentinel}). */
     void bl(int word, long target)
     {
         if (nBl == blWord.length)
@@ -111,12 +151,17 @@ final class JitFixups
      * Fix {@code words} for the buffer at {@code base} and record what was deferred. Answers false when a BL cannot
      * reach its target from there (the caller recompiles the ordinary way, which reports it).
      */
-    boolean install(int[] words, long base)
+    boolean install(int[] words, long base, long[] bufs)
     {
         int k = 0;
         while (k < nBl)
         {
-            long target = blTarget[k] == SELF ? base : blTarget[k];
+            long target = resolve(blTarget[k], bufs);
+            if (target != blTarget[k])
+            {
+                // as the two-pass emit pinned a member it called: code reached only by a branch stays (#146)
+                Heap.pinCodeAt(magic.Address.fromLong(target));
+            }
             long d = target - (base + (long) blWord[k] * 4L);
             if (d > 0x07FFFFFFL || d < -0x08000000L)
             {
@@ -136,7 +181,7 @@ final class JitFixups
         k = 0;
         while (k < nEdge)
         {
-            CodeEdges.note(base + (long) edgeWord[k] * 4L, edgeTarget[k] == SELF ? base : edgeTarget[k]);
+            CodeEdges.note(base + (long) edgeWord[k] * 4L, resolve(edgeTarget[k], bufs));
             k += 1;
         }
         return true;
