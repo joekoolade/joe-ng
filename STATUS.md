@@ -4,6 +4,33 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **LOADER: A CLASS'S `<clinit>` RECORDS FOUND BY ITS BASE, NOT BY SCANNING ALL OF THEM (2026-11-30).** A fresh
+  profile of the /run define (raspi4b TCG, `OPT=all`, 5 runs pooled, 479 busy samples, idle and FrameBench's own
+  run excluded) was flat: the loader's lookups ~12%, minor collections ~11%, Baseline + assembler ~10%, guest
+  code 14%, the timer/GIC path ~16% (QEMU's MMIO cost). The one quadratic piece left: `clinitPendingFor`, 2.1%
+  of the samples by itself, called by `Loader.loadAllLocked` for every loaded-but-uninitialized class per batch,
+  each call a scan of every `<clinit>` record comparing blob bases. Five more checks on the `ensureClinit` path
+  scanned the same way (`adoptBootInit`, `initInFlight`, `initClaimedByOther`, `awaitOtherInitializer`,
+  `runPendingClinit`).
+  - **What:** `vm.ClinitIndex` maps a blob base to its first record (open addressing, 8192 slots for at most
+    4096 records), with the base's later records chained in record order, so each walk visits exactly the records
+    the scan matched, in the same order. Records are only appended (`ClassInitializer` indexes each as it fills
+    it) and all dropped together per launch (`ClinitIndex.reset` beside `clinitN = 0`). HotSpot keeps this state
+    on the class (`InstanceKlass::_init_state`). The 2026-11-03 attempt (`stash@{0}`, a per-batch set for
+    `clinitPendingFor` only) was neutral on the Pi, 464 vs 468; it rebuilt the set every batch and left the other
+    five scans.
+  - **Measured (virt, `--opt all`, clean worktrees for both images, alternating boots):** define of FrameBench
+    **125 / 123 / 122 / 125 / 124 ms against main 142 / 131 / 130 / 131 / 132 (median -5.3%)**. `make test` 0
+    failures (oracle 903,860 states, 0 mismatches); virt regression `--opt all` 216/216 -- `BreakIteratorProbe`
+    and `DeflaterProbe` (`large region OOM`) differed only in a batch, and did the same on main.
+  - **Pi (`OPT=all`, three fresh boots each):** build af9e5f567ecb6740 **404 / 391 / 391 ms against main
+    (d70291112155720b) 406 / 406 / 406 (-3.7% by median)**; runs level (3276-3442 against 3202-3379).
+  - **On the way: slow uploads were the 600 MHz cold boot, not #665.** After a power cycle the board read
+    `CPU clock ... 600` on /threads, and 4 MB uploads took 7.5, then 15.8, then 19.6 s of network time. After a
+    soft `/reboot`, 1,500 MHz: 2.3-2.8 s, level with the pre-#665 pushes (40 MB in 23-30 s). On virt, #665 receives
+    within 5% of #664 (16 MB x 8 rounds, no growth). Two pushes STALLED outright (0 bytes back, Pi unreachable)
+    and one at 1,500 MHz took 151 s; both are in BACKLOG, unexplained.
+
 - **COLLECTOR: THE CLINITRACEPROBE `pc 0x80` EXPLAINED -- THE SAME WINDOW, ONE HELPER DEEPER (2026-11-30).** BACKLOG
   carried "a call inside `WriteBarrier.log`/`logSlot` broke ClinitRaceProbe (S7-4d''', UNEXPLAINED)". Reproduced on
   #634's tree (`aa38d4c`), and the recorded wording pointed at the wrong class:
