@@ -36,6 +36,7 @@ final class CompileResult
     final int[] bcToWord;     // bci -> machine word offset (-1 where no instruction starts), for the line table
     final compiler.MapInputs mapInputs;   // LazyMaps: the deferred reference map's inputs, or null
     final int[] pcBci;        // the optimizing tier's (word, bci) pairs in code order, or null (Baseline: bcToWord)
+    final compiler.opt.OptCompiler.InlineRanges inline;   // O4-3a: what the optimizing tier inlined, or null
 
     CompileResult(Baseline b, int[] words, int[] catchCp)
     {
@@ -60,6 +61,7 @@ final class CompileResult
         this.bcToWord = b.bcToWord();
         this.mapInputs = b.mapInputs();
         this.pcBci = null;
+        this.inline = null;
     }
 
     /** O4-1b: an optimizing-tier body ({@link OptJit}). Its map is always built (never deferred: LazyMaps rebuilds a
@@ -87,5 +89,6 @@ final class CompileResult
         this.bcToWord = oc.bcToWord();
         this.mapInputs = null;
         this.pcBci = oc.pcBci();
+        this.inline = oc.inline() != null && oc.inline().nSites > 0 ? oc.inline() : null;
     }
 }

@@ -252,6 +252,7 @@ public final class MetalStats
         "... reusing another body's recompile",
         "... kept on Baseline (the tier declined)",
         "... ms recompiling",
+        "same-class callees the optimizing tier inlined",
     };
 
     public static final String[] NET_NAMES = {

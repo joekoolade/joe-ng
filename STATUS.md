@@ -4,6 +4,34 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-3a: THE BOARD'S OPT TIER INLINES SAME-CLASS CALLEES, AND TRACES KEEP THEIR FRAMES (2026-12-01).** A board
+  `CalleeBodies` (`vm.BoardCallees`) offers the opt tier what it may inline: a direct call of a method declared in the
+  caller's class, or an invokevirtual that binds statically (declared here, private or final, or a final class) --
+  same class only, because the callee then resolves through the caller's own pool and the board's one `Symbols`; a
+  callee in another class needs a context of its own (O4-3b). The writer's rules otherwise: at most 35 bytecode
+  bytes (HotSpot's `MaxInlineSize`), no handlers, not synchronized, not the caller; a calling `<init>` is declined.
+  `optinline=0` turns it off. An opt body that inlined gets a JIT inline entry in the image entry's shape
+  (`StackTrace.addJitInline`: symbol, source, a site and range table, in one pinned code-arena block, the body
+  pinned too), so `inlineDepth`/`inlineElement` -- the trace walk the image's inlined code already uses -- name every
+  inlined frame with its line.
+  - **New probe `JitInlineTraceProbe`:** callers run hot (50,000 calls), recompile with a static two deep, a private
+    and a final virtual inlined, then throw from inside them; the trace must match the host JVM's. It passes under
+    the default, `optjit=1`, `optinline=0` and `opthot=0` (the Baseline control), with 9 trace/exception probes.
+  - **Two PRE-EXISTING bugs it found, both making the boot's FIRST VM-made exception lose its trace, every tier:**
+    (1) `RuntimeEntrypoints.newExc` returned a RAW copy of the exception's address taken before `initVmThrowable`,
+    whose first call allocates (field offsets, static slots); a minor collection there moved the young exception
+    and the raw copy named the old one -- `getStackTrace().length` read **-763359222**, and an element dispatched
+    on an unregistered type. (2) `initVmThrowable` copied `Throwable.UNASSIGNED_STACK` from its static cell before
+    Throwable had initialized; that array is not the one its `<clinit>` later stores, so `getOurStackTrace` took it
+    as the trace and printed no frames. Fixed: return the reference the collector updates, and read the sentinels
+    only once Throwable is initialized. `StackTrace.buildTrace` (Thread.getStackTrace) had the same raw-copy shape
+    across its allocating fill pass and now passes the reference.
+  - **One unexplained event:** before fix (2), an `optjit=1` solo boot of the probe stopped with `nursery: a block
+    with a bad size @0x20000003` and hung; 3 solo boots after it and every batch since pass. Recorded in BACKLOG.
+  - virt, 21 targeted probes: 21/21 under the default and under `optjit=1` (3,816 callees inlined across the
+    `optjit=1` boots, 0 failed). `make test` 0 failures.
+  - **Pi (`OPT=all`, default init, build 9ad95fe27137d343):** 17 callees inlined; FrameBench total 463-489 ms,
+    define 401 ms, `fib(32)` 59-61 ms -- unchanged within noise: its hot paths are recursive or cross-class.
 - **O4-2c: HOTNESS COUNTERS ON BY DEFAULT, THRESHOLD 30,000 (2026-12-01).** `OptJit.hotThreshold` defaults to
   30,000 (`opthot=0` turns the counters off; `opthot=<n>` sets it and prints the `optjit:` line after a program's
   main, which is silent otherwise). One counter takes both invocations and back edges, so the value sits between

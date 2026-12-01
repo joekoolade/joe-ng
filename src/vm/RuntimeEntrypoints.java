@@ -376,13 +376,18 @@ final class RuntimeEntrypoints
         }
         DataReference tib = i >= 0 ? ClassRegistry.clTab[i].tib : DataReference.zero();
         ObjectReference objRef = Heap.alloc(i >= 0 ? (16 + ClassRegistry.clTab[i].fieldCount * 8) : 16).toObjectReference();
-        long obj = objRef.toLong();                  // a raw copy; objRef keeps the block alive
-        Address.fromLong(obj).plus(0L).store(tib);
+        objRef.toAddress().plus(0L).store(tib);
         if (i >= 0)
         {
-            initVmThrowable(ObjectReference.fromLong(obj));
+            initVmThrowable(objRef);
         }
-        return obj;
+        // objRef, NOT a raw copy taken before the call. initVmThrowable's FIRST call resolves Throwable's field
+        // offsets and static slots, which allocates; a minor collection there moves this young exception, and the
+        // collector updates objRef and initVmThrowable's own reference but not a raw long. Returning the raw copy
+        // handed out the OLD object -- forwarded memory, its fields never initialized -- so the first VM-made
+        // exception of a boot answered getStackTrace() with an empty array or with garbage (a length of
+        // -763359222, a StackTraceElement with no registered type), and only that one (O4-3a's probe, 2026-12-01).
+        return objRef.toLong();
     }
 
     static long throwableFieldOff(long cached, byte[] name)
@@ -427,6 +432,14 @@ final class RuntimeEntrypoints
         {
             thrSentinelSlot = Statics.staticSlotOf(Magic.bytes("java/lang/Throwable"), Magic.bytes("SUPPRESSED_SENTINEL"));
         }
+        // The sentinels only once Throwable HAS initialized, as the comment above has always said and the code did
+        // not check: before its <clinit> the cells can hold a different empty array from the one it then stores,
+        // and a stackTrace that is neither null nor the live UNASSIGNED_STACK is taken by getOurStackTrace as the
+        // trace itself -- the boot's first VM-made exception printed no frames at all (O4-3a's probe, every tier).
+        if (!throwableInitialized())
+        {
+            return;
+        }
         if (thrStackTraceOff > 0L && thrUnassignedSlot != 0L)
         {
             exc.toAddress().plus(thrStackTraceOff).store(Address.fromLong(thrUnassignedSlot).loadLong());
@@ -435,6 +448,19 @@ final class RuntimeEntrypoints
         {
             exc.toAddress().plus(thrSuppressedOff).store(Address.fromLong(thrSentinelSlot).loadLong());
         }
+    }
+
+    /** Throwable's registry index, once found. */
+    private static int thrReg = -1;
+
+    /** Whether java/lang/Throwable has run its {@code <clinit>}: its sentinel statics are its own from then on. */
+    private static boolean throwableInitialized()
+    {
+        if (thrReg < 0)
+        {
+            thrReg = ClassRegistry.classIndexByName(Magic.bytes("java/lang/Throwable"));
+        }
+        return thrReg >= 0 && ClassRegistry.clTab[thrReg].state >= RVMClass.ST_INITIALIZED;
     }
 
     /** {@code exc}'s {@code Throwable.detailMessage} (a guest String reference), or 0. */

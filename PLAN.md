@@ -5260,6 +5260,11 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
       not equal -- background compilation is the follow-up (BACKLOG).
   - **O4-3: inlining on the board** -- a board `CalleeBodies`, a Symbols per callee class, inline tables for JIT
     code so traces keep inlined frames.
+    - O4-3a DONE: same-class callees (`vm.BoardCallees`), JIT inline entries for traces, `optinline=0`; probe
+      `JitInlineTraceProbe`. Found and fixed two first-exception trace bugs (newExc stale copy, early sentinels).
+    - O4-3b: callees in other classes -- a parse context and Symbols per callee class on the board (MetalSymbols
+      reads the loader's single static context today), and the JVMS 5.5 rule (no `<clinit>` in the callee's chain,
+      or the class initialized).
   - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's
     invokevirtual/invokeinterface; opt inlines the dominant receiver behind a TIB compare with the normal dispatch
     as the fallback. No deopt needed.

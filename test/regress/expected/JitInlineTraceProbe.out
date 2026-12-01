@@ -1,0 +1,17 @@
+first: java.lang.NullPointerException
+  JitInlineTraceProbe.lambda$main$0:67
+warm true
+static: java.lang.NullPointerException
+  JitInlineTraceProbe.check:25
+  JitInlineTraceProbe.twoDeep:30
+  JitInlineTraceProbe.callStatic:45
+  JitInlineTraceProbe.lambda$main$1:78
+private: java.lang.ArrayIndexOutOfBoundsException
+  JitInlineTraceProbe.priv:35
+  JitInlineTraceProbe.callPriv:51
+  JitInlineTraceProbe.lambda$main$2:80
+final: java.lang.ArithmeticException
+  JitInlineTraceProbe.fin:40
+  JitInlineTraceProbe.callFinal:57
+  JitInlineTraceProbe.lambda$main$3:81
+JitInlineTraceProbe done
