@@ -690,6 +690,7 @@ public final class VM
     static final int LOCK_BAKE_RESOLVE = 9;  // VM.bakeResolve: linking a baked body, may demand-load
     static final int LOCK_VIRT_RESOLVE = 10; // Loader.virtualResolve: late virtual dispatch, parses + compiles
     static final int LOCK_REFLECT     = 11; // a VMNatives reflection entry: parses, so it re-points the context
+    static final int LOCK_OPT_HOT     = 12; // OptJit.hot: a hot Baseline body recompiled by the optimizing tier
 
     static int loaderLockSite;                          // what the OUTERMOST holder is doing (a LOCK_* id)
     static long loaderLockAt;                           // CNTPCT when it took the lock, for the held-for time
@@ -716,6 +717,7 @@ public final class VM
         if (site == LOCK_BAKE_RESOLVE) { Uart.write(Magic.bytes("bakeResolve")); return; }
         if (site == LOCK_VIRT_RESOLVE) { Uart.write(Magic.bytes("late-virtual resolve")); return; }
         if (site == LOCK_REFLECT)     { Uart.write(Magic.bytes("reflection native")); return; }
+        if (site == LOCK_OPT_HOT)     { Uart.write(Magic.bytes("opt recompile")); return; }
         Uart.write(Magic.bytes("<unspecified: a caller did not say>"));
     }
 

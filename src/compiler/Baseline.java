@@ -5798,6 +5798,15 @@ public final class Baseline
         this.curCb = cb;
         spillN = 0;
         trN = 0;
+        if (hotCell != 0L)
+        {
+            // O4-2b: the patchable entry. A counted body's first word is a NOP that a recompile turns into
+            // `B <opt body>` ("not entrant", HotSpot). NOP -> B is in the ARM ARM's set of instructions another
+            // core may be executing while they are rewritten (B2.2.5, concurrent modification and execution),
+            // which an arbitrary prologue instruction is not -- the reason HotSpot's AArch64 prologue starts with
+            // a NOP too.
+            cb.emit(A64Enc.nop());
+        }
         if (!isEntry)
         {
             emitPrologue(cb, descOff, isStatic);

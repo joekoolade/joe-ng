@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-2b: A HOT BASELINE BODY IS RECOMPILED BY THE OPT TIER AND ITS ENTRY PATCHED (2026-12-01).** When a counter
+  reaches zero, `OptJit.hot` takes the loader lock, restores the class's context from the cell and compiles the
+  method again with the optimizing tier only (`Loader.recompileOpt`: the compile-once path with one method, no
+  same-class callees, a decline is a failed compile rather than a Baseline fallback; a body that would pull a class
+  the Baseline body did not is abandoned). The new body is published, its relocs patched and registered beside the
+  Baseline one (`LazyCompiler.registerOptBody`, as a co-compiled body: traces name its frames), and pinned. Then the
+  Baseline body's entry is made NOT ENTRANT (HotSpot): a counted body now starts with a NOP, which the recompile
+  rewrites as `B <opt>` -- NOP -> B is in the ARM ARM's set of instructions that may be modified while another core
+  executes them, which is why HotSpot's AArch64 prologue starts with a NOP too -- and publishes it by VA to every
+  core. Every holder of the old entry reaches the new body; the activation that got hot finishes in Baseline (no
+  OSR). The lazy holders that can name the new body directly do (`LazyCompiler.redirectBody`: memo, offset cell,
+  stub literal -- data stores, not code). A second counted body of the same method reuses the first one's opt body.
+  The cell grew to 48 bytes (Baseline entry, blob length + class name offset, descriptor + flags).
+  - **virt, `opthot=100`, 20 targeted probes (races, traces, GC churn, TLS, zip):** 20 of 20 pass; 2,505 counters
+    reached zero, 2,317 bodies recompiled and patched, 29 reused, 188 kept on Baseline (declined), 0 failed;
+    1,914 lazy holders redirected.
+  - **Pi (`OPT=all`, `opthot=1000`, build 7ceea05e9ff2fbb4), FrameBench x3:** `fib(32)` 57-61 ms (Baseline 65.0,
+    counters only 78-79, forced `optjit=1` 49.4); total 469-487 ms (Baseline 514, counters only ~556, forced 443).
+    Without the holder redirect `fib` was 66.5-70 ms: a static's every call read its cell, still on the old body,
+    and then took the entry's B. **The define got SLOWER: 612 ms against 388** -- the first run recompiles what gets
+    hot during it. The plan's rule is that the define must not get slower: O4-2c (threshold tuning) owns this.
+  - `make test` 0 failures (both OptDiff runs 0 mismatches). The writer's bodies have no cell, so no NOP.
 - **O4-2a: HOTNESS COUNTERS IN THE BOARD'S BASELINE BODIES (2026-11-30).** `opthot=<n>` in `/etc/init` gives each
   board-compiled Baseline body a counter cell (`OptJit.newCell`: {count, bytecode address, class blob}, 24 bytes, in
   one MATURE data block -- the addresses are baked into code, so a cell never moves; 16,384 of them). The body counts
