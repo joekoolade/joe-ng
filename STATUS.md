@@ -4,6 +4,37 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-1b: THE OPT TIER RUNS ON THE BOARD, FORCED BY `optjit=` (2026-11-30).** `compiler.opt` is baked into the
+  image and `vm.OptJit` compiles a body with it, through the board's `MetalSymbols` and with the O4-1a checks, before
+  Baseline: `optjit=1` in `/etc/init` makes EVERY board compile try it first (the stress mode), `optjit=<class-name
+  prefix>` only matching classes (a bisect: it names each body it compiles). A body it does not take -- interrupt
+  code, a shape it does not cover, more than 8,000 bytecode bytes (HotSpot's `HugeMethodLimit`), or liveness sets
+  over 4 MiB (C2's `MaxNodeLimit` idea) -- is Baseline's, counted. Opt bodies go through the compile-once path
+  (relocatable `CodeBuffer`), register their map eagerly (`LazyMaps` rebuilds a BASELINE map) and get a line table
+  from the code-order (pc, bci) pairs (`StackTrace.buildOptLineTable`). `/threads` shows the counters; a probe prints
+  `optjit: compiled= declined= failed= words= ms=` after main (Regress filters it).
+  - **Baking the tier into the image:** the writer has no `multianewarray`, no `long[][]` element Types and no array
+    `clone()` (`compiler.opt.Grid`); `Long.bitCount`/`Float.floatToRawIntBits`/`Double.doubleToRawLongBits` put
+    those classes' `TYPE` initializers on the boot path, where `Class.primitiveClass0` is a stub (bits as literals);
+    the verifier's and allocation check's string concatenation is behind `compiler.opt.Checks`, which the HOST gives
+    each compile (`HostChecks`) and the board leaves out, as a product JIT does. Image +~70 KB (`OPT=all`: the tier
+    is itself opt-compiled, and compiles twice as fast on the board).
+  - **A collector bug it exposed -- JIT maps now MATURE:** a JIT body's reference map was a young `int[]`. A minor
+    forwarded the JIT table's entry, but `FrameMaps`' lookup cache survives minors and still named the old address,
+    which the nursery reused. A reused word that no longer read as a map fell back to a conservative scan (safe);
+    with a map built at every board compile it was often ANOTHER map, and the frame was walked by the wrong one --
+    `ArenaChurnProbe` read a `byte[]` window slot as a lambda (`gcnursery=0` and `=2` passed; bisected to the
+    probe's own class; the GC-map shadow check could not see it). `Loader.gcMapOf` allocates maps with
+    `Heap.allocArrayOld` now: they never move (HotSpot keeps oop maps with the nmethod), and minors skip them.
+  - **On virt (`optjit=1`):** 37 targeted probes (exceptions, traces, dispatch, arrays, clinit, races, GC churn) 37/37
+    with `failed=0`; the web server up in 5 s (3,442 compiled, 752 declined), FrameBench twice, check `213d05`. Two
+    more board-only findings on the way: `MathUtils.<clinit>` (10,629 bytes) exhausted the heap compiling (the size
+    limit), and a smaller method in the web server's start-up did (the 4 MiB budget). The `pin list full` halt now
+    prints its pins, promotion failures, minors and fulls; a `BAD ARRAY LENGTH` names the allocating frame.
+  - **Pi (`OPT=all`, `optjit=1`, build 360a64472a9c3a5a):** up in 32 s; 3,732 compiled, 798 declined, 0 failed,
+    7.5 s in the tier (~2 ms a body). FrameBench, three runs: `fib(32)` **49.4 ms against Baseline's 65.0 (-24%)**,
+    total 443 vs 514 ms (-14%), ran ~2.7 vs ~3.2 s -- and the define **1,867 ms against 391**, the price of
+    compiling everything with the tier: what O4-2's counters exist to avoid.
 - **O4-1a: THE OPT TIER EMITS THE BOARD'S IMPLICIT CHECKS, TESTED ON THE HOST (2026-11-30).** First step of O4
   (hot methods recompiled by the opt tier on the board; plan in PLAN.md, decided with the user: a recompiled method
   is reached by patching its old entry). The opt tier only ever produced the writer's trusted, check-free form;

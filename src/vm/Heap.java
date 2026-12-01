@@ -2116,7 +2116,8 @@ public final class Heap implements Uninterruptible
             board.Uart.write(Magic.bytes("\n  (a negative length is a BOUNDS-CHECK BYPASS -- the"));
             board.Uart.write(Magic.bytes(" length is compared unsigned. JIT-compiled code throws\n"));
             board.Uart.write(Magic.bytes("   NegativeArraySizeException before reaching here, so this"));
-            board.Uart.write(Magic.bytes(" is a WRITER-BAKED newarray or a VM caller.)\n"));
+            board.Uart.write(Magic.bytes(" is a WRITER-BAKED newarray or a VM caller.)\n  allocated at "));
+            StackTrace.printFrameAt(Address.fromLong(site - 4L));   // the allocating call: which method asked
             while (true)
             {
                 Magic.wfe();

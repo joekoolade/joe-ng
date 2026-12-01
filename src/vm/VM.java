@@ -2740,6 +2740,27 @@ public final class VM
             LazyMaps.forced = true;
             Uart.write(Magic.bytes("lazymaps forced: deferred under the shadow check too\n"));
         }
+        DataReference oj = Heap.allocData(64);
+        int ojn = manifestValue(conf, flen, Magic.bytes("optjit"), oj.toAddress(), 63);
+        if (ojn == 1 && oj.loadUnsignedByte() == 0x31)
+        {
+            OptJit.on = 1;                                  // O4-1b: every board compile tries the opt tier first
+            Uart.write(Magic.bytes("optjit on: board compiles try the optimizing tier first\n"));
+        }
+        else if (ojn > 0 && oj.loadUnsignedByte() != 0x30)
+        {
+            OptJit.on = 1;                                  // optjit=<class-name prefix>: those classes only
+            OptJit.prefix = new byte[ojn];
+            int k = 0;
+            while (k < ojn)
+            {
+                OptJit.prefix[k] = (byte) oj.toAddress().plus(k).loadUnsignedByte();
+                k += 1;
+            }
+            Uart.write(Magic.bytes("optjit on for classes starting "));
+            Uart.write(OptJit.prefix);
+            Uart.putc(0x0A);
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {

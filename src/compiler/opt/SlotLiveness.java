@@ -41,8 +41,8 @@ final class SlotLiveness
         {
             index[f.blocks[b].id] = b;
         }
-        liveOut = new long[f.nBlocks][words];
-        long[][] liveIn = new long[f.nBlocks][words];
+        liveOut = Grid.longs(f.nBlocks, words);
+        long[][] liveIn = Grid.longs(f.nBlocks, words);
         boolean changed = true;
         while (changed)
         {

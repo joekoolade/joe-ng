@@ -372,6 +372,12 @@ public final class VMStats
         i = put(arr, len, i, health & 0xFFFFL);                            // measured ARM clock, MHz (0 = no firmware)
         i = put(arr, len, i, (health >>> 16) & 0xFFFFL);                   // SoC temperature, C
         i = put(arr, len, i, health >>> 32);                               // firmware throttle flags
+        i = put(arr, len, i, (long) OptJit.on);                            // O4-1b: optjit (1 = every compile tries opt)
+        i = put(arr, len, i, (long) OptJit.compiled);                      // ... bodies the opt tier compiled
+        i = put(arr, len, i, (long) OptJit.declined);                      // ... it declined (Baseline compiled them)
+        i = put(arr, len, i, (long) OptJit.failed);                        // ... it failed inside (Baseline again)
+        i = put(arr, len, i, OptJit.words);                                // ... code words it produced
+        i = put(arr, len, i, ticksToUs(OptJit.ticks) / 1000L);             // ... ms spent in it
         return (long) i;
     }
 

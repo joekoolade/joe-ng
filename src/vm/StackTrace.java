@@ -898,6 +898,61 @@ final class StackTrace
         return tab.toLong();
     }
 
+    /**
+     * O4-1b: an optimizing-tier body's line table, from its (word, bci) pairs in CODE order -- its blocks are not in bci
+     * order, so {@link #buildLineTable}'s bci walk would hand a word the line of a different block (the image's opt
+     * methods take the same pairs in the writer). The same table shape: {@link #lineAtOffset} takes the nearest
+     * transition at or below a word, whatever order they are in.
+     */
+    static long buildOptLineTable(int i, int[] pcBci)
+    {
+        int codeBodyOff = (int) (Loader.mCode[i] - Loader.gView.base.toLong()) - 8;
+        int lntOff = ClassReader.lineNumberTableOff(Loader.gView.bytes, Loader.gView.cp, codeBodyOff, Magic.bytes("LineNumberTable"));
+        if (lntOff < 0 || pcBci == null)
+        {
+            return 0L;
+        }
+        int len = Loader.mLen[i];
+        if (lnAt == null || lnAt.length < len)
+        {
+            lnAt = new int[len < 4096 ? 4096 : len];
+        }
+        ClassReader.linesByBci(Loader.gView.bytes, lntOff, lnAt, len);
+        int n = 0;
+        int prev = -1;
+        int k = 0;
+        while (k + 1 < pcBci.length)                       // pass 1: count line transitions in code order
+        {
+            int bci = pcBci[k + 1];
+            int line = bci >= 0 && bci < len ? lnAt[bci] : -1;
+            if (line != prev)
+            {
+                n += 1;
+                prev = line;
+            }
+            k += 2;
+        }
+        Address tab = Heap.allocCode(4 + n * 8);
+        tab.store(n);
+        Address w = tab.plus(4);
+        prev = -1;
+        k = 0;
+        while (k + 1 < pcBci.length)                       // pass 2: (wordOffset, line) at each transition
+        {
+            int bci = pcBci[k + 1];
+            int line = bci >= 0 && bci < len ? lnAt[bci] : -1;
+            if (line != prev)
+            {
+                w.store(pcBci[k]);
+                w.plus(4).store(line);
+                w = w.plus(8);
+                prev = line;
+            }
+            k += 2;
+        }
+        return tab.toLong();
+    }
+
     /** Source line for machine word offset {@code wordOff} within a method's line table, or -1. */
     private static int lineAtOffset(long tab, int wordOff)
     {

@@ -45,6 +45,8 @@ final class OptTier
 
     static Diff diff;
 
+    private static final compiler.opt.Checks CHECKS = new compiler.opt.HostChecks();   // every image opt method
+
     private static final Set<String> seen = new HashSet<>();
     private static int accepted;
     private static int rejected;
@@ -158,6 +160,7 @@ final class OptTier
             ec[i] = ex[i].catchType();
         }
         OptCompiler oc = new OptCompiler();
+        oc.checks = CHECKS;
         int r;
         try
         {
@@ -676,6 +679,7 @@ final class OptTier
                 return null;
             }
             OptCompiler oc = new OptCompiler();
+            oc.checks = CHECKS;
             int[] none = new int[0];
             if (oc.compile(ccf.bytes(), ccf.cpOff(), ccf.cpTag(), m.code, m.descOff, m.isStatic, false, m.maxLocals,
                            none, none, none, none, 0) != OptCompiler.ACCEPTED)

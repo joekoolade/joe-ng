@@ -47,10 +47,10 @@ public final class Liveness
             blk.to = pos;
         }
         int words = (nv + 63) / 64;
-        long[][] liveIn = new long[f.nBlocks][words];
-        long[][] liveOut = new long[f.nBlocks][words];
-        long[][] use = new long[f.nBlocks][words];
-        long[][] def = new long[f.nBlocks][words];
+        long[][] liveIn = Grid.longs(f.nBlocks, words);
+        long[][] liveOut = Grid.longs(f.nBlocks, words);
+        long[][] use = Grid.longs(f.nBlocks, words);
+        long[][] def = Grid.longs(f.nBlocks, words);
         int[] index = new int[maxId(f) + 1];
         for (int b = 0; b < f.nBlocks; b++)
         {
