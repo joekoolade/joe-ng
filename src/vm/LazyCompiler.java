@@ -1026,6 +1026,57 @@ final class LazyCompiler
     }
 
     /**
+     * O4-2b: every lazy entry whose compiled body is {@code from} -- its memo, its offset cell (a static's
+     * {@code ldr x16,[cell]; blr x16}) and its stub's literal -- now names {@code to}. Each is one aligned 64-bit
+     * store of data, never an instruction, so another core sees the old body (whose entry branches to {@code to}
+     * already) or the new one. The cell is what a static's every call reads: left on the old body, each call would
+     * pay an indirect branch and then the entry's B -- MEASURED, FrameBench fib(32) on the Pi with opthot=1000:
+     * 66.5-70 ms with the cells left on the old bodies, 57-61 ms redirected. The count of entries changed.
+     */
+    static int redirectBody(long from, long to)
+    {
+        int n = 0;
+        int i = 0;
+        while (i < lzN)
+        {
+            LazyMethod m = lzTab[i];
+            if (m != null && m.cache.toLong() == from)
+            {
+                m.cache = CodeAddress.fromLong(to);
+                if (!m.slot.isZero() && m.slot.toAddress().loadLong() == from)
+                {
+                    m.slot.toAddress().store(to);
+                }
+                long lit = m.stubLit.toLong();
+                if (lit != 0L && Address.fromLong(lit).loadLong() == from)
+                {
+                    Address.fromLong(lit).store(to);
+                }
+                n += 1;
+            }
+            i += 1;
+        }
+        return n;
+    }
+
+    /**
+     * O4-2b: register the optimizing tier's body for method {@code m[0]} beside its Baseline one, as a co-compiled
+     * body is -- a second entry under the same name, which is what names a frame in it (stack traces, the unwinder's
+     * reports). Calls still find the first entry, whose patched entry branches here.
+     */
+    static void registerOptBody()
+    {
+        int nameOff = Loader.findNameByCode(Loader.mCode[0]);
+        if (nameOff == 0)
+        {
+            return;
+        }
+        MethodRegistry.register(Loader.gView.base.toAddress(), Loader.gView.thisNameOff, nameOff, Loader.mDescOff[0],
+                                Loader.mBuf.get(0), Loader.mLine.get(0), Loader.mSrc.get(0),
+                                accessInContext(Loader.gView.base.toAddress(), nameOff, Loader.mDescOff[0]));
+    }
+
+    /**
      * The registry entry for the method {@code blob} declares as {@code nameOff}+{@code descOff}, or -1 -- the
      * LOWEST such index, which is the entry the linear scan this replaces returned. Through the class+name index
      * (rgBucket): every entry of the class being compiled is filed under utf8Hash2(its name, the method name), and

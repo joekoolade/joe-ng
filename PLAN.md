@@ -5252,6 +5252,10 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     loop headers (Baseline code only; image opt code has none); at the threshold, compile synchronously under the
     loader lock and patch the old entry. Thresholds measured on FrameBench and the /run define (the define must
     not get slower).
+    - O4-2a DONE (#672): counters, `opthot=<n>`, count only.
+    - O4-2b DONE: recompile + entry NOP -> `B opt` + lazy holders redirected. Pi `opthot=1000`: fib 57-61 ms, total
+      469-487 ms (Baseline 65.0 / 514). OPEN for 2c: the define went 388 -> 612 ms; fib is short of forced opt's 49.4.
+    - O4-2c: thresholds measured (define back to <= 388 ms), then counters on by default.
   - **O4-3: inlining on the board** -- a board `CalleeBodies`, a Symbols per callee class, inline tables for JIT
     code so traces keep inlined frames.
   - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's

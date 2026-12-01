@@ -4428,6 +4428,65 @@ public final class Loader
         publishEmitted();                               // the bodies this wrote, NOT the whole arena
         return mBuf.get(0);
     }
+    /** O4-2b: {@link #compileMethod} takes the optimizing tier only, and answers its decline as a failed compile. */
+    private static boolean optRecompile;
+
+    /**
+     * O4-2b: compile the current class's method at bytecode {@code code} once more, with the optimizing tier and
+     * nothing beside it -- no same-class callees (they are compiled and registered already, so its calls reach them
+     * through the registry) -- and publish it. The body's address, or 0 when the tier declines it, when it would
+     * need a class the Baseline body did not, or when compiling once is off. Under the loader lock, in the class's
+     * restored context (OptJit.hot).
+     */
+    static long recompileOpt(long code, int descOff, int isStatic, int isSync)
+    {
+        if (!singleCompile)
+        {
+            return 0L;
+        }
+        checkCompileLockHeld(1);
+        allocMethodTables();
+        ClassInitializer.resetInitGuardMemo();
+        addMethod(code, ClassBytes.codeLength(code), ClassBytes.maxLocals(code), descOff, isStatic, isSync);
+        boolean reuseWas = compileReuseTib;
+        boolean compilingWas = lzCompiling;
+        boolean retriedWas = lzRetried;
+        compileReuseTib = true;                         // the class's TIB is long built
+        int rcMark = Relocator.rcCount;
+        int rsMark = Relocator.rsCount;
+        lzCompiling = true;                             // a class the body would pull is a decline, not a null read
+        lzPullN = 0;
+        lzRetried = false;
+        optRecompile = true;
+        boolean ok;
+        try
+        {
+            ok = compileOnce();
+        }
+        finally
+        {
+            optRecompile = false;
+            lzCompiling = compilingWas;
+            lzRetried = retriedWas;
+            compileReuseTib = reuseWas;
+        }
+        if (ok && lzPullN > 0)
+        {
+            Relocator.truncateRelocs(rcMark);           // abandoned unpublished, as lazyCompileLocked's first try
+            Relocator.rsCount = rsMark;
+            lzPullN = 0;
+            ok = false;
+        }
+        if (!ok)
+        {
+            return 0L;
+        }
+        publishEmitted();
+        Relocator.patchRelocsFrom(rcMark, rsMark);
+        LazyCompiler.registerOptBody();
+        return mBuf.get(0);
+    }
+
     // When set, compile() reuses the caller's already-allocated gBuild.tib (two-phase clinit) instead of rebuilding it.
     //
     // Every setter RESTORES the value it found rather than clearing it, because compiles nest: lazyCompileLocked's
@@ -5772,7 +5831,7 @@ public final class Loader
             ec[k] = u2(e + 6);
             k += 1;
         }
-        if (OptJit.on != 0)
+        if (OptJit.on != 0 || optRecompile)
         {
             // O4-1b: the optimizing tier first (optjit=1). Both passes of a two-pass compile ask it, so they agree.
             CompileResult o = OptJit.compile(extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0, mLocals[i],
@@ -5782,10 +5841,17 @@ public final class Loader
                 lastBaseRead = OptJit.lastBaseRead;
                 return o;
             }
+            if (optRecompile)
+            {
+                lastBaseRead = true;                    // O4-2b: no Baseline fallback -- compileOnce backs out
+                return null;
+            }
         }
         if (mCell[i] == 0L && mLen[i] <= OptJit.HUGE_METHOD)
         {
-            mCell[i] = OptJit.newCell(mCode[i], gView.base.toLong());   // O4-2: both passes bake the same cell
+            // O4-2: both passes bake the same cell
+            mCell[i] = OptJit.newCell(mCode[i], gView.base.toLong(), gView.bytes.length, gView.thisNameOff,
+                                      mDescOff[i], mStatic[i], mSync[i]);
         }
         METAL_SYMBOLS.counterCell = mCell[i];
         Baseline b = new Baseline(gView.bytes, gView.cp, gView.cpTag, METAL_SYMBOLS);
@@ -6037,6 +6103,10 @@ public final class Loader
             k += 1;
         }
         mEnd.set(i, out);                                  // the MEASURED extent of this body, for publishEmitted
+        if (mCell[i] != 0L && r.pcBci == null)
+        {
+            OptJit.setBody(mCell[i], mBuf.get(i));         // O4-2b: the counted Baseline entry a recompile patches
+        }
         if (r.frameSize > 0)                            // let VM.unwind pop this JIT'd frame
         {
             VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize, gcMapOf(words, codeLen));

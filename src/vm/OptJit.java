@@ -15,6 +15,7 @@ import board.Uart;
 import classfile.ClassReader;
 import compiler.Baseline;
 import compiler.Symbols;
+import asm.A64Enc;
 import compiler.opt.OptCompiler;
 import magic.Address;
 import magic.DataReference;
@@ -195,6 +196,16 @@ final class OptJit
             VM.printDec(nCells);
             Uart.write(Magic.bytes(" hot="));
             VM.printDec(hot);
+            Uart.write(Magic.bytes(" recompiled="));
+            VM.printDec(recompiled);
+            Uart.write(Magic.bytes(" reused="));
+            VM.printDec(reused);
+            Uart.write(Magic.bytes(" redirected="));
+            VM.printDec(redirected);
+            Uart.write(Magic.bytes(" kept="));
+            VM.printDec(notRecompiled);
+            Uart.write(Magic.bytes(" rms="));
+            VM.printDec((int) (recompileTicks * 1000L / Magic.readCNTFRQ_EL0()));
         }
         Uart.putc(0x0A);
     }
@@ -204,8 +215,19 @@ final class OptJit
     /** {@code opthot=<n>} in {@code /etc/init}: Baseline bodies count entries and back edges down from n; 0 = none. */
     static long hotThreshold;
 
-    /** A counter cell: {count, the method's bytecode address, its class blob}, 24 bytes. */
-    static final int CELL_BYTES = 24;
+    /**
+     * A counter cell, 48 bytes: what a recompile needs to find the method again without its compile's context.
+     * <pre>
+     *   +0   count            down from hotThreshold; OPT_HOT at zero
+     *   +8   bytecode address the method's code, inside its class blob
+     *   +16  class blob
+     *   +24  Baseline entry   the counted body (its first word is the patchable NOP); 0 = not installed yet, or
+     *                         given up on; tagged |1 = recompiled, the rest is the optimizing tier's body
+     *   +32  blob length << 32 | the class's name offset
+     *   +40  descriptor offset | isStatic << 32 | isSync << 33
+     * </pre>
+     */
+    static final int CELL_BYTES = 48;
     static final int MAX_CELLS = 16384;
 
     /** The cells, in one mature data block: their addresses are baked into code, so they must never move. */
@@ -214,12 +236,17 @@ final class OptJit
 
     static int hot;               // counters that reached zero
     static int cellsFull;         // bodies compiled without a counter: the table was full
+    static int recompiled;        // hot bodies the tier recompiled and whose Baseline entry now branches to it
+    static int reused;            // ... whose method another body's recompile had already compiled
+    static int notRecompiled;     // hot bodies the tier declined (or the entry could not be patched): Baseline stays
+    static int redirected;        // lazy holders (memo, offset cell, stub literal) moved off a patched entry
+    static long recompileTicks;   // CNTPCT ticks spent recompiling, under the loader lock
 
     /**
      * A counter cell for the Baseline body of the method at bytecode address {@code code} in the class blob at
      * {@code blob}, or 0 (counters off, or the table is full). Under the loader lock, like every compile.
      */
-    static long newCell(long code, long blob)
+    static long newCell(long code, long blob, int blobLen, int nameOff, int descOff, int isStatic, int isSync)
     {
         if (hotThreshold == 0L)
         {
@@ -239,12 +266,23 @@ final class OptJit
         c.store(hotThreshold);
         c.plus(8L).store(code);
         c.plus(16L).store(blob);
+        c.plus(24L).store(0L);
+        c.plus(32L).store(((long) blobLen << 32) | ((long) nameOff & 0xFFFFFFFFL));
+        c.plus(40L).store(((long) descOff & 0xFFFFFFFFL) | ((long) isStatic << 32) | ((long) isSync << 33));
         return c.toLong();
     }
 
+    /** The counted Baseline body of {@code cell} is installed at {@code body}. */
+    static void setBody(long cell, long body)
+    {
+        Address.fromLong(cell).plus(24L).store(body);
+    }
+
     /**
-     * {@link compiler.Symbols#OPT_HOT}: the counter in {@code cell} reached zero. O4-2a counts it; O4-2b recompiles
-     * the method with the optimizing tier and patches the Baseline entry. 0 is the boot's force-compile call.
+     * {@link compiler.Symbols#OPT_HOT}: the counter in {@code cell} reached zero. Recompile the method with the
+     * optimizing tier and turn the Baseline body's entry NOP into a branch to it -- HotSpot's "not entrant": every
+     * later call through any holder of the old entry (a registry buffer, a TIB slot, a cell, a baked BL) lands in
+     * the new body, and the activation that got here finishes in Baseline. 0 is the boot's force-compile call.
      */
     static void hot(long cell)
     {
@@ -253,5 +291,108 @@ final class OptJit
             return;
         }
         hot += 1;
+        long body = Address.fromLong(cell).plus(24L).loadLong();
+        if (body == 0L || (body & 1L) != 0L)
+        {
+            return;                                     // not installed yet, given up on, or done
+        }
+        long t0 = Magic.readCNTPCT_EL0();
+        VM.loaderLock(VM.LOCK_OPT_HOT);                 // the compile context is static: one compiler at a time
+        try
+        {
+            recompileLocked(Address.fromLong(cell));
+        }
+        finally
+        {
+            VM.loaderUnlock();
+        }
+        recompileTicks += Magic.readCNTPCT_EL0() - t0;
+    }
+
+    private static void recompileLocked(Address c)
+    {
+        long body = c.plus(24L).loadLong();
+        if (body == 0L || (body & 1L) != 0L)
+        {
+            return;                                     // another core's counter got here first
+        }
+        long code = c.plus(8L).loadLong();
+        long opt = doneFor(code);
+        if (opt != 0L)
+        {
+            reused += 1;
+        }
+        else
+        {
+            opt = compileFor(c, code);
+        }
+        if (opt == 0L || !patchEntry(body, opt))
+        {
+            c.plus(24L).store(0L);                      // never again: the count is below zero and stays there
+            notRecompiled += 1;
+            return;
+        }
+        c.plus(24L).store(opt | 1L);
+        recompiled += 1;
+        redirected += LazyCompiler.redirectBody(body, opt);   // the holders that can name the new body directly
+    }
+
+    /** The optimizing tier's body for the method at {@code code}, if another counted body of it got one; else 0. */
+    private static long doneFor(long code)
+    {
+        Address c = cells.toAddress();
+        int k = 0;
+        while (k < nCells)
+        {
+            long b = c.plus(24L).loadLong();
+            if ((b & 1L) != 0L && c.plus(8L).loadLong() == code)
+            {
+                return b & ~1L;
+            }
+            c = c.plus((long) CELL_BYTES);
+            k += 1;
+        }
+        return 0L;
+    }
+
+    /** Restore the cell's class context and compile its method with the optimizing tier: the body, or 0. */
+    private static long compileFor(Address c, long code)
+    {
+        long blob = c.plus(16L).loadLong();
+        long w32 = c.plus(32L).loadLong();
+        long w40 = c.plus(40L).loadLong();
+        int blobLen = (int) (w32 >>> 32);
+        int nameOff = (int) w32;
+        int reg = ClassRegistry.classRegByNameAt(Address.fromLong(blob), nameOff);
+        if (reg < 0 || ClassRegistry.clTab[reg].base.toAddress().toLong() != blob)
+        {
+            return 0L;                                  // the class is not (or no longer) the one this body was
+        }
+        LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(Address.fromLong(blob)), blobLen, reg);
+        return Loader.recompileOpt(code, (int) w40, (int) ((w40 >>> 32) & 1L), (int) ((w40 >>> 33) & 1L));
+    }
+
+    /**
+     * Rewrite the Baseline entry NOP at {@code body} as {@code B opt}, and make every core's instruction fetch see
+     * it. The optimizing body is pinned: the branch is its only holder the code collector does not follow. False
+     * when the entry is not the NOP this body was compiled with, or {@code opt} is out of a B's reach.
+     */
+    private static boolean patchEntry(long body, long opt)
+    {
+        Address entry = Address.fromLong(body);
+        if (entry.loadInt() != A64Enc.nop())
+        {
+            return false;
+        }
+        long delta = (opt - body) >> 2;
+        if (delta >= (1L << 25) || delta < -(1L << 25))
+        {
+            return false;                               // B reaches +-128 MiB; the code arena is 32
+        }
+        Heap.pinCodeAt(Address.fromLong(opt));
+        Magic.dsb();                                    // the body is published before the branch to it can be seen
+        entry.store(A64Enc.b((int) delta));
+        Heap.publishCode(entry, entry.plus(4L));        // by VA: cleaned and invalidated on every core
+        return true;
     }
 }
