@@ -5255,7 +5255,9 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     - O4-2a DONE (#672): counters, `opthot=<n>`, count only.
     - O4-2b DONE: recompile + entry NOP -> `B opt` + lazy holders redirected. Pi `opthot=1000`: fib 57-61 ms, total
       469-487 ms (Baseline 65.0 / 514). OPEN for 2c: the define went 388 -> 612 ms; fib is short of forced opt's 49.4.
-    - O4-2c: thresholds measured (define back to <= 388 ms), then counters on by default.
+    - O4-2c DONE: counters ON by default at 30,000 (Pi trials 1,000/10,000/30,000: define 617/443/395 ms against
+      388); default boot: define 404 ms, FrameBench total 465-469 ms (Baseline 514). The define is 2-4% slower,
+      not equal -- background compilation is the follow-up (BACKLOG).
   - **O4-3: inlining on the board** -- a board `CalleeBodies`, a Symbols per callee class, inline tables for JIT
     code so traces keep inlined frames.
   - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's

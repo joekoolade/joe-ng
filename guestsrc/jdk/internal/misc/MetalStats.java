@@ -245,6 +245,13 @@ public final class MetalStats
         "... it failed inside (Baseline again)",
         "... code words it produced",
         "... ms spent in it",
+        "hotness threshold (opthot=; 0 = no counters)",
+        "... Baseline bodies given a counter",
+        "... counters that reached zero",
+        "... recompiled by the optimizing tier, entry patched",
+        "... reusing another body's recompile",
+        "... kept on Baseline (the tier declined)",
+        "... ms recompiling",
     };
 
     public static final String[] NET_NAMES = {

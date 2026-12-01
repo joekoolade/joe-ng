@@ -179,6 +179,14 @@ Constraints that hold across all phases:
   opt-compile everything, inline randomly with a seed, deopt at every safepoint. A boot image whose runtime,
   compiler and collector were opt-compiled by the writer is the end-to-end test.
 
+- **Hot recompile follow-ups (O4-2c, 2026-12-01).** (1) FrameBench `fib(32)` after its recompile is BIMODAL across
+  boots with the same 59 recompiles: 49.3 ms in one (= forced `optjit=1`), 57.3 in another -- unexplained; code
+  placement or alignment is the first thing to measure. (2) The recompile is synchronous under the loader lock, so
+  the program pays for what it warms (define 388 -> 395-404 ms at the default threshold): HotSpot's background
+  compilation (a compiler task on another core, the Baseline body running meanwhile) is the structural fix.
+  (3) The registry (`rgTab.buf`), TIB slots and baked BLs still name the Baseline entry and pay its B; only the lazy
+  holders are redirected. (4) A recompiled method keeps its Baseline body's code alive; nothing frees either.
+
 ## Startup: java.base code in the image
 
 - **Ship the methods /run defines compile on the board as image code (an AOT code cache).** On the Pi, FrameBench's

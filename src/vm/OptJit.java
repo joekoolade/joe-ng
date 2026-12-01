@@ -176,7 +176,7 @@ final class OptJit
     /** With {@code optjit=1}: {@code optjit: compiled=N declined=N failed=N words=N ms=N}, after a program's main. */
     static void report()
     {
-        if (on == 0 && hotThreshold == 0L)
+        if (on == 0 && !hotReport)
         {
             return;
         }
@@ -190,7 +190,7 @@ final class OptJit
         VM.printDec((int) words);
         Uart.write(Magic.bytes(" ms="));
         VM.printDec((int) (ticks * 1000L / Magic.readCNTFRQ_EL0()));
-        if (hotThreshold != 0L)
+        if (hotReport)
         {
             Uart.write(Magic.bytes(" counted="));
             VM.printDec(nCells);
@@ -212,8 +212,20 @@ final class OptJit
 
     // ---- O4-2: hotness counters in Baseline bodies -------------------------------------------------------------
 
-    /** {@code opthot=<n>} in {@code /etc/init}: Baseline bodies count entries and back edges down from n; 0 = none. */
-    static long hotThreshold;
+    /**
+     * The hotness threshold: Baseline bodies count entries and back edges down from it; {@code opthot=<n>} in
+     * {@code /etc/init} sets it, {@code opthot=0} turns the counters off. ON BY DEFAULT since O4-2c, at 30,000 --
+     * one counter for both kinds of event, so between HotSpot's {@code Tier4CompileThreshold} (15,000) and
+     * {@code Tier4BackEdgeThreshold} (40,000). MEASURED on the Pi (FrameBench x3 in one boot, the /run define of its
+     * 5 classes; counters only: define 388 ms): 1,000 -> define 617 ms (214 recompiles, 1,068 ms recompiling);
+     * 10,000 -> 443 ms (88, 419 ms); 30,000 -> 395 ms (59, 252 ms), with fib(32) at 49-51 ms and the total at
+     * 457-474 ms after the first run (Baseline: 65.0 and 514). The recompile is synchronous, so a lower threshold
+     * charges the program the compiles of whatever it warms.
+     */
+    static long hotThreshold = 30000L;
+
+    /** {@code opthot=} was given: print the counters after a program's main. */
+    static boolean hotReport;
 
     /**
      * A counter cell, 48 bytes: what a recompile needs to find the method again without its compile's context.
@@ -270,6 +282,12 @@ final class OptJit
         c.plus(32L).store(((long) blobLen << 32) | ((long) nameOff & 0xFFFFFFFFL));
         c.plus(40L).store(((long) descOff & 0xFFFFFFFFL) | ((long) isStatic << 32) | ((long) isSync << 33));
         return c.toLong();
+    }
+
+    /** Baseline bodies given a counter cell. */
+    static int counted()
+    {
+        return nCells;
     }
 
     /** The counted Baseline body of {@code cell} is installed at {@code body}. */

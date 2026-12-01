@@ -378,6 +378,13 @@ public final class VMStats
         i = put(arr, len, i, (long) OptJit.failed);                        // ... it failed inside (Baseline again)
         i = put(arr, len, i, OptJit.words);                                // ... code words it produced
         i = put(arr, len, i, ticksToUs(OptJit.ticks) / 1000L);             // ... ms spent in it
+        i = put(arr, len, i, OptJit.hotThreshold);                         // O4-2: opthot (0 = no counters)
+        i = put(arr, len, i, (long) OptJit.counted());                     // ... Baseline bodies given a counter
+        i = put(arr, len, i, (long) OptJit.hot);                           // ... counters that reached zero
+        i = put(arr, len, i, (long) OptJit.recompiled);                    // ... bodies recompiled, entry patched
+        i = put(arr, len, i, (long) OptJit.reused);                        // ... reusing another body's recompile
+        i = put(arr, len, i, (long) OptJit.notRecompiled);                 // ... kept on Baseline
+        i = put(arr, len, i, ticksToUs(OptJit.recompileTicks) / 1000L);    // ... ms recompiling
         return (long) i;
     }
 
