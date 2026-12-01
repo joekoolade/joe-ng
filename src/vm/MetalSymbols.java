@@ -802,6 +802,10 @@ final class MetalSymbols implements Symbols
         {
             return VM.stopPollAddr;
         }
+        if (helper == Symbols.OPT_HOT)
+        {
+            return VM.optHotAddr;
+        }
         if (helper == Symbols.YIELDPOINT)
         {
             return VM.yieldpointAddr;
@@ -859,6 +863,14 @@ final class MetalSymbols implements Symbols
     public long stopCellAddr()
     {
         return Heap.STOP_CELL;
+    }
+
+    /** O4-2: the counter cell of the body {@code Loader.compileMethod} is compiling (0 = none); set per compile. */
+    long counterCell;
+
+    public long counterCell()
+    {
+        return counterCell;
     }
 
     public long yieldCellAddr()

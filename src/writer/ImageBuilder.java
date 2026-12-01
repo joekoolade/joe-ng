@@ -1623,6 +1623,7 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
         stashHelper(image, staticWord, wordOffset, "vm/VM.newArith()J",       "vm/VM.newArithAddr");
         stashHelper(image, staticWord, wordOffset, "vm/VM.stopPoll()J",       "vm/VM.stopPollAddr");
         stashHelper(image, staticWord, wordOffset, "vm/VMScheduler.yieldpoint()V", "vm/VM.yieldpointAddr");
+        stashHelper(image, staticWord, wordOffset, "vm/OptJit.hot(J)V",   "vm/VM.optHotAddr");   // O4-2
         stashHelper(image, staticWord, wordOffset, "vm/VMNatives.runStop(Lmagic/ObjectReference;Lmagic/ObjectReference;)J", "vm/VM.runStopAddr");     // MetalRunExit.stop0
         stashHelper(image, staticWord, wordOffset, "vm/VMNatives.runDefining(J)J", "vm/VM.runDefiningAddr"); // MetalRunExit.defining0
         stashHelper(image, staticWord, wordOffset, "vm/VM.newAse(J)J",         "vm/VM.newAseAddr");     // ArrayStoreException

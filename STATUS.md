@@ -4,6 +4,19 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-2a: HOTNESS COUNTERS IN THE BOARD'S BASELINE BODIES (2026-11-30).** `opthot=<n>` in `/etc/init` gives each
+  board-compiled Baseline body a counter cell (`OptJit.newCell`: {count, bytecode address, class blob}, 24 bytes, in
+  one MATURE data block -- the addresses are baked into code, so a cell never moves; 16,384 of them). The body counts
+  down from n in a non-leaf prologue and at every loop header (`Baseline.emitHotCount`, after the yieldpoint: five
+  instructions and a never-taken branch) and calls `Symbols.OPT_HOT` -> `OptJit.hot(J)V` once, at zero. This
+  increment only COUNTS; O4-2b recompiles. Off by default (no `opthot=` line: no cell, no code). Leaf bodies get no
+  counter (it would make them non-leaf); interrupt code and bodies over 8,000 bytes neither. Both passes of a
+  two-pass compile bake the same cell (`Loader.mCell`).
+  - **virt, `opthot=1000`:** 6 probes pass; one batch gave 2,295 bodies a counter and 17 reached zero.
+  - **Pi (`OPT=all`, build f6d38391f43d23c8), FrameBench x3:** define 388 ms (unchanged); `fib(32)` 78-79 ms against
+    65.0 (+20%: it is nearly all calls, each now counting); total ~556 against 514 ms (+8%). The price a hot method
+    stops paying when O4-2b replaces its body with opt code, which has no counters.
+  - `make test` 0 failures (both OptDiff runs 0 mismatches). The writer emits no counters: its symbols give no cell.
 - **O4-1c: THE FULL PROBE REGRESSION WITH EVERY BOARD COMPILE ON THE OPT TIER (2026-11-30).** `java
   scripts/Regress.java --board virt -j 4 --init-extra optjit=1` on main (#670): **216 of 216 pass** in 3m3s;
   `DeflaterProbe` differed only in its batch and passed alone, the batch-only miss main has too. Across the 45 boots
