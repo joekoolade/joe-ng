@@ -4,6 +4,11 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-1c: THE FULL PROBE REGRESSION WITH EVERY BOARD COMPILE ON THE OPT TIER (2026-11-30).** `java
+  scripts/Regress.java --board virt -j 4 --init-extra optjit=1` on main (#670): **216 of 216 pass** in 3m3s;
+  `DeflaterProbe` differed only in its batch and passed alone, the batch-only miss main has too. Across the 45 boots
+  that printed the counters: **99,441 bodies opt-compiled, 19,837 declined to Baseline, 0 failed**. No code change:
+  the board's opt code behaves as Baseline's over the whole probe list before anything chooses it (O4-2).
 - **O4-1b: THE OPT TIER RUNS ON THE BOARD, FORCED BY `optjit=` (2026-11-30).** `compiler.opt` is baked into the
   image and `vm.OptJit` compiles a body with it, through the board's `MetalSymbols` and with the O4-1a checks, before
   Baseline: `optjit=1` in `/etc/init` makes EVERY board compile try it first (the stress mode), `optjit=<class-name
