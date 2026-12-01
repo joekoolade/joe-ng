@@ -4,6 +4,21 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-2c: HOTNESS COUNTERS ON BY DEFAULT, THRESHOLD 30,000 (2026-12-01).** `OptJit.hotThreshold` defaults to
+  30,000 (`opthot=0` turns the counters off; `opthot=<n>` sets it and prints the `optjit:` line after a program's
+  main, which is silent otherwise). One counter takes both invocations and back edges, so the value sits between
+  HotSpot's `Tier4CompileThreshold` (15,000) and `Tier4BackEdgeThreshold` (40,000). The recompile counters are on
+  `/threads` (threshold, bodies counted, reached zero, recompiled, reused, kept, ms recompiling).
+  - **Pi threshold trials (`OPT=all`, FrameBench x3 in one boot; the define is /run's 5 classes, 388 ms with
+    counters only):** 1,000 -> define 617 ms, 214 recompiles, 1,068 ms recompiling; 10,000 -> 443 ms, 88, 419 ms;
+    30,000 -> 395 ms, 59, 252 ms. `fib(32)` reached 49.3 ms (forced opt's figure) at every threshold after the
+    first run; totals after the first run 457-474 ms (Baseline 514).
+  - **Pi default init (build 8e31e18026541780):** threshold 30,000, 5,484 bodies counted, 59 recompiled, 6 kept,
+    249 ms recompiling; define 404 ms; total 465-469 ms after the first run; `fib(32)` 57.3 ms -- 49.3 in the
+    explicit-30,000 boot with the same 59 recompiles, a bimodality not yet explained (BACKLOG).
+  - **The define is 395-404 ms against 388: 2-4% slower, not equal.** The recompile is synchronous; background
+    compilation is the structural fix (BACKLOG, Optimizing compiler).
+  - virt, default init, 20 targeted probes: 20 of 20 pass. `make test` 0 failures.
 - **O4-2b: A HOT BASELINE BODY IS RECOMPILED BY THE OPT TIER AND ITS ENTRY PATCHED (2026-12-01).** When a counter
   reaches zero, `OptJit.hot` takes the loader lock, restores the class's context from the cell and compiles the
   method again with the optimizing tier only (`Loader.recompileOpt`: the compile-once path with one method, no

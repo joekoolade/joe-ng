@@ -2780,6 +2780,7 @@ public final class VM
                 k += 1;
             }
             OptJit.hotThreshold = t;
+            OptJit.hotReport = true;
             Uart.write(Magic.bytes("opthot: Baseline bodies count to "));
             VM.printDec((int) t);
             Uart.putc(0x0A);
