@@ -86,6 +86,9 @@ final class OptJit
     static long words;            // code words it produced
     static long ticks;            // CNTPCT ticks spent in it, every pass
 
+    /** O4-3a: inline same-class callees ({@link BoardCallees}); {@code optinline=0} turns it off for an A/B. */
+    static boolean inline = true;
+
     /** After a relocatable {@link #compile}: something read the base that no fixup covers. */
     static boolean lastBaseRead;
 
@@ -94,9 +97,9 @@ final class OptJit
      * {@code relocatable} on the compile-once path), or answer null for Baseline. {@code real} is false on the
      * two-pass path's sizing compile, which must give the same answer and the same size as the real one.
      */
-    static CompileResult compile(byte[] code, int descOff, boolean isStatic, boolean isSync, int maxLocals,
-                                 int[] es, int[] ee, int[] eh, int[] ec, int n, Symbols syms, long base,
-                                 boolean relocatable, boolean real)
+    static CompileResult compile(long codeAddr, byte[] code, int descOff, boolean isStatic, boolean isSync,
+                                 int maxLocals, int[] es, int[] ee, int[] eh, int[] ec, int n, Symbols syms,
+                                 long base, boolean relocatable, boolean real)
     {
         ClassFileView v = Loader.gView;
         if (!selected(v))
@@ -127,6 +130,7 @@ final class OptJit
             r = oc.compile(v.bytes, v.cp, v.cpTag, code, descOff, isStatic, isSync, maxLocals, es, ee, eh, ec, n);
             if (r == OptCompiler.ACCEPTED)
             {
+                oc.inliner = inline ? new BoardCallees(codeAddr, syms) : null;   // O4-3a: same-class callees
                 oc.relocatable = relocatable;
                 oc.memoryBudget = MEMORY_BUDGET;
                 r = oc.generateA64(syms, false, base, code.length);
@@ -163,6 +167,8 @@ final class OptJit
             VM.printDec(code.length);
             Uart.write(Magic.bytes(" words="));
             VM.printDec(oc.words().length);
+            Uart.write(Magic.bytes(" inlined="));
+            VM.printDec(oc.inline() == null ? 0 : oc.inline().nSites);
             Uart.putc(0x0A);
         }
         if (real)
@@ -190,6 +196,8 @@ final class OptJit
         VM.printDec((int) words);
         Uart.write(Magic.bytes(" ms="));
         VM.printDec((int) (ticks * 1000L / Magic.readCNTFRQ_EL0()));
+        Uart.write(Magic.bytes(" inlined="));
+        VM.printDec(BoardCallees.inlined);
         if (hotReport)
         {
             Uart.write(Magic.bytes(" counted="));

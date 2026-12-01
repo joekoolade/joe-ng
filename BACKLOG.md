@@ -187,6 +187,16 @@ Constraints that hold across all phases:
   (3) The registry (`rgTab.buf`), TIB slots and baked BLs still name the Baseline entry and pay its B; only the lazy
   holders are redirected. (4) A recompiled method keeps its Baseline body's code alive; nothing frees either.
 
+- **Raw copies held across an allocation (found in O4-3a, 2026-12-01).** `long x = ref.toLong(); // a raw copy;
+  ref keeps the block alive` keeps the block alive but not its ADDRESS: if anything between allocates, a minor
+  collection moves a young object and the raw copy names the old one. Two were live bugs (`RuntimeEntrypoints.newExc`,
+  `StackTrace.buildTrace`) and are fixed; `Loader` ~9235 and ~15 in `SelfBuild` keep the pattern -- audit each for
+  an allocation between the copy and its last use.
+- **One nursery corruption under `optjit=1` (2026-12-01).** A solo boot of `JitInlineTraceProbe` with `optjit=1`
+  stopped with `nursery: a block with a bad size @0x0000000020000003` and hung (log:
+  /tmp/joeng-regress/20261201-075744-32784). Built before the Throwable-sentinel fix; not reproduced in 3 solo boots
+  and every batch after it. The odd address (+3) is the first thing to explain if it recurs.
+
 ## Startup: java.base code in the image
 
 - **Ship the methods /run defines compile on the board as image code (an AOT code cache).** On the Pi, FrameBench's

@@ -266,6 +266,159 @@ final class StackTrace
         return Address.zero();
     }
 
+    /** The image entry, or else the JIT inline entry ({@link #addJitInline}), whose code contains {@code pc}. */
+    private static Address inlineEntryAt(Address pc)
+    {
+        Address e = imageEntryAt(pc);
+        if (!e.isZero())
+        {
+            return e;
+        }
+        int k = 0;
+        while (k < jitInlN)
+        {
+            Address j = Address.fromLong(jitInl[k]);
+            if (pc.toLong() >= j.loadLong() && pc.toLong() < j.plus(8L).loadLong())
+            {
+                return j;
+            }
+            k += 1;
+        }
+        return Address.zero();
+    }
+
+    // ---- O4-3a: inline tables for board-compiled opt bodies --------------------------------------------------
+
+    /** The JIT inline entries, in the image entry's shape ({@link #SYM_ENTRY}); their bodies are pinned. */
+    private static long[] jitInl;
+    private static int jitInlN;
+
+    /** A {u2 len}{bytes} utf8 of length 0: the source of a class with no SourceFile attribute. */
+    private static long noSource;
+
+    /**
+     * O4-3a: give the opt body of method {@code i} of the current class, words {@code [start, end)}, an inline entry
+     * the trace walk reads as it reads the image's: {codeStart, codeEnd, symbol, source, 0, table}, the table
+     * {nSites, nRanges}{symbol, source, parent, callLine}*{start, end, site, line}*. A site's callee is
+     * {@code int[]{nameOff, codeOff}} in the current blob ({@link BoardCallees}). The entry, its symbols and its
+     * table go in one code-arena block, pinned with the body: neither moves nor dies, so the raw addresses hold.
+     */
+    static void addJitInline(long start, long end, int i, compiler.opt.OptCompiler.InlineRanges r)
+    {
+        Address base = Loader.gView.base.toAddress();
+        int clsOff = Loader.gView.thisNameOff;
+        int clsLen = u2(base.plus(clsOff));
+        int ns = r.nSites;
+        int nr = r.n;
+        long symBytes = 0L;
+        int s = 0;
+        while (s <= ns)
+        {
+            int nameOff = s < ns ? ((int[]) r.siteCallee[s])[0] : Loader.findNameByCode(Loader.mCode[i]);
+            symBytes += (2L + clsLen + 1L + (nameOff == 0 ? 0 : u2(base.plus(nameOff))) + 7L) & ~7L;
+            s += 1;
+        }
+        long tableBytes = 8L + ns * 24L + nr * 16L;
+        Address blk = Heap.allocCode((int) (SYM_ENTRY + tableBytes + symBytes));
+        Heap.pinCodeAt(blk);
+        Heap.pinCodeAt(Address.fromLong(start));
+        Address src = sourceFileAddr();
+        if (src.isZero())
+        {
+            if (noSource == 0L)
+            {
+                Address z = Heap.allocCode(8);
+                Heap.pinCodeAt(z);
+                z.store(0L);
+                noSource = z.toLong();
+            }
+            src = Address.fromLong(noSource);
+        }
+        Address t = blk.plus(SYM_ENTRY);
+        Address sym = t.plus(tableBytes);
+        t.store(ns);
+        t.plus(4L).store(nr);
+        s = 0;
+        while (s < ns)
+        {
+            int[] id = (int[]) r.siteCallee[s];
+            Address site = t.plus(8L + s * 24L);
+            int parent = r.siteParent[s];
+            long callCode = parent < 0 ? Loader.mCode[i] : base.toLong() + ((int[]) r.siteCallee[parent])[1];
+            site.store(sym.toLong());
+            site.plus(8L).store(src.toLong());
+            site.plus(16L).store(parent);
+            site.plus(20L).store(lineOf(callCode, r.siteCallBci[s]));
+            sym = writeSymbol(sym, base, clsOff, id[0]);
+            s += 1;
+        }
+        Address rr = t.plus(8L + ns * 24L);
+        int k = 0;
+        while (k < nr)
+        {
+            int[] id = (int[]) r.siteCallee[r.site[k]];
+            rr.store(r.start[k]);
+            rr.plus(4L).store(r.end[k]);
+            rr.plus(8L).store(r.site[k]);
+            rr.plus(12L).store(lineOf(base.toLong() + id[1], r.bci[k]));
+            rr = rr.plus(16L);
+            k += 1;
+        }
+        blk.store(start);
+        blk.plus(8L).store(end);
+        blk.plus(16L).store(sym.toLong());
+        writeSymbol(sym, base, clsOff, Loader.findNameByCode(Loader.mCode[i]));
+        blk.plus(24L).store(src.toLong());
+        blk.plus(32L).store(0L);
+        blk.plus(40L).store(t.toLong());
+        if (jitInl == null || jitInlN == jitInl.length)
+        {
+            long[] g = new long[jitInl == null ? 64 : jitInl.length * 2];
+            int c = 0;
+            while (c < jitInlN)
+            {
+                g[c] = jitInl[c];
+                c += 1;
+            }
+            jitInl = g;
+        }
+        jitInl[jitInlN] = blk.toLong();
+        jitInlN += 1;
+    }
+
+
+    /** {u2 len}"owner/Class.method" at {@code at} (8-byte aligned after it): the next free address. */
+    private static Address writeSymbol(Address at, Address base, int clsOff, int nameOff)
+    {
+        int cl = u2(base.plus(clsOff));
+        int nl = nameOff == 0 ? 0 : u2(base.plus(nameOff));
+        int len = cl + 1 + nl;
+        at.store((byte) (len >> 8));
+        at.plus(1L).store((byte) len);
+        int k = 0;
+        while (k < cl)
+        {
+            at.plus(2L + k).store((byte) u1(base.plus(clsOff + 2 + k)));
+            k += 1;
+        }
+        at.plus(2L + cl).store((byte) 0x2E);
+        k = 0;
+        while (k < nl)
+        {
+            at.plus(3L + cl + k).store((byte) u1(base.plus(nameOff + 2 + k)));
+            k += 1;
+        }
+        return at.plus((2L + len + 7L) & ~7L);
+    }
+
+    /** The source line of {@code bci} in the method whose bytecode is at {@code code} (current blob), or -1. */
+    private static int lineOf(long code, int bci)
+    {
+        int codeBodyOff = (int) (code - Loader.gView.base.toLong()) - 8;
+        int lnt = ClassReader.lineNumberTableOff(Loader.gView.bytes, Loader.gView.cp, codeBodyOff, Magic.bytes("LineNumberTable"));
+        return lnt < 0 || bci < 0 ? -1 : ClassReader.lineForBci(Loader.gView.bytes, lnt, bci);
+    }
+
     /**
      * O3-2b: the inline range record ({@code {start, end, site, line}}, word offsets) of entry {@code e}'s table
      * that contains {@code pc}, or zero when the code there is the method's own. The table is
@@ -304,7 +457,7 @@ final class StackTrace
     /** O3-2b: how many inlined callees the code at {@code pc} stands inside (0: none, or not image code). */
     static int inlineDepth(Address pc)
     {
-        Address e = imageEntryAt(pc);
+        Address e = inlineEntryAt(pc);
         if (e.isZero())
         {
             return 0;
@@ -332,7 +485,7 @@ final class StackTrace
      */
     private static long inlineElement(Address pc, Address steTib, int d)
     {
-        Address e = imageEntryAt(pc);
+        Address e = inlineEntryAt(pc);
         if (e.isZero())
         {
             return 0L;
@@ -388,7 +541,7 @@ final class StackTrace
      * thread's bottom frame is run(), not the trampoline) and at main()'s caller ({@link VM#isLaunchFrame}). {@code savedX30} (non-0 only for a parked thread) lets
      * the FIRST frame step over a leaf {@code taskYield} whose caller return is in x30, not on the stack.
      */
-    private static int traceWalk(long pc, long sp, long savedX30, long arr, Address steTib)
+    private static int traceWalk(long pc, long sp, long savedX30, ObjectReference arr, Address steTib)
     {
         long cpc = pc;
         long csp = sp;
@@ -404,10 +557,10 @@ final class StackTrace
             int k = 0;
             while (k <= dd)
             {
-                if (arr != 0L)
+                if (!arr.isNull())
                 {
                     long ste = frameToElement(Address.fromLong(cpc), steTib, k);   // allocates: store after it (S7-4d''')
-                    WriteBarrier.putElem(Address.fromLong(arr), n, ste);
+                    WriteBarrier.putElem(arr.toAddress(), n, ste);                // arr is a reference: a move updates it
                 }
                 n += 1;
                 k += 1;
@@ -571,17 +724,18 @@ final class StackTrace
     static long buildTrace(long pc, long sp, long savedX30)
     {
         DataReference tib = steTib();
-        int count = traceWalk(pc, sp, savedX30, 0L, tib.toAddress());  // pass 1: count
+        int count = traceWalk(pc, sp, savedX30, ObjectReference.nullReference(), tib.toAddress());  // pass 1: count
         ObjectReference arrRef = Heap.allocArray(count, 8).toObjectReference();              // StackTraceElement[count]
-        long arr = arrRef.toLong();                  // a raw copy; arrRef keeps the block alive
         if (!tib.isZero())
         {
             // Give the array the [LStackTraceElement; TIB (element Type = TIB[0]) so a `checkcast
             // [LStackTraceElement;` on a Map.Entry.getValue() result passes instead of walking a null Type.
-            Address.fromLong(arr).plus(ObjectModel.TIB_OFFSET).store(ArrayTypes.refArrayTib(tib.loadAddress()));
+            arrRef.toAddress().plus(ObjectModel.TIB_OFFSET).store(ArrayTypes.refArrayTib(tib.loadAddress()));
         }
-        traceWalk(pc, sp, savedX30, arr, tib.toAddress());             // pass 2: fill
-        return arr;
+        // pass 2: fill. It ALLOCATES an element per frame, so the array may move: a raw copy taken before it (as
+        // this was) would be filled in the old place and returned stale -- the newExc bug (O4-3a) in another shape.
+        traceWalk(pc, sp, savedX30, arrRef, tib.toAddress());
+        return arrRef.toLong();
     }
 
     /** Print the ONE demand-compiled method (or {@code <clinit>}) containing {@code addr} as a single line

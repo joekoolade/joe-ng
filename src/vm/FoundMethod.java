@@ -27,6 +27,7 @@ final class FoundMethod
     final int descOff;    // descriptor Utf8 offset in the blob (for the compiler's prologue)
     final int isStatic;   // 1 if ACC_STATIC
     final int isSync;     // 1 if ACC_SYNCHRONIZED (the implicit method monitor, JVMS 2.11.10)
+    final int access;     // the method's access_flags (O4-3a: private/final decide a static binding)
 
     FoundMethod(long code, int descOff, int access)
     {
@@ -34,6 +35,7 @@ final class FoundMethod
         this.descOff = descOff;
         this.isStatic = (access & 0x0008) != 0 ? 1 : 0;
         this.isSync = (access & 0x0020) != 0 ? 1 : 0;
+        this.access = access;
     }
 
     /** The bytecode address of {@code f}, or 0 when the lookup found nothing -- for callers that need only that. */

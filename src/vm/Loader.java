@@ -5834,7 +5834,7 @@ public final class Loader
         if (OptJit.on != 0 || optRecompile)
         {
             // O4-1b: the optimizing tier first (optjit=1). Both passes of a two-pass compile ask it, so they agree.
-            CompileResult o = OptJit.compile(extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0, mLocals[i],
+            CompileResult o = OptJit.compile(mCode[i], extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0, mLocals[i],
                                              es, ee, eh, ec, n, METAL_SYMBOLS, base, relocatable, real);
             if (o != null)
             {
@@ -6103,6 +6103,10 @@ public final class Loader
             k += 1;
         }
         mEnd.set(i, out);                                  // the MEASURED extent of this body, for publishEmitted
+        if (r.inline != null)
+        {
+            StackTrace.addJitInline(mBuf.get(i), out, i, r.inline);   // O4-3a: traces keep the inlined frames
+        }
         if (mCell[i] != 0L && r.pcBci == null)
         {
             OptJit.setBody(mCell[i], mBuf.get(i));         // O4-2b: the counted Baseline entry a recompile patches
@@ -8019,7 +8023,7 @@ public final class Loader
      * Resolve Methodref {@code idx} to its method in THIS class, or null (another class, or no body). The result
      * carries the ACC_SYNCHRONIZED bit scanCallees needs; it replaced the {@code gCalleeSync} static (P2-5).
      */
-    private static FoundMethod calleeOf(int idx)
+    static FoundMethod calleeOf(int idx)
     {
         if (!utf8Eq(refClassNameOff(idx), gView.thisNameOff))
         {
