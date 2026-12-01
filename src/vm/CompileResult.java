@@ -35,6 +35,7 @@ final class CompileResult
     final int[] catchCp;      // ... and each one's catch_type cp index (0 = catch-all)
     final int[] bcToWord;     // bci -> machine word offset (-1 where no instruction starts), for the line table
     final compiler.MapInputs mapInputs;   // LazyMaps: the deferred reference map's inputs, or null
+    final int[] pcBci;        // the optimizing tier's (word, bci) pairs in code order, or null (Baseline: bcToWord)
 
     CompileResult(Baseline b, int[] words, int[] catchCp)
     {
@@ -58,5 +59,33 @@ final class CompileResult
         }
         this.bcToWord = b.bcToWord();
         this.mapInputs = b.mapInputs();
+        this.pcBci = null;
+    }
+
+    /** O4-1b: an optimizing-tier body ({@link OptJit}). Its map is always built (never deferred: LazyMaps rebuilds a
+     *  BASELINE map), and its lines come from the code-order pairs, since its block order is not bci order. */
+    CompileResult(compiler.opt.OptCompiler oc, int[] catchCp)
+    {
+        this.words = oc.words();
+        this.frameSize = oc.frameSize();
+        this.gcMapWord = oc.gcMapWord();
+        int n = oc.handlerCount();
+        this.handlerCount = n;
+        this.hStartW = new int[n];
+        this.hEndW = new int[n];
+        this.handlerW = new int[n];
+        this.catchCp = new int[n];
+        int h = 0;
+        while (h < n)
+        {
+            this.hStartW[h] = oc.handlerStartWord(h);
+            this.hEndW[h] = oc.handlerEndWord(h);
+            this.handlerW[h] = oc.handlerWord(h);
+            this.catchCp[h] = catchCp[oc.handlerEntry(h)];
+            h += 1;
+        }
+        this.bcToWord = oc.bcToWord();
+        this.mapInputs = null;
+        this.pcBci = oc.pcBci();
     }
 }

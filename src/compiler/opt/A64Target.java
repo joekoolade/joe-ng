@@ -21,7 +21,14 @@ package compiler.opt;
  */
 public final class A64Target extends OptTarget implements ReloadReuse.Overwrites
 {
-    private static final RegFile REGS = build();
+    private static final String[] X_NAMES = {
+        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "sp"
+    };
+    private static final String[] V_NAMES = {
+        "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
+    };
+
+    private static final RegFile REGS = build();   // after the names: initializers run in order
 
     /** The write barrier consumes its two operand registers (they are copies, A64Select.barrier). */
     public boolean overwritesUses(MInstr x)
@@ -36,17 +43,8 @@ public final class A64Target extends OptTarget implements ReloadReuse.Overwrites
 
     private static RegFile build()
     {
-        String[] x = new String[32];
-        String[] v = new String[32];
-        for (int i = 0; i < 31; i++)
-        {
-            x[i] = "x" + i;
-        }
-        x[31] = "sp";
-        for (int i = 0; i < 32; i++)
-        {
-            v[i] = "v" + i;
-        }
+        String[] x = X_NAMES;                        // literals: the tier runs on the board, where the writer
+        String[] v = V_NAMES;                        //   bakes no string concatenation (O4-1b)
         long intCallerSaved = RegFile.range(0, 18) | RegFile.mask(30);
         long fpCallerSaved = RegFile.range(0, 7) | RegFile.range(16, 31);
         // x19..x28 are allocatable from O2-3, callee-saved: an opt method that uses one saves its caller's copy in

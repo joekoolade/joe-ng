@@ -55,6 +55,10 @@ public final class SsaBuilder
     private int reason;
     private int reasonBci;
 
+    /** fconst_0/1/2 as their IEEE bits. Literals rather than {@code Float.floatToRawIntBits}: the tier is baked into
+     *  the image (O4-1b), and reaching Float (or Double, Long) from image code puts their {@code TYPE}
+     *  initializers -- {@code Class.getPrimitiveClass}, which the writer cannot snapshot -- on the boot path. */
+    private static final long[] FCONST_BITS = { 0L, 0x3F80_0000L, 0x4000_0000L };
     private Instr[][] entryLoc;     // by block id; null until a predecessor finishes
     private Instr[][] entryStk;
     private int[] entrySp;
@@ -526,11 +530,11 @@ public final class SsaBuilder
         }
         else if (op >= 0x0B && op <= 0x0D)
         {
-            push(constant(Kind.F, Float.floatToRawIntBits(op - 0x0B) & 0xFFFFFFFFL));
+            push(constant(Kind.F, FCONST_BITS[op - 0x0B]));   // the bits, not Float: see FCONST_BITS
         }
         else if (op == 0x0E || op == 0x0F)
         {
-            push(constant(Kind.D, Double.doubleToRawLongBits(op - 0x0E)));
+            push(constant(Kind.D, op == 0x0E ? 0L : 0x3FF0_0000_0000_0000L));   // 0.0, 1.0
         }
         else if (op == 0x10)
         {

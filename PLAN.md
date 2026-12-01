@@ -5242,6 +5242,9 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     compiles at the final address inside `JitFixups`, registers the map eagerly and a `pcBci` line table, and
     declines (Baseline instead) on any refusal without halting. `optjit=<keys|all>` makes a method's FIRST compile
     an opt one, with no inlining. Measured: image growth, on-board compile time per method vs Baseline.
+    **DONE (2026-11-30)**, plus `optjit=<class prefix>` for bisecting; JIT reference maps became mature (a stale
+    lookup cache across minors), and bodies over 8,000 bytes or 4 MiB of liveness sets stay on Baseline. Pi:
+    `fib(32)` -24%, define 391 -> 1,867 ms with every body opt-compiled (STATUS.md).
   - **O4-1c: `optjit=all` through the probe regression on virt and a Pi /run** -- the board's opt code behaves
     exactly like Baseline before anything chooses it.
   - **O4-2: counters and recompile.** An invocation counter in the Baseline prologue and a back-edge counter at

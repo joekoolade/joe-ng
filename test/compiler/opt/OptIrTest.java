@@ -180,6 +180,7 @@ public final class OptIrTest
             ec[i] = ex[i].catchType();
         }
         OptCompiler oc = new OptCompiler();
+        oc.checks = new HostChecks();                   // the host runs the tier's self-checks
         int r = oc.compile(cf.bytes(), cf.cpOff(), cf.cpTag(), m.code, m.descOff, m.isStatic, m.isSynchronized,
                            m.maxLocals, es, ee, eh, ec, n);
         String why = r == OptCompiler.REJECTED ? SsaBuilder.reasonName(oc.reason()) + " @" + oc.reasonBci()

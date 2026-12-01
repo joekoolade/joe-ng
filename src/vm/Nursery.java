@@ -408,6 +408,15 @@ final class Nursery implements Uninterruptible
         }
         else
         {
+            board.Uart.write(Magic.bytes("nursery: pins this minor="));   // which kind filled it: guesses, or
+            VM.printDec(pinN);                                              //   copies that found no mature space
+            board.Uart.write(Magic.bytes(" promotion failures (all minors)="));
+            VM.printDec((int) promotionFailures);
+            board.Uart.write(Magic.bytes(" minors="));
+            VM.printDec((int) minors);
+            board.Uart.write(Magic.bytes(" fulls="));
+            VM.printDec((int) fulls);
+            board.Uart.putc(0x0A);
             halt(Magic.bytes("nursery: pin list full"));
         }
     }

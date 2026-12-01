@@ -141,8 +141,8 @@ public final class A64Emit
         {
             index[f.blocks[b].id] = b;
         }
-        long[][] liveIn = new long[f.nBlocks][words];
-        long[][] liveOut = new long[f.nBlocks][words];
+        long[][] liveIn = Grid.longs(f.nBlocks, words);
+        long[][] liveOut = Grid.longs(f.nBlocks, words);
         boolean changed = true;
         while (changed)
         {
@@ -159,7 +159,7 @@ public final class A64Emit
                         out[w] |= in[w];
                     }
                 }
-                long[] live = out.clone();
+                long[] live = Grid.copy(out);
                 for (int i = blk.n - 1; i >= 0; i--)
                 {
                     step(blk.code[i], live, idx);
@@ -177,7 +177,7 @@ public final class A64Emit
         for (int b = 0; b < f.nBlocks; b++)
         {
             MBlock blk = f.blocks[b];
-            long[] live = liveOut[b].clone();
+            long[] live = Grid.copy(liveOut[b]);
             for (int i = blk.n - 1; i >= 0; i--)
             {
                 MInstr x = blk.code[i];
@@ -378,7 +378,7 @@ public final class A64Emit
         int m = 0;
         for (int b = 0; b < f.nBlocks; b++)
         {
-            m = Math.max(m, f.blocks[b].id);
+            m = f.blocks[b].id > m ? f.blocks[b].id : m;
         }
         return m;
     }
@@ -428,9 +428,32 @@ public final class A64Emit
         }
     }
 
+    /** O4-1b: the board's compile-once path compiles at base 0 and fixes the body up at install
+     *  ({@link CodeBuffer#relocatable}); {@link #baseRead} then says whether anything read the base no fixup covers. */
+    public boolean relocatable;
+
+    /** After {@link #emit}: whether a relocatable emit read the base that no fixup covers. */
+    public boolean cbBaseRead()
+    {
+        return cb != null && cb.baseRead;
+    }
+
+    /** {@code Long.bitCount}, without reaching Long from image code (see SsaBuilder.FCONST_BITS). */
+    private static int bitCount(long m)
+    {
+        int n = 0;
+        while (m != 0L)
+        {
+            m &= m - 1L;
+            n += 1;
+        }
+        return n;
+    }
+
     public int[] emit(long base, int codeLength)
     {
         cb = new CodeBuffer(base);
+        cb.relocatable = relocatable;
         bcToWord = new int[codeLength];
         for (int i = 0; i < codeLength; i++)
         {
@@ -439,7 +462,7 @@ public final class A64Emit
         slotBase = saveLR ? 8 : 0;
         nHomes = f.nHomes;
         savedMask = calleeSavedUsed();
-        nSaved = Long.bitCount(savedMask);
+        nSaved = bitCount(savedMask);
         int words = f.nSlots + (saveLR ? 1 : 0) + nSaved;
         frameSize = words == 0 ? 0 : A64Enc.align16(words * 8);
         savedRegion();
@@ -1137,7 +1160,7 @@ public final class A64Emit
         }
         else
         {
-            throw new IllegalStateException("FPOP " + Integer.toHexString(code));
+            throw new IllegalStateException("FPOP: an unknown bytecode");
         }
     }
 

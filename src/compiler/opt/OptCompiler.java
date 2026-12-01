@@ -59,7 +59,7 @@ public final class OptCompiler
             reasonBci = b.reasonBci();
             return REJECTED;
         }
-        error = Verifier.verify(graph);
+        error = checks == null ? null : checks.verify(graph);
         if (error != null)
         {
             return MALFORMED;
@@ -78,6 +78,19 @@ public final class OptCompiler
     /** O3-1: where callee bodies come from (null: no inlining), and the Methodref cps the last generate inlined. */
     public CalleeBodies inliner;
     public int[] inlinedCps = new int[0];
+    /** The self-checks, given by the host ({@link HostChecks}) to each compile; null on the board (O4-1b). Per
+     *  instance, not static: a static set on the host would be baked into the image by the static snapshot. */
+    public Checks checks;
+    /**
+     * O4-1b: the most the liveness sets may take, in bytes (0 = no limit, the host). They are blocks x values bits, four
+     * of them, so they grow as the square of a method's size -- and the board's checks add blocks -- so a large method
+     * can exhaust the board's heap compiling (the web server under optjit=1). C2 bounds a compile the same way
+     * ({@code MaxNodeLimit}). The board's driver sets it; a method over it stays on Baseline.
+     */
+    public long memoryBudget;
+    /** O4-1b: compile relocatable (the board's compile-once path); after it, whether the base was read unfixed. */
+    public boolean relocatable;
+    public boolean baseRead;
     /** O2-1: reloads {@link ReloadReuse} turned into moves or dropped. */
     public int reused;
     /** O2-2: spilled values whose slot is their home. */
@@ -93,6 +106,11 @@ public final class OptCompiler
             return REJECTED;
         }
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
+        if (memoryBudget > 0L && (long) f.nBlocks * ((f.nV + 63) / 64) * 8L * 4L > memoryBudget)
+        {
+            backReason = A64Select.R_OP;                 // too big to compile here: Baseline takes it
+            return REJECTED;
+        }
         PhiElim.run(f);
         f.calleeSavedOk = sel.nonLeaf;
         A64Target t = new A64Target();
@@ -100,13 +118,15 @@ public final class OptCompiler
         Constraints.run(f);
         homesShared = LinearScan.run(f, t.regs()).homesShared;
         reused = ReloadReuse.run(f, t.regs(), t);
-        error = AllocCheck.check(f, t.regs());
+        error = checks == null ? null : checks.alloc(f, t.regs());
         if (error != null)
         {
             return MALFORMED;
         }
         A64Emit e = new A64Emit(f, syms, sel.nonLeaf);
+        e.relocatable = relocatable;
         words = e.emit(base, codeLength);
+        baseRead = e.cbBaseRead();
         if (words == null)
         {
             backReason = A64Select.R_OP;

@@ -135,6 +135,7 @@ public final class OptCorpus
         }
         String key = where + " " + m.name + m.descriptor;
         OptCompiler oc = new OptCompiler();
+        oc.checks = new HostChecks();                   // the host runs the tier's self-checks
         int r;
         try
         {

@@ -239,6 +239,12 @@ public final class MetalStats
         "CPU clock, measured by the firmware (MHz; 0 = none)",
         "SoC temperature (C)",
         "firmware throttle flags (0x1 under-voltage, 0x2 capped, 0x4 throttled, 0x8 soft temp limit; <<16 since boot)",
+        "optimizing tier on the board (optjit=1: every compile tries it first)",
+        "... bodies it compiled",
+        "... it declined (Baseline compiled them)",
+        "... it failed inside (Baseline again)",
+        "... code words it produced",
+        "... ms spent in it",
     };
 
     public static final String[] NET_NAMES = {

@@ -23,21 +23,25 @@ public final class RegFile
     public static final int FP = 1;
     public static final int CLASSES = 2;
 
-    private final String[][] names;
+    // Two arrays, not a String[][]: A64Target's register file is built on the host and baked by the static snapshot,
+    // and a snapshotted array of arrays came back on the board with its first row pointing into code (O4-1b).
+    private final String[] intNames;
+    private final String[] fpNames;
     private final long[] allocatable;
     private final long[] callerSaved;
 
     public RegFile(String[] intNames, long intAllocatable, long intCallerSaved, String[] fpNames,
                    long fpAllocatable, long fpCallerSaved)
     {
-        names = new String[][] { intNames, fpNames };
+        this.intNames = intNames;
+        this.fpNames = fpNames;
         allocatable = new long[] { intAllocatable, fpAllocatable };
         callerSaved = new long[] { intCallerSaved, fpCallerSaved };
     }
 
     public int count(int cls)
     {
-        return names[cls].length;
+        return cls == INT ? intNames.length : fpNames.length;
     }
 
     /** Bit p set: the allocator may put a value in register p. */
@@ -60,7 +64,7 @@ public final class RegFile
 
     public String name(int cls, int p)
     {
-        return names[cls][p];
+        return cls == INT ? intNames[p] : fpNames[p];
     }
 
     /** A mask of the registers named (host convenience for building register files). */

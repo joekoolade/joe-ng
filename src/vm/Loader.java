@@ -605,6 +605,7 @@ public final class Loader
         reportSyncCoverage();
         ClassInitializer.reportPendInitDrops();
         Uart.write(Magic.bytes("\n[main returned normally]\n"));
+        OptJit.report();                                   // optjit=1: what the optimizing tier compiled
         reportGc();
     }
 
@@ -779,6 +780,7 @@ public final class Loader
         reportSyncCoverage();
         ClassInitializer.reportPendInitDrops();
         Uart.write(Magic.bytes("\n[main returned normally]\n"));
+        OptJit.report();                                   // optjit=1: what the optimizing tier compiled
         reportGc();
     }
 
@@ -5750,8 +5752,6 @@ public final class Loader
 
     private static CompileResult compileMethod(int i, long base, boolean real, boolean relocatable)
     {
-        Baseline b = new Baseline(gView.bytes, gView.cp, gView.cpTag, METAL_SYMBOLS);
-        b.setRelocatable(relocatable);
         // The exception_table follows the bytecode: u2 count, then {start,end,handler,
         // catch} u2s. catch=0 is a catch-all; else it's a Class cp index (as the writer's).
         long ex = mCode[i] + mLen[i];
@@ -5770,6 +5770,19 @@ public final class Loader
             ec[k] = u2(e + 6);
             k += 1;
         }
+        if (OptJit.on != 0)
+        {
+            // O4-1b: the optimizing tier first (optjit=1). Both passes of a two-pass compile ask it, so they agree.
+            CompileResult o = OptJit.compile(extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0, mLocals[i],
+                                             es, ee, eh, ec, n, METAL_SYMBOLS, base, relocatable, real);
+            if (o != null)
+            {
+                lastBaseRead = OptJit.lastBaseRead;
+                return o;
+            }
+        }
+        Baseline b = new Baseline(gView.bytes, gView.cp, gView.cpTag, METAL_SYMBOLS);
+        b.setRelocatable(relocatable);
         b.setExceptionTable(es, ee, eh, ec, n);
         // A JIT body gets a reference map only while something reads it -- the precise stack walk (StackRoots, on
         // unless gcroots=0) or the gcmaps=1 shadow check -- and never in the sizing pass (base 0), which needs only
@@ -5942,6 +5955,16 @@ public final class Loader
         return gcMapOf(words, codeLen);
     }
 
+    /**
+     * A JIT body's reference map, copied out of its compile into a MATURE int[] (O4-1b): a map never moves. It used
+     * to be a young array, and a minor collection forwarded the JIT table's entry to its copy -- but
+     * {@code FrameMaps}'s lookup cache survives minors and still named the old address, which the nursery then
+     * reused. A reused word that no longer read as a map fell back to a conservative scan (safe); with the
+     * optimizing tier building a map at every board compile, a reused word was often ANOTHER map, and the frame was
+     * walked by the wrong one -- references in callee-saved registers forwarded or missed at random (ArenaChurnProbe
+     * under optjit=1). Production JITs keep these maps with the compiled method, outside the young heap, for the
+     * same reason; it also takes them out of every minor's root phase.
+     */
     private static long gcMapOf(int[] words, int codeLen)
     {
         int n = words.length - codeLen;
@@ -5949,14 +5972,14 @@ public final class Loader
         {
             return 0L;
         }
-        int[] m = new int[n];
+        Address m = Heap.allocArrayOld(n, 4).plus(ObjectModel.ARRAY_BASE_OFFSET);
         int k = 0;
         while (k < n)
         {
-            m[k] = words[codeLen + k];
+            m.plus(k * 4L).store(words[codeLen + k]);
             k += 1;
         }
-        return ObjectReference.fromObject(m).toAddress().plus(ObjectModel.ARRAY_BASE_OFFSET).toLong();
+        return m.toLong();
     }
 
     private static void emitMethod(int i)
@@ -5993,7 +6016,8 @@ public final class Loader
             LazyMaps.record(mBuf.get(i), gView.base.toAddress(), gView.thisNameOff, gView.bytes.length, r.mapInputs,
                             words.length);
         }
-        mLine.set(i, StackTrace.buildLineTable(i, r.bcToWord));       // stack-trace debug info (PC-offset -> source line)
+        mLine.set(i, r.pcBci != null ? StackTrace.buildOptLineTable(i, r.pcBci)      // stack-trace debug info
+                                     : StackTrace.buildLineTable(i, r.bcToWord));   //   (PC-offset -> source line)
         mSrc.set(i, StackTrace.sourceFileAddr());
         long out = mBuf.get(i);
         int codeLen = r.gcMapWord != 0 ? r.gcMapWord : words.length;   // the reference map rides after the code

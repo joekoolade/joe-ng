@@ -262,8 +262,8 @@ public final class LinearScan
 
     private void collectBlocked()
     {
-        blocked = new int[RegFile.CLASSES][64][];
-        nBlocked = new int[RegFile.CLASSES][64];
+        blocked = Grid.intRows(RegFile.CLASSES, 64);
+        nBlocked = Grid.ints(RegFile.CLASSES, 64);
         for (int v = 0; v < f.nV; v++)
         {
             if (f.fixed[v] >= 0 && lv.present(v))

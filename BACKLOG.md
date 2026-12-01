@@ -65,9 +65,8 @@ the item leaves this list; new findings that are not fixed on the spot come here
 - **Write-barrier slow path out of line (2026-11-25, S7-4d''').** The compiled barrier is 10 words inline at every
   reference store (ldxr/orr/stxr loop). Moving the log path out of line shrinks code; measure code arena size and
   FrameBench before and after.
-- **Pretenure the JIT map entries (2026-11-25, S7-4d'').** The statics-and-JIT-maps phase was ~11 ms of the Pi's
-  minor phases before S7-4d''''; the map entries are young when created and long-lived, so allocating them mature
-  removes them from every minor.
+- **(DONE in O4-1b, 2026-11-30: JIT maps are allocated mature -- they never move; a stale FrameMaps cache entry made the
+  minor walk frames by the wrong map. See STATUS.md.)**
 - **`gcpromote=1` is a dead A/B switch (2026-11-26).** S7-4c measured that skipping the general free list for copies
   costs a full collection; S7-4d'''' kept the default order on the lean path. Remove the switch and its branch.
 - **SslEngineProbe exceeds the 900 s cap in the 64 KB VERIFY arm at `-j 4` (2026-11-25, low).** 12,793 collections;
