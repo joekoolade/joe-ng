@@ -4,6 +4,30 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-3b: CROSS-CLASS INLINING ON THE BOARD, AND BOARD VIRTUAL CALLS INLINE AT ALL (2026-12-01).** On the hot
+  recompile path (the caller's class is fully built, so its context can be restored), `BoardCallees` now offers a
+  callee in ANOTHER class: its class context is made current (`restoreCtxForCompile`), the callee is compiled and
+  SELECTED there -- field offsets, vtable slots and checks resolve then -- and the caller's context is restored. A
+  callee with any instruction that still resolves its pool when the CALLER is emitted (a call, a static's address, a
+  literal, a TIB/Type/descriptor load, an interface or late dispatch: `BoardCallees.needsPool`) is declined, since
+  that context is gone by then. The callee's class must be initialized (an invokestatic would run its `<clinit>`,
+  JVMS 5.5), not an interface, not interrupt code. A site's identity is an `InlineSite` (its blob, names, source and
+  line-by-bci, taken in its own context), so the trace names the other class's frame. `optinline=1` keeps the
+  same-class callees only.
+  - **The board never inlined a virtual call before this, though O4-3a's card says it did.** With implicit checks
+    a virtual call selects as VTARGET + guard + CALLR (the target as its last use), never VCALL, and the Inliner
+    offered only VCALL to `virtualBody`. It offers CALLR now (arguments = every use but the target). O4-3a's probe
+    passed regardless: real frames print the same trace as inlined ones -- a probe that cannot tell "inlined" from
+    "not inlined" by its output needs the counters read beside it, which is how this was found (an offer trace:
+    `virtualBody` never called). OptDiff's checks mode now inlines through CALLR too: 0 mismatches.
+  - `JitInlineTraceProbe` gains three other-class cases (a nested class's static, final and private methods,
+    hot then throwing inside): 7 sites inlined, 3 foreign, every trace as the host's.
+  - virt: trace probes 10/10 under default, `optjit=1`, `opthot=0`, `optinline=1`, `opthot=100`; the 21 targeted
+    probes 21/21 under default and `opthot=100` (stress: 1,524 inlined, 413 foreign, 1,859 foreign declined for
+    their pool, 0 failed; recompile time 8,938 ms against ~6,700 without inlining). `make test` 0 failures.
+  - **Pi (`OPT=all`, default init, build f647678ea0354ce1), FrameBench x3:** total **404-433 ms** (O4-3a 463-489,
+    Baseline 514, forced opt without inlining 443); runs 2,448-3,088 ms (was 2,941-3,083); define 402 ms
+    (unchanged); `fib(32)` 50-57 ms. 58 recompiled, 43 callees inlined, 21 foreign, 36 foreign declined.
 - **O4-3a: THE BOARD'S OPT TIER INLINES SAME-CLASS CALLEES, AND TRACES KEEP THEIR FRAMES (2026-12-01).** A board
   `CalleeBodies` (`vm.BoardCallees`) offers the opt tier what it may inline: a direct call of a method declared in the
   caller's class, or an invokevirtual that binds statically (declared here, private or final, or a final class) --

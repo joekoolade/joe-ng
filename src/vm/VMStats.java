@@ -385,7 +385,9 @@ public final class VMStats
         i = put(arr, len, i, (long) OptJit.reused);                        // ... reusing another body's recompile
         i = put(arr, len, i, (long) OptJit.notRecompiled);                 // ... kept on Baseline
         i = put(arr, len, i, ticksToUs(OptJit.recompileTicks) / 1000L);    // ... ms recompiling
-        i = put(arr, len, i, (long) BoardCallees.inlined);                 // O4-3a: same-class callees inlined
+        i = put(arr, len, i, (long) BoardCallees.inlined);                 // O4-3a: callees inlined
+        i = put(arr, len, i, (long) BoardCallees.inlinedForeign);          // O4-3b: ... of them, from another class
+        i = put(arr, len, i, (long) BoardCallees.foreignNeedsPool);        // ... other-class callees declined: pool at emit
         return (long) i;
     }
 

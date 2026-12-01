@@ -307,33 +307,21 @@ final class StackTrace
     {
         Address base = Loader.gView.base.toAddress();
         int clsOff = Loader.gView.thisNameOff;
-        int clsLen = u2(base.plus(clsOff));
+        int rootName = Loader.findNameByCode(Loader.mCode[i]);
         int ns = r.nSites;
         int nr = r.n;
-        long symBytes = 0L;
+        long symBytes = symbolBytes(base, clsOff, rootName);
         int s = 0;
-        while (s <= ns)
+        while (s < ns)
         {
-            int nameOff = s < ns ? ((int[]) r.siteCallee[s])[0] : Loader.findNameByCode(Loader.mCode[i]);
-            symBytes += (2L + clsLen + 1L + (nameOff == 0 ? 0 : u2(base.plus(nameOff))) + 7L) & ~7L;
+            InlineSite c = (InlineSite) r.siteCallee[s];
+            symBytes += symbolBytes(Address.fromLong(c.blob), c.classOff, c.nameOff);
             s += 1;
         }
         long tableBytes = 8L + ns * 24L + nr * 16L;
         Address blk = Heap.allocCode((int) (SYM_ENTRY + tableBytes + symBytes));
         Heap.pinCodeAt(blk);
         Heap.pinCodeAt(Address.fromLong(start));
-        Address src = sourceFileAddr();
-        if (src.isZero())
-        {
-            if (noSource == 0L)
-            {
-                Address z = Heap.allocCode(8);
-                Heap.pinCodeAt(z);
-                z.store(0L);
-                noSource = z.toLong();
-            }
-            src = Address.fromLong(noSource);
-        }
         Address t = blk.plus(SYM_ENTRY);
         Address sym = t.plus(tableBytes);
         t.store(ns);
@@ -341,34 +329,33 @@ final class StackTrace
         s = 0;
         while (s < ns)
         {
-            int[] id = (int[]) r.siteCallee[s];
+            InlineSite c = (InlineSite) r.siteCallee[s];
             Address site = t.plus(8L + s * 24L);
             int parent = r.siteParent[s];
-            long callCode = parent < 0 ? Loader.mCode[i] : base.toLong() + ((int[]) r.siteCallee[parent])[1];
             site.store(sym.toLong());
-            site.plus(8L).store(src.toLong());
+            site.plus(8L).store(sourceOr(c.src).toLong());
             site.plus(16L).store(parent);
-            site.plus(20L).store(lineOf(callCode, r.siteCallBci[s]));
-            sym = writeSymbol(sym, base, clsOff, id[0]);
+            site.plus(20L).store(parent < 0 ? lineOf(Loader.mCode[i], r.siteCallBci[s])
+                                            : ((InlineSite) r.siteCallee[parent]).lineAt(r.siteCallBci[s]));
+            sym = writeSymbol(sym, Address.fromLong(c.blob), c.classOff, c.nameOff);
             s += 1;
         }
         Address rr = t.plus(8L + ns * 24L);
         int k = 0;
         while (k < nr)
         {
-            int[] id = (int[]) r.siteCallee[r.site[k]];
             rr.store(r.start[k]);
             rr.plus(4L).store(r.end[k]);
             rr.plus(8L).store(r.site[k]);
-            rr.plus(12L).store(lineOf(base.toLong() + id[1], r.bci[k]));
+            rr.plus(12L).store(((InlineSite) r.siteCallee[r.site[k]]).lineAt(r.bci[k]));
             rr = rr.plus(16L);
             k += 1;
         }
         blk.store(start);
         blk.plus(8L).store(end);
         blk.plus(16L).store(sym.toLong());
-        writeSymbol(sym, base, clsOff, Loader.findNameByCode(Loader.mCode[i]));
-        blk.plus(24L).store(src.toLong());
+        writeSymbol(sym, base, clsOff, rootName);
+        blk.plus(24L).store(sourceOr(sourceFileAddr().toLong()).toLong());
         blk.plus(32L).store(0L);
         blk.plus(40L).store(t.toLong());
         if (jitInl == null || jitInlN == jitInl.length)
@@ -386,6 +373,28 @@ final class StackTrace
         jitInlN += 1;
     }
 
+    /** The bytes {@link #writeSymbol} takes for class {@code clsOff} and method {@code nameOff} of {@code blob}. */
+    private static long symbolBytes(Address blob, int clsOff, int nameOff)
+    {
+        return (2L + u2(blob.plus(clsOff)) + 1L + (nameOff == 0 ? 0 : u2(blob.plus(nameOff))) + 7L) & ~7L;
+    }
+
+    /** {@code src}, or an empty Utf8 when a class has no SourceFile attribute. */
+    private static Address sourceOr(long src)
+    {
+        if (src != 0L)
+        {
+            return Address.fromLong(src);
+        }
+        if (noSource == 0L)
+        {
+            Address z = Heap.allocCode(8);
+            Heap.pinCodeAt(z);
+            z.store(0L);
+            noSource = z.toLong();
+        }
+        return Address.fromLong(noSource);
+    }
 
     /** {u2 len}"owner/Class.method" at {@code at} (8-byte aligned after it): the next free address. */
     private static Address writeSymbol(Address at, Address base, int clsOff, int nameOff)

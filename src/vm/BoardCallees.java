@@ -10,30 +10,37 @@
  * Created: 2026-12-01
  */
 package vm;
-
+import classfile.ClassReader;
 import compiler.Symbols;
 import compiler.opt.A64Select;
 import compiler.opt.CalleeBodies;
+import compiler.opt.MBlock;
 import compiler.opt.MFunc;
 import compiler.opt.OptCompiler;
 import magic.Address;
+import magic.DataReference;
+import magic.Magic;
 
 /**
- * The board's {@link CalleeBodies} (O4-3a): what the optimizing tier may inline into a board compile. SAME-CLASS
- * callees only -- they resolve through the caller's own constant pool and the board's one {@link Symbols}, which
- * reads the loader's single class context; a callee in another class needs a context of its own (O4-3b). The rules
- * are the writer's ({@code writer.OptTier.Leaves}):
+ * The board's {@link CalleeBodies}: what the optimizing tier may inline into a board compile. The rules are the
+ * writer's ({@code writer.OptTier.Leaves}):
  * <ul>
- * <li>a direct call (invokestatic, invokespecial) of a method declared in this class, or an invokevirtual that
- *     BINDS statically -- the method is declared here and is private or final, or the class is final -- so no class
+ * <li>a direct call (invokestatic, invokespecial) of the method declared in the named class, or an invokevirtual
+ *     that BINDS statically -- the named class declares it private or final, or the class is final -- so no class
  *     loaded later can override it;</li>
- * <li>not the caller itself, at most {@link #INLINE_MAX} bytecode bytes, no handlers, not synchronized;</li>
- * <li>no class-initialization rule to keep: the callee's class is the caller's, initialized since its code runs;</li>
- * <li>a callee that calls is inlined too, except a constructor: a Throwable's constructor frames are dropped from
- *     a captured trace by frame, and an inlined one would leave its element in the caller's frame (the writer
- *     checks for a Throwable; the board declines every calling {@code <init>} rather than walk the hierarchy).</li>
+ * <li>not the caller itself, at most {@link #INLINE_MAX} bytecode bytes, no handlers, not synchronized, not
+ *     interrupt code;</li>
+ * <li>a callee that calls is inlined too, except a constructor: a Throwable's constructor frames are dropped from a
+ *     captured trace by frame, and an inlined one would leave its element in the caller's frame (the writer checks
+ *     for a Throwable; the board declines every calling {@code <init>}).</li>
  * </ul>
- * A site's callee identity ({@link MFunc#callee}) is {@code int[]{nameOff, codeOff}} in the current class blob.
+ * <b>O4-3a, same class:</b> the callee resolves through the caller's own pool and the board's one {@link Symbols},
+ * which reads the loader's single class context. <b>O4-3b, another class</b>, on the hot-recompile path only (the
+ * caller's class is fully built, so its context can be restored): the callee is compiled and selected with ITS class
+ * context current, then the caller's is restored. Selection resolves what it needs then (field offsets, vtable
+ * slots, checks); a callee with any instruction that still resolves its pool when the CALLER is emitted
+ * ({@link #needsPool}) is declined, since that context is gone by then. The callee's class must be initialized:
+ * an invokestatic would run its {@code <clinit>} (JVMS 5.5), and an inlined one cannot.
  */
 final class BoardCallees implements CalleeBodies
 {
@@ -42,6 +49,11 @@ final class BoardCallees implements CalleeBodies
 
     static int inlined;           // callee bodies offered and taken
     static int inlinedVirtual;    // ... of them, invokevirtuals that bind statically
+    static int inlinedForeign;    // ... of them, from another class (O4-3b)
+    static int foreignNeedsPool;  // other-class callees declined: an instruction resolves its pool at emit time
+
+    /** O4-3b: inline callees of other classes; {@code optinline=1} keeps the same-class ones only. */
+    static boolean foreign = true;
 
     private final long callerCode;
     private final Symbols syms;
@@ -54,32 +66,49 @@ final class BoardCallees implements CalleeBodies
 
     public MFunc leafBody(int cp, boolean hasReceiver)
     {
+        return leafBody0(cp, hasReceiver);
+    }
+
+    public MFunc virtualBody(int cp)
+    {
+        return virtualBody0(cp);
+    }
+
+    private MFunc leafBody0(int cp, boolean hasReceiver)
+    {
+        if (!Loader.utf8Eq(Loader.refClassNameOff(cp), Loader.gView.thisNameOff))
+        {
+            return foreignBody(cp, hasReceiver ? 1 : 0, false);
+        }
         FoundMethod f = Loader.calleeOf(cp);
         if (f == null || f.code == callerCode || (f.isStatic != 0) == hasReceiver)
         {
             return null;
         }
-        return body(f, Loader.mrefNameOff(cp));
+        return body(f, Loader.mrefNameOff(cp), false);
     }
 
-    public MFunc virtualBody(int cp)
+    private MFunc virtualBody0(int cp)
     {
+        if (Loader.gView.base.toAddress().plus(Loader.mrefNameOff(cp) + 2).loadUnsignedByte() == 0x3C)
+        {
+            return null;                                // <init>: never a virtual call
+        }
+        if (!Loader.utf8Eq(Loader.refClassNameOff(cp), Loader.gView.thisNameOff))
+        {
+            return foreignBody(cp, 1, true);
+        }
         FoundMethod f = Loader.calleeOf(cp);
         if (f == null || f.code == callerCode || f.isStatic != 0)
         {
             return null;
-        }
-        int nameOff = Loader.mrefNameOff(cp);
-        if (Loader.gView.base.toAddress().plus(nameOff + 2).loadUnsignedByte() == 0x3C)
-        {
-            return null;                                // <init>: never a virtual call
         }
         boolean finalClass = (Loader.gView.accessFlags & 0x0010) != 0;
         if ((f.access & 0x0012) == 0 && !finalClass)
         {
             return null;                                // neither private nor final: a subclass may override it
         }
-        MFunc g = body(f, nameOff);
+        MFunc g = body(f, Loader.mrefNameOff(cp), false);
         if (g != null)
         {
             inlinedVirtual += 1;
@@ -87,8 +116,131 @@ final class BoardCallees implements CalleeBodies
         return g;
     }
 
-    /** {@code f}'s body, selected, when it may be inlined at all; else null. */
-    private MFunc body(FoundMethod f, int nameOff)
+    /**
+     * O4-3b: the body of Methodref {@code cp}'s method in ANOTHER class, or null. {@code hasReceiver} 1 for
+     * invokespecial/invokevirtual; {@code virtual} for an invokevirtual, which must bind statically.
+     */
+    private MFunc foreignBody(int cp, int hasReceiver, boolean virtual)
+    {
+        if (!foreign || !Loader.optRecompile)
+        {
+            return null;                                // the caller's context must be restorable (see the class)
+        }
+        Address callerBase = Loader.gView.base.toAddress();
+        int clsOff = Loader.refClassNameOff(cp);
+        Address nameU = callerBase.plus(Loader.mrefNameOff(cp));
+        Address descU = callerBase.plus(Loader.mrefDescOff(cp));
+        int reg = ClassRegistry.classRegByNameAt(callerBase, clsOff);
+        int pd = Loader.findPdByName(callerBase, clsOff);
+        if (reg < 0 || pd < 0 || ClassRegistry.clTab[reg].isIface
+                || ClassRegistry.clTab[reg].state < RVMClass.ST_INITIALIZED
+                || ClassRegistry.clTab[reg].base.toAddress().NE(Loader.pdBase.get(pd)))
+        {
+            return null;                                // unknown, an interface, or not initialized (JVMS 5.5)
+        }
+        int callerReg = ClassRegistry.classRegByNameAt(callerBase, Loader.gView.thisNameOff);
+        if (callerReg < 0 || ClassRegistry.clTab[callerReg].base.toAddress().NE(callerBase))
+        {
+            return null;
+        }
+        int callerLen = Loader.gView.bytes.length;
+        MFunc g = null;
+        LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(Loader.pdBase.get(pd)), Loader.pdLen[pd], reg);
+        try
+        {
+            if (!ClassReader.implementsDirectly(Loader.gView.bytes, Loader.gView.cp, Loader.gView.afterCp,
+                                                compiler.Baseline.UNINTERRUPTIBLE_HASH))
+            {
+                FoundMethod f = declared(nameU, descU);
+                boolean binds = f != null && (!virtual || (f.access & 0x0012) != 0
+                                              || (Loader.gView.accessFlags & 0x0010) != 0);
+                if (binds && f.code != callerCode && f.isStatic == (hasReceiver == 0 ? 1 : 0))
+                {
+                    g = body(f, nameOffOf(nameU), true);
+                }
+            }
+        }
+        finally
+        {
+            LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(callerBase), callerLen, callerReg);
+        }
+        if (g != null)
+        {
+            inlinedForeign += 1;
+            if (virtual)
+            {
+                inlinedVirtual += 1;
+            }
+        }
+        return g;
+    }
+
+    /** The current class's method named {@code nameU}{@code descU} (Utf8s in another blob), with code; else null. */
+    private static FoundMethod declared(Address nameU, Address descU)
+    {
+        Address p = Loader.gView.methodsStart;
+        int mcount = ClassBytes.u2(p);
+        p = p.plus(2);
+        int m = 0;
+        while (m < mcount)
+        {
+            int attrs = ClassBytes.u2(p.plus(6));
+            Address base = Loader.gView.base.toAddress();
+            if (utf8Same(base.plus(Loader.gView.cp[ClassBytes.u2(p.plus(2))]), nameU)
+                    && utf8Same(base.plus(Loader.gView.cp[ClassBytes.u2(p.plus(4))]), descU))
+            {
+                long c = Loader.findCode(base, p.plus(8), attrs);
+                return c != 0L ? new FoundMethod(c, Loader.gView.cp[ClassBytes.u2(p.plus(4))], ClassBytes.u2(p)) : null;
+            }
+            p = Loader.skipAttributes(p.plus(8), attrs);
+            m += 1;
+        }
+        return null;
+    }
+
+    /** The current class's Utf8 offset of the method name equal to {@code nameU} (found by {@link #declared}). */
+    private static int nameOffOf(Address nameU)
+    {
+        Address p = Loader.gView.methodsStart;
+        int mcount = ClassBytes.u2(p);
+        p = p.plus(2);
+        int m = 0;
+        while (m < mcount)
+        {
+            int attrs = ClassBytes.u2(p.plus(6));
+            int off = Loader.gView.cp[ClassBytes.u2(p.plus(2))];
+            if (utf8Same(Loader.gView.base.toAddress().plus(off), nameU))
+            {
+                return off;
+            }
+            p = Loader.skipAttributes(p.plus(8), attrs);
+            m += 1;
+        }
+        return 0;
+    }
+
+    /** Two {u2 len}{bytes} Utf8s, in any blobs, are equal. */
+    private static boolean utf8Same(Address a, Address b)
+    {
+        int n = ClassBytes.u2(a);
+        if (n != ClassBytes.u2(b))
+        {
+            return false;
+        }
+        int k = 0;
+        while (k < n)
+        {
+            if (a.plus(2 + k).loadUnsignedByte() != b.plus(2 + k).loadUnsignedByte())
+            {
+                return false;
+            }
+            k += 1;
+        }
+        return true;
+    }
+
+    /** {@code f}'s body (in the CURRENT class context), selected, when it may be inlined at all; else null. */
+    private MFunc body(FoundMethod f, int nameOff, boolean foreignCtx)
     {
         int len = ClassBytes.codeLength(f.code);
         if (len > INLINE_MAX || f.isSync != 0 || ClassBytes.u2(f.code + len) != 0)
@@ -129,11 +281,64 @@ final class BoardCallees implements CalleeBodies
         {
             return null;
         }
-        int[] id = new int[2];
-        id[0] = nameOff;
-        id[1] = off;
+        if (foreignCtx && needsPool(g))
+        {
+            foreignNeedsPool += 1;
+            return null;
+        }
+        InlineSite id = new InlineSite();
+        id.blob = base;
+        id.classOff = Loader.gView.thisNameOff;
+        id.nameOff = nameOff;
+        id.src = StackTrace.sourceFileAddr().toLong();
+        id.lines = new int[len];
+        int lnt = ClassReader.lineNumberTableOff(Loader.gView.bytes, Loader.gView.cp, off - 8,
+                                                 Magic.bytes("LineNumberTable"));
+        if (lnt >= 0)
+        {
+            ClassReader.linesByBci(Loader.gView.bytes, lnt, id.lines, len);
+        }
+        else
+        {
+            k = 0;
+            while (k < len)
+            {
+                id.lines[k] = -1;
+                k += 1;
+            }
+        }
         g.callee = id;
         inlined += 1;
         return g;
+    }
+
+    /**
+     * Whether an instruction of {@code g} resolves its constant pool when the method it sits in is EMITTED
+     * ({@code A64Emit.one}: through {@code MInstr.pool}, the callee's Symbols) -- a call, a static's address, a
+     * literal, a TIB/Type/descriptor load, an interface or late dispatch. The board has one Symbols over one class
+     * context, which is the caller's again by then.
+     */
+    static boolean needsPool(MFunc g)
+    {
+        int b = 0;
+        while (b < g.nBlocks)
+        {
+            MBlock blk = g.blocks[b];
+            int i = 0;
+            while (i < blk.n)
+            {
+                int op = blk.code[i].op;
+                if (op == A64Select.CALL || op == A64Select.STATICADDR || op == A64Select.LDCSTR
+                        || op == A64Select.LDCCLASS || op == A64Select.TIBSTORE || op == A64Select.TAGARRAY
+                        || op == A64Select.TAGUNBOXED || op == A64Select.TYPEADDR || op == A64Select.DESCADDR
+                        || op == A64Select.ICALL || op == A64Select.ITARGET || op == A64Select.CALLR)
+                {
+                    return true;
+                }
+                i += 1;
+            }
+            b += 1;
+        }
+        return false;
     }
 }

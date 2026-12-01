@@ -1,17 +1,29 @@
 first: java.lang.NullPointerException
-  JitInlineTraceProbe.lambda$main$0:67
+  JitInlineTraceProbe.lambda$main$0:106
 warm true
 static: java.lang.NullPointerException
-  JitInlineTraceProbe.check:25
-  JitInlineTraceProbe.twoDeep:30
-  JitInlineTraceProbe.callStatic:45
-  JitInlineTraceProbe.lambda$main$1:78
+  JitInlineTraceProbe.check:46
+  JitInlineTraceProbe.twoDeep:51
+  JitInlineTraceProbe.callStatic:66
+  JitInlineTraceProbe.lambda$main$1:121
 private: java.lang.ArrayIndexOutOfBoundsException
-  JitInlineTraceProbe.priv:35
-  JitInlineTraceProbe.callPriv:51
-  JitInlineTraceProbe.lambda$main$2:80
+  JitInlineTraceProbe.priv:56
+  JitInlineTraceProbe.callPriv:72
+  JitInlineTraceProbe.lambda$main$2:123
 final: java.lang.ArithmeticException
-  JitInlineTraceProbe.fin:40
-  JitInlineTraceProbe.callFinal:57
-  JitInlineTraceProbe.lambda$main$3:81
+  JitInlineTraceProbe.fin:61
+  JitInlineTraceProbe.callFinal:78
+  JitInlineTraceProbe.lambda$main$3:124
+other static: java.lang.ArrayIndexOutOfBoundsException
+  JitInlineTraceProbe$Box.at:28
+  JitInlineTraceProbe.callAt:84
+  JitInlineTraceProbe.lambda$main$4:125
+other final: java.lang.ArithmeticException
+  JitInlineTraceProbe$Box.div:33
+  JitInlineTraceProbe.callDiv:90
+  JitInlineTraceProbe.lambda$main$5:126
+other private: java.lang.ArrayIndexOutOfBoundsException
+  JitInlineTraceProbe$Box.get:38
+  JitInlineTraceProbe.callGet:96
+  JitInlineTraceProbe.lambda$main$6:128
 JitInlineTraceProbe done

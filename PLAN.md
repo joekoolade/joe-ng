@@ -5262,9 +5262,11 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     code so traces keep inlined frames.
     - O4-3a DONE: same-class callees (`vm.BoardCallees`), JIT inline entries for traces, `optinline=0`; probe
       `JitInlineTraceProbe`. Found and fixed two first-exception trace bugs (newExc stale copy, early sentinels).
-    - O4-3b: callees in other classes -- a parse context and Symbols per callee class on the board (MetalSymbols
-      reads the loader's single static context today), and the JVMS 5.5 rule (no `<clinit>` in the callee's chain,
-      or the class initialized).
+    - O4-3b DONE: callees in other classes on the recompile path, selected in their own class context; declined
+      when an instruction resolves the pool at emit time; class initialized. CALLR offered to `virtualBody` (the
+      board's virtual calls were never inlined before). Pi FrameBench total 404-433 ms (Baseline 514).
+    - O4-3c: the declined foreign callees (1,859 of 2,272 offered under stress) -- an emit-time Symbols per callee
+      class (a context switch around each pool-resolving instruction, or the resolution done at select time).
   - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's
     invokevirtual/invokeinterface; opt inlines the dominant receiver behind a TIB compare with the normal dispatch
     as the fallback. No deopt needed.

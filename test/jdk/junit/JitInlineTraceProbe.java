@@ -18,6 +18,27 @@
  */
 public final class JitInlineTraceProbe
 {
+    /** O4-3b: callees in ANOTHER class (a nest member, so its private method is reachable). */
+    static final class Box
+    {
+        int v = 3;
+
+        static int at(int[] a, int i)
+        {
+            return a[i];
+        }
+
+        final int div(int d)
+        {
+            return v * 100 / d;
+        }
+
+        private int get(int[] a)
+        {
+            return a[v];
+        }
+    }
+
     private int idx;
 
     private static int check(Object o)
@@ -58,6 +79,24 @@ public final class JitInlineTraceProbe
         return r;
     }
 
+    static int callAt(int[] a, int i)
+    {
+        int r = Box.at(a, i);
+        return r;
+    }
+
+    static int callDiv(Box b, int d)
+    {
+        int r = b.div(d);
+        return r;
+    }
+
+    static int callGet(Box b, int[] a)
+    {
+        int r = b.get(a);
+        return r;
+    }
+
     public static void main(String[] args)
     {
         JitInlineTraceProbe p = new JitInlineTraceProbe();
@@ -67,18 +106,26 @@ public final class JitInlineTraceProbe
         arm("first", () -> System.out.println(none.idx));
         Object o = new Object();
         int[] a = new int[4];
+        Box box = new Box();
         long sum = 0L;
         for (int i = 0; i < 50000; i++)
         {
             sum += callStatic(o) & 1;
             sum += p.callPriv(a);
             sum += p.callFinal(1 + (i & 3));
+            sum += callAt(a, i & 3);
+            sum += callDiv(box, 1 + (i & 3));
+            sum += callGet(box, a);
         }
         System.out.println("warm " + (sum > 0L));
         arm("static", () -> callStatic(null));
         p.idx = 9;
         arm("private", () -> p.callPriv(a));
         arm("final", () -> p.callFinal(0));
+        arm("other static", () -> callAt(a, 7));
+        arm("other final", () -> callDiv(box, 0));
+        box.v = 11;
+        arm("other private", () -> callGet(box, a));
         System.out.println("JitInlineTraceProbe done");
     }
 
