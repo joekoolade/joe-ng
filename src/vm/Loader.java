@@ -3956,6 +3956,7 @@ public final class Loader
     static int[] mDescOff;    // ... its descriptor Utf8 offset (for the shared core's prologue)
     static int[] mStatic;     // ... 1 if static
     static int[] mSync;       // ... 1 if ACC_SYNCHRONIZED
+    static long[] mCell;      // O4-2: each method's hotness counter cell (0 = none yet / none)
     static int[] mDefer;      // M8 defer: 1 if this method's compile is deferred to first call (gated)
     static int mCount;
 
@@ -5702,6 +5703,7 @@ public final class Loader
         mStatic = new int[MAXM];
         mSync = new int[MAXM];
         mDefer = new int[MAXM];
+        mCell = new long[MAXM];
         mCount = 0;
     }
 
@@ -5781,6 +5783,11 @@ public final class Loader
                 return o;
             }
         }
+        if (mCell[i] == 0L && mLen[i] <= OptJit.HUGE_METHOD)
+        {
+            mCell[i] = OptJit.newCell(mCode[i], gView.base.toLong());   // O4-2: both passes bake the same cell
+        }
+        METAL_SYMBOLS.counterCell = mCell[i];
         Baseline b = new Baseline(gView.bytes, gView.cp, gView.cpTag, METAL_SYMBOLS);
         b.setRelocatable(relocatable);
         b.setExceptionTable(es, ee, eh, ec, n);
@@ -5793,6 +5800,7 @@ public final class Loader
         b.setMapNotes(defer);                           // LazyMaps: the map's inputs, kept for a map built later
         int[] words = b.compileBody(extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0,
                                     mLocals[i], base, false);
+        METAL_SYMBOLS.counterCell = 0L;                 // a nested compile sets its own; Baseline read ours already
         lastBaseRead = relocatable && b.baseRead();
         return new CompileResult(b, words, ec);
     }

@@ -140,6 +140,8 @@ public interface Symbols
     int STOP_POLL = 67;         // vm/VM.stopPoll()J
     // A yieldpoint's slow path (Baseline.emitYieldPoll): this core's switch request is set -- take it here.
     int YIELDPOINT = 68;        // vm/VMScheduler.yieldpoint()V
+    // O4-2: a Baseline body's hotness counter reached zero (Baseline.emitHotCount): x0 = its counter cell.
+    int OPT_HOT = 69;           // vm/OptJit.hot(J)V
 
     /**
      * The yieldpoint request word (frames/GC arc S3): one byte per core, nonzero while that core is asked to
@@ -448,6 +450,16 @@ public interface Symbols
     default boolean stopPolls()
     {
         return false;
+    }
+
+    /**
+     * O4-2: the hotness counter cell of the body being compiled, or 0 for none (the writer, an opt body, a method the
+     * optimizing tier would not take). A cell is the count down to a recompile, then what names the method; Baseline
+     * decrements it in a non-leaf body's prologue and at every loop header and calls {@link #OPT_HOT} at zero.
+     */
+    default long counterCell()
+    {
+        return 0L;
     }
 
     /** The word that is nonzero while any task has a stop pending ({@code vm/Heap.STOP_CELL}); 0 = none. */

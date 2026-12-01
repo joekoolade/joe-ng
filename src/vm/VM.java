@@ -2155,6 +2155,7 @@ public final class VM
         if (newArithAddr == 0L) { long u = newArith(); }
         if (stopPollAddr == 0L) { long u = stopPoll(); }
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
+        if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
         if (runStopAddr == 0L) { long u = VMNatives.runStop(ObjectReference.nullReference(), ObjectReference.nullReference()); }                // MetalRunExit.stop0
         if (runDefiningAddr == 0L) { long u = VMNatives.runDefining(0L); }            // MetalRunExit.defining0
         if (newNaseAddr == 0L) { long u = newNase(0L); }                // NegativeArraySizeException (newarray < 0)
@@ -2759,6 +2760,26 @@ public final class VM
             }
             Uart.write(Magic.bytes("optjit on for classes starting "));
             Uart.write(OptJit.prefix);
+            Uart.putc(0x0A);
+        }
+        DataReference oh = Heap.allocData(16);
+        int ohn = manifestValue(conf, flen, Magic.bytes("opthot"), oh.toAddress(), 10);
+        if (ohn > 0)
+        {
+            long t = 0L;                                  // O4-2: opthot=<n>, the hotness threshold
+            int k = 0;
+            while (k < ohn)
+            {
+                int c = oh.toAddress().plus(k).loadUnsignedByte();
+                if (c >= 0x30 && c <= 0x39)
+                {
+                    t = t * 10L + (long) (c - 0x30);
+                }
+                k += 1;
+            }
+            OptJit.hotThreshold = t;
+            Uart.write(Magic.bytes("opthot: Baseline bodies count to "));
+            VM.printDec((int) t);
             Uart.putc(0x0A);
         }
         DataReference v = Heap.allocData(16);
@@ -4513,6 +4534,7 @@ public final class VM
     static long newArithAddr;          // VM.newArith()J  — a java/lang/ArithmeticException (divide by zero)
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)
+    static long optHotAddr;            // OptJit.hot(J)V — a Baseline body's hotness counter reached zero (O4-2)
     static long runStopAddr;           // VMNatives.runStop(Lmagic/ObjectReference;Lmagic/ObjectReference;)J — MetalRunExit.stop0(Thread, Throwable)
     static long runDefiningAddr;       // VMNatives.runDefining(J)J — MetalRunExit.defining0(boolean)
     static long newAseAddr;            // VM.newAse(J)J   — a java/lang/ArrayStoreException (aastore mismatch)

@@ -3375,6 +3375,54 @@ public final class Baseline
      * never-taken branch while nothing is requested. Like {@link #emitStopPoll}, the helper block leaves the
      * compiler's operand model as it found it for the code that follows.
      */
+    /** O4-2: this body's hotness counter cell ({@link Symbols#counterCell}), read once per compile; 0 = none. */
+    private long hotCell;
+
+    /**
+     * O4-2: count this entry or back edge down in the body's counter cell, and at zero ask {@link Symbols#OPT_HOT}
+     * to recompile it -- once: the count goes on below zero and never meets it again. Five instructions and a
+     * never-taken branch on the fast path; racing cores may lose a decrement, which only delays the recompile (as
+     * HotSpot's counters). The slow path is the yieldpoint's shape: a helper call with nothing on the operand stack,
+     * which in the prologue puts back x30 and the arguments it clobbered.
+     */
+    private void emitHotCount(CodeBuffer cb, boolean prologue)
+    {
+        cb.emitAll(A64Enc.loadImm64(16, hotCell));
+        cb.emit(A64Enc.ldrx(17, 16, 0));
+        cb.emit(A64Enc.subImm(17, 17, 1));
+        cb.emit(A64Enc.strx(17, 16, 0));
+        int over = cb.emit(A64Enc.cbnz(17, 0));                 // not hot yet (or long since): straight on
+        int savedSp = sp;
+        int[] holds = null;
+        if (deepStack)
+        {
+            holds = new int[OP_MAX];
+            for (int i = 0; i < OP_MAX; i++)
+            {
+                holds[i] = regHolds[i];
+            }
+        }
+        cb.emit(A64Enc.movReg(0, 16));                          // x0 = the cell
+        emitCall(cb, 0, false, false, SYM_HELPER, Symbols.OPT_HOT);
+        if (prologue)
+        {
+            cb.emit(A64Enc.ldrx(30, 31, 0));
+            for (int a = 0; a < prologueArgRegs; a++)
+            {
+                frameLoad(cb, a, localMem(argSlot[a]));
+            }
+        }
+        sp = savedSp;
+        if (holds != null)
+        {
+            for (int i = 0; i < OP_MAX; i++)
+            {
+                regHolds[i] = holds[i];
+            }
+        }
+        cb.set(over, A64Enc.cbnz(17, cb.wordCount() - over));
+    }
+
     private void emitYieldPoll(CodeBuffer cb, boolean prologue)
     {
         cb.emitAll(A64Enc.loadImm64(16, symbols.yieldCellAddr()));
@@ -5690,6 +5738,7 @@ public final class Baseline
         // never a leaf while it polls. A method with no loop keeps its leaf status -- it gets no prologue poll either,
         // since a leaf runs for a bounded time and returns.
         this.stopPollsOn = !isEntry && symbols.implicitChecks() && symbols.stopPolls() && symbols.stopCellAddr() != 0L;
+        this.hotCell = isEntry || uninterruptible() ? 0L : symbols.counterCell();
         this.yieldPolls = !isEntry && symbols.yieldCellAddr() != 0L && !uninterruptible();
         loopHeaders = stopPollsOn || yieldPolls ? loopHeaders(code) : null;
         if (loopHeaders != null && !anyTrue(loopHeaders))
@@ -5757,6 +5806,10 @@ public final class Baseline
         if (yieldPolls && saveLR)
         {
             emitYieldPoll(cb, true);         // the prologue yieldpoint: arguments are in their frame slots by now
+        }
+        if (hotCell != 0L && saveLR)
+        {
+            emitHotCount(cb, true);          // O4-2: an invocation
         }
 
         farBranches = code.length > FAR_BRANCH_BYTECODE;
@@ -5840,6 +5893,10 @@ public final class Baseline
                 if (yieldPolls)
                 {
                     emitYieldPoll(cb, false);      // a loop's yieldpoint: see emitYieldPoll
+                }
+                if (hotCell != 0L)
+                {
+                    emitHotCount(cb, false);       // O4-2: a back edge
                 }
             }
             int op = code[pos] & 0xFF;

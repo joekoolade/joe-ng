@@ -17,6 +17,7 @@ import compiler.Baseline;
 import compiler.Symbols;
 import compiler.opt.OptCompiler;
 import magic.Address;
+import magic.DataReference;
 import magic.Magic;
 
 /**
@@ -174,7 +175,7 @@ final class OptJit
     /** With {@code optjit=1}: {@code optjit: compiled=N declined=N failed=N words=N ms=N}, after a program's main. */
     static void report()
     {
-        if (on == 0)
+        if (on == 0 && hotThreshold == 0L)
         {
             return;
         }
@@ -188,6 +189,69 @@ final class OptJit
         VM.printDec((int) words);
         Uart.write(Magic.bytes(" ms="));
         VM.printDec((int) (ticks * 1000L / Magic.readCNTFRQ_EL0()));
+        if (hotThreshold != 0L)
+        {
+            Uart.write(Magic.bytes(" counted="));
+            VM.printDec(nCells);
+            Uart.write(Magic.bytes(" hot="));
+            VM.printDec(hot);
+        }
         Uart.putc(0x0A);
+    }
+
+    // ---- O4-2: hotness counters in Baseline bodies -------------------------------------------------------------
+
+    /** {@code opthot=<n>} in {@code /etc/init}: Baseline bodies count entries and back edges down from n; 0 = none. */
+    static long hotThreshold;
+
+    /** A counter cell: {count, the method's bytecode address, its class blob}, 24 bytes. */
+    static final int CELL_BYTES = 24;
+    static final int MAX_CELLS = 16384;
+
+    /** The cells, in one mature data block: their addresses are baked into code, so they must never move. */
+    private static DataReference cells;
+    private static int nCells;
+
+    static int hot;               // counters that reached zero
+    static int cellsFull;         // bodies compiled without a counter: the table was full
+
+    /**
+     * A counter cell for the Baseline body of the method at bytecode address {@code code} in the class blob at
+     * {@code blob}, or 0 (counters off, or the table is full). Under the loader lock, like every compile.
+     */
+    static long newCell(long code, long blob)
+    {
+        if (hotThreshold == 0L)
+        {
+            return 0L;
+        }
+        if (cells.isZero())
+        {
+            cells = Heap.allocData(MAX_CELLS * CELL_BYTES);
+        }
+        if (nCells >= MAX_CELLS)
+        {
+            cellsFull += 1;
+            return 0L;
+        }
+        Address c = cells.toAddress().plus((long) nCells * CELL_BYTES);
+        nCells += 1;
+        c.store(hotThreshold);
+        c.plus(8L).store(code);
+        c.plus(16L).store(blob);
+        return c.toLong();
+    }
+
+    /**
+     * {@link compiler.Symbols#OPT_HOT}: the counter in {@code cell} reached zero. O4-2a counts it; O4-2b recompiles
+     * the method with the optimizing tier and patches the Baseline entry. 0 is the boot's force-compile call.
+     */
+    static void hot(long cell)
+    {
+        if (cell == 0L)
+        {
+            return;
+        }
+        hot += 1;
     }
 }
