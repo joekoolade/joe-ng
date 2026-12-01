@@ -48,9 +48,13 @@ public final class Inliner
                 {
                     g = bodies.leafBody(x.aux, x.imm != 0);
                 }
-                else if (x.site < 0 && x.op == A64Select.VCALL)
+                else if (x.site < 0 && (x.op == A64Select.VCALL || x.op == A64Select.CALLR))
                 {
-                    g = bodies.virtualBody(x.aux);           // O3-3: a dispatch that binds statically
+                    // O3-3: a dispatch that binds statically. CALLR is the CHECKED form (implicit checks: the
+                    // board, OptDiff's checks mode): VTARGET loads the target, a guard tests it, and CALLR calls
+                    // through it as its LAST use -- which is not an argument (O4-3b; until then the board never
+                    // offered a virtual call, since it never selects VCALL). The VTARGET left behind is dead.
+                    g = bodies.virtualBody(x.aux);
                 }
                 if (g != null && fits(g, x))
                 {
@@ -88,7 +92,13 @@ public final class Inliner
         {
             return false;
         }
-        return entry.code[0].defs.length == call.uses.length;
+        return entry.code[0].defs.length == args(call);
+    }
+
+    /** The call's argument count: a CALLR's last use is the dispatch target, not an argument. */
+    private static int args(MInstr call)
+    {
+        return call.op == A64Select.CALLR ? call.uses.length - 1 : call.uses.length;
     }
 
     private static void splice(MFunc f, MBlock blk, int at, MInstr call, MFunc g)

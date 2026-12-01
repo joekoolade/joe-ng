@@ -4429,7 +4429,7 @@ public final class Loader
         return mBuf.get(0);
     }
     /** O4-2b: {@link #compileMethod} takes the optimizing tier only, and answers its decline as a failed compile. */
-    private static boolean optRecompile;
+    static boolean optRecompile;
 
     /**
      * O4-2b: compile the current class's method at bytecode {@code code} once more, with the optimizing tier and

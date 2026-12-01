@@ -2786,10 +2786,16 @@ public final class VM
             Uart.putc(0x0A);
         }
         DataReference oi = Heap.allocData(16);
-        if (manifestValue(conf, flen, Magic.bytes("optinline"), oi.toAddress(), 8) > 0 && oi.loadUnsignedByte() == 0x30)
+        int oin = manifestValue(conf, flen, Magic.bytes("optinline"), oi.toAddress(), 8);
+        if (oin > 0 && oi.loadUnsignedByte() == 0x30)
         {
             OptJit.inline = false;                        // O4-3a: optinline=0, the board's opt tier inlines nothing
             Uart.write(Magic.bytes("optinline off\n"));
+        }
+        else if (oin > 0 && oi.loadUnsignedByte() == 0x31)
+        {
+            BoardCallees.foreign = false;                 // O4-3b: optinline=1, same-class callees only
+            Uart.write(Magic.bytes("optinline same-class only\n"));
         }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
