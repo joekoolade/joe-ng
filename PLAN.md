@@ -5247,6 +5247,7 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     `fib(32)` -24%, define 391 -> 1,867 ms with every body opt-compiled (STATUS.md).
   - **O4-1c: `optjit=all` through the probe regression on virt and a Pi /run** -- the board's opt code behaves
     exactly like Baseline before anything chooses it.
+    **DONE (2026-11-30): 216/216, 99,441 bodies opt-compiled, 0 failed.**
   - **O4-2: counters and recompile.** An invocation counter in the Baseline prologue and a back-edge counter at
     loop headers (Baseline code only; image opt code has none); at the threshold, compile synchronously under the
     loader lock and patch the old entry. Thresholds measured on FrameBench and the /run define (the define must
