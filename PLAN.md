@@ -5265,8 +5265,10 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     - O4-3b DONE: callees in other classes on the recompile path, selected in their own class context; declined
       when an instruction resolves the pool at emit time; class initialized. CALLR offered to `virtualBody` (the
       board's virtual calls were never inlined before). Pi FrameBench total 404-433 ms (Baseline 514).
-    - O4-3c: the declined foreign callees (1,859 of 2,272 offered under stress) -- an emit-time Symbols per callee
-      class (a context switch around each pool-resolving instruction, or the resolution done at select time).
+    - O4-3c DONE: the declined foreign callees -- `vm.ForeignPool` switches to the callee's class context around
+      each pool-resolving instruction at emit (`Symbols.enterPool`/`leavePool`); `optinline=2` = O4-3b's decline.
+      Stress: inlined 1,524 -> 3,488, foreign 413 -> 2,337, 0 declined. Pi FrameBench neutral against main in the
+      same session (428-442 vs 438-442 ms).
   - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's
     invokevirtual/invokeinterface; opt inlines the dominant receiver behind a TIB compare with the normal dispatch
     as the fallback. No deopt needed.

@@ -202,6 +202,10 @@ final class OptJit
         VM.printDec(BoardCallees.inlinedForeign);
         Uart.write(Magic.bytes(" needsPool="));
         VM.printDec(BoardCallees.foreignNeedsPool);
+        Uart.write(Magic.bytes(" pooled="));
+        VM.printDec(BoardCallees.foreignPooled);
+        Uart.write(Magic.bytes(" swaps="));
+        VM.printDec((int) ForeignPool.swaps);
         if (hotReport)
         {
             Uart.write(Magic.bytes(" counted="));

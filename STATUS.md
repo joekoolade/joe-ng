@@ -4,6 +4,29 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-3c: OTHER-CLASS CALLEES THAT NEED THEIR POOL INLINE TOO (2026-12-01).** O4-3b declined an other-class callee
+  with any instruction that resolves its constant pool when the CALLER is emitted, because the board's `Symbols`
+  reads the loader's one current class context and that is the caller's by then. Now such a callee's pool-resolving
+  instructions (`BoardCallees.poolOp`: call, static address, string/class literal, TIB/Type/descriptor load,
+  interface or late dispatch) carry a `vm.ForeignPool` -- a `MetalSymbols` that makes the callee's class current in
+  `enterPool` and the caller's again in `leavePool` -- and `A64Emit.one` brackets each such instruction with the two
+  (`Symbols.enterPool`/`leavePool`, no-ops for the writer, whose pools carry their class). What the resolvers record
+  for later (call relocations, static refs) already carries its blob and Utf8 offsets, so it patches correctly from
+  the caller's context. `optinline=2` restores O4-3b's decline (the A/B control).
+  - `JitInlineTraceProbe` gains two pooled cases (`Box.tab`: a Box static array; `Box.len`: a call on a null
+    String): 10 sites inlined, 6 foreign, 3 emitted through their pool (6 context changes); every trace as the host's.
+  - virt: trace probes 10/10 under default, `optjit=1`, `opthot=0`, `optinline=1`, `optinline=2`, `opthot=100`; the
+    21 targeted probes 21/21 under default and `opthot=100`. Stress against O4-3b: inlined 1,524 -> **3,488**, foreign
+    413 -> **2,337** (1,906 through their pool, 7,418 context changes), declined for the pool 1,859 -> 0, kept on
+    Baseline 189 -> 187 (no new abandons), recompile time 8,938 -> 10,761 ms, opt code words +12%. `make test` 0
+    failures.
+  - **Pi, default init, FrameBench x3 per arm, same session:** O4-3c (978cd573259598db) total 428-442 ms, define
+    506-508; `optinline=2` on the same code 437-450 / 496-508; main = O4-3b (5326dfc55be42662) 438-442 / 494-496.
+    **Neutral on FrameBench** -- its hot code has few other-class callees that need a pool (Pi: 67 inlined, 50
+    foreign, 33 pooled, 116 context changes, 43 recompiled). **O4-3b's recorded 402 ms define and 404-433 total did
+    NOT reproduce on main today** (494-496 / 438-442): the board's conditions moved between sessions, not the code --
+    compare only arms measured in one session. One boot in the series came up without an address (`dhcp FAILED
+    after retries`, the router never ACKed): a network event, not a VM one.
 - **O4-3b: CROSS-CLASS INLINING ON THE BOARD, AND BOARD VIRTUAL CALLS INLINE AT ALL (2026-12-01).** On the hot
   recompile path (the caller's class is fully built, so its context can be restored), `BoardCallees` now offers a
   callee in ANOTHER class: its class context is made current (`restoreCtxForCompile`), the callee is compiled and

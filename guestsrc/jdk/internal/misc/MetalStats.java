@@ -255,6 +255,8 @@ public final class MetalStats
         "callees the optimizing tier inlined",
         "... of them, from another class",
         "... other-class callees declined (they resolve their pool when emitted)",
+        "... other-class callees emitted through their own class's pool",
+        "... class-context changes made emitting them",
     };
 
     public static final String[] NET_NAMES = {
