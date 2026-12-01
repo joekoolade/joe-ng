@@ -2797,6 +2797,11 @@ public final class VM
             BoardCallees.foreign = false;                 // O4-3b: optinline=1, same-class callees only
             Uart.write(Magic.bytes("optinline same-class only\n"));
         }
+        else if (oin > 0 && oi.loadUnsignedByte() == 0x32)
+        {
+            BoardCallees.foreignPool = false;             // O4-3c: optinline=2, other-class callees only when poolless
+            Uart.write(Magic.bytes("optinline no foreign pools\n"));
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {

@@ -32,7 +32,7 @@ import objectmodel.ObjectModel;
  * <p>This runs while {@code Loader} is compiling a class, so its resolvers read
  * {@code Loader}'s current-class state (gView) and the loaded-class tables.
  */
-final class MetalSymbols implements Symbols
+class MetalSymbols implements Symbols
 {
     // ----- calls: emit a BL/BLR-free BL straight to the resolved code address -----
     public void call(CodeBuffer cb, int methodCp)

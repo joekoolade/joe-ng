@@ -50,10 +50,14 @@ final class BoardCallees implements CalleeBodies
     static int inlined;           // callee bodies offered and taken
     static int inlinedVirtual;    // ... of them, invokevirtuals that bind statically
     static int inlinedForeign;    // ... of them, from another class (O4-3b)
+    static int foreignPooled;     // ... of them, emitted through their own class's pool (O4-3c)
     static int foreignNeedsPool;  // other-class callees declined: an instruction resolves its pool at emit time
 
     /** O4-3b: inline callees of other classes; {@code optinline=1} keeps the same-class ones only. */
     static boolean foreign = true;
+
+    /** O4-3c: emit an other-class callee's pool-resolving instructions in its class; {@code optinline=2} declines them. */
+    static boolean foreignPool = true;
 
     private final long callerCode;
     private final Symbols syms;
@@ -157,6 +161,13 @@ final class BoardCallees implements CalleeBodies
                 if (binds && f.code != callerCode && f.isStatic == (hasReceiver == 0 ? 1 : 0))
                 {
                     g = body(f, nameOffOf(nameU), true);
+                }
+                if (g != null && needsPool(g))
+                {
+                    // O4-3c: its pool-resolving instructions are emitted back in this class's context
+                    setPool(g, new ForeignPool(Loader.pdBase.get(pd), Loader.pdLen[pd], reg,
+                                               callerBase, callerLen, callerReg));
+                    foreignPooled += 1;
                 }
             }
         }
@@ -281,7 +292,7 @@ final class BoardCallees implements CalleeBodies
         {
             return null;
         }
-        if (foreignCtx && needsPool(g))
+        if (foreignCtx && !foreignPool && needsPool(g))
         {
             foreignNeedsPool += 1;
             return null;
@@ -327,11 +338,7 @@ final class BoardCallees implements CalleeBodies
             int i = 0;
             while (i < blk.n)
             {
-                int op = blk.code[i].op;
-                if (op == A64Select.CALL || op == A64Select.STATICADDR || op == A64Select.LDCSTR
-                        || op == A64Select.LDCCLASS || op == A64Select.TIBSTORE || op == A64Select.TAGARRAY
-                        || op == A64Select.TAGUNBOXED || op == A64Select.TYPEADDR || op == A64Select.DESCADDR
-                        || op == A64Select.ICALL || op == A64Select.ITARGET || op == A64Select.CALLR)
+                if (poolOp(blk.code[i].op))
                 {
                     return true;
                 }
@@ -340,5 +347,37 @@ final class BoardCallees implements CalleeBodies
             b += 1;
         }
         return false;
+    }
+
+    /** {@code op} names a constant-pool entry the emitter resolves ({@code A64Emit.one}'s {@code syms} calls). */
+    private static boolean poolOp(int op)
+    {
+        return op == A64Select.CALL || op == A64Select.STATICADDR || op == A64Select.LDCSTR
+                || op == A64Select.LDCCLASS || op == A64Select.TIBSTORE || op == A64Select.TAGARRAY
+                || op == A64Select.TAGUNBOXED || op == A64Select.TYPEADDR || op == A64Select.DESCADDR
+                || op == A64Select.ICALL || op == A64Select.ITARGET || op == A64Select.CALLR;
+    }
+
+    /**
+     * O4-3c: give {@code g}'s pool-resolving instructions {@code pool}, which the emitter enters around each; the
+     * rest resolve nothing and emit in the caller's context. As the writer's {@code OptTier.setPool}, for the board.
+     */
+    private static void setPool(MFunc g, Symbols pool)
+    {
+        int b = 0;
+        while (b < g.nBlocks)
+        {
+            MBlock blk = g.blocks[b];
+            int i = 0;
+            while (i < blk.n)
+            {
+                if (poolOp(blk.code[i].op))
+                {
+                    blk.code[i].pool = pool;
+                }
+                i += 1;
+            }
+            b += 1;
+        }
     }
 }

@@ -11,7 +11,7 @@
  */
 
 /**
- * O4-3a: a throw from code the BOARD's optimizing tier inlined. Each caller runs hot first (past the default hotness
+ * O4-3a..c: a throw from code the BOARD's optimizing tier inlined. Each caller runs hot first (past the default hotness
  * threshold), so its recompile inlines its same-class callees -- a static two deep, a private virtual, a final
  * virtual -- and then throws from inside them. The trace must still name every inlined frame with its line, as a
  * JVM's does; under Baseline (or opthot=0) the same output comes from real frames, which is the control.
@@ -37,6 +37,20 @@ public final class JitInlineTraceProbe
         {
             return a[v];
         }
+
+        /** O4-3c: a static's address, resolved in Box's pool. */
+        static int tab(int i)
+        {
+            return TAB[i];
+        }
+
+        /** O4-3c: a call, resolved in Box's pool. */
+        static int len(String s)
+        {
+            return s.length() + 1;
+        }
+
+        static int[] TAB = new int[2];
     }
 
     private int idx;
@@ -97,6 +111,18 @@ public final class JitInlineTraceProbe
         return r;
     }
 
+    static int callTab(int i)
+    {
+        int r = Box.tab(i);
+        return r;
+    }
+
+    static int callLen(String s)
+    {
+        int r = Box.len(s);
+        return r;
+    }
+
     public static void main(String[] args)
     {
         JitInlineTraceProbe p = new JitInlineTraceProbe();
@@ -116,6 +142,8 @@ public final class JitInlineTraceProbe
             sum += callAt(a, i & 3);
             sum += callDiv(box, 1 + (i & 3));
             sum += callGet(box, a);
+            sum += callTab(i & 1);
+            sum += callLen("ab");
         }
         System.out.println("warm " + (sum > 0L));
         arm("static", () -> callStatic(null));
@@ -126,6 +154,8 @@ public final class JitInlineTraceProbe
         arm("other final", () -> callDiv(box, 0));
         box.v = 11;
         arm("other private", () -> callGet(box, a));
+        arm("other static field", () -> callTab(5));
+        arm("other call", () -> callLen(null));
         System.out.println("JitInlineTraceProbe done");
     }
 

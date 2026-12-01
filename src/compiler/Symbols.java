@@ -429,6 +429,20 @@ public interface Symbols
     }
 
     /**
+     * O4-3c: called by the opt emitter before it emits an instruction that resolves through THIS pool (an inlined
+     * callee's, {@code MInstr.pool}), and {@link #leavePool} after. A pool that reads a global class context (the
+     * board's) makes its class current here; the writer's pools carry their class and need nothing.
+     */
+    default void enterPool()
+    {
+    }
+
+    /** O4-3c: the partner of {@link #enterPool}: the context it changed is the caller's again. */
+    default void leavePool()
+    {
+    }
+
+    /**
      * Whether the core should emit implicit runtime checks (null-deref -> NullPointerException, bad array
      * index -> ArrayIndexOutOfBoundsException). Only the on-metal JIT (which has the mini exception
      * hierarchy loaded and can allocate the exception object) enables these; the image writer keeps its

@@ -593,8 +593,25 @@ public final class A64Emit
 
     private void one(MInstr x, MBlock next)
     {
+        if (x.pool == null)
+        {
+            one(x, next, this.syms);
+            return;
+        }
+        x.pool.enterPool();                                 // O4-3c: the board's pools swap the class context
+        try
+        {
+            one(x, next, x.pool);                           // O3-2a: an inlined callee's own pool
+        }
+        finally
+        {
+            x.pool.leavePool();
+        }
+    }
+
+    private void one(MInstr x, MBlock next, compiler.Symbols syms)
+    {
         curInstr = x;
-        compiler.Symbols syms = x.pool != null ? x.pool : this.syms;    // O3-2a: an inlined callee's own pool
         int op = x.op;
         int d = x.defs.length > 0 ? r(x.defs[0]) : -1;
         int a = x.uses.length > 0 ? r(x.uses[0]) : -1;

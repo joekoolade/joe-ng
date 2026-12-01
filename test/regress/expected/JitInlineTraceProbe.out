@@ -1,29 +1,37 @@
 first: java.lang.NullPointerException
-  JitInlineTraceProbe.lambda$main$0:106
+  JitInlineTraceProbe.lambda$main$0:132
 warm true
 static: java.lang.NullPointerException
-  JitInlineTraceProbe.check:46
-  JitInlineTraceProbe.twoDeep:51
-  JitInlineTraceProbe.callStatic:66
-  JitInlineTraceProbe.lambda$main$1:121
+  JitInlineTraceProbe.check:60
+  JitInlineTraceProbe.twoDeep:65
+  JitInlineTraceProbe.callStatic:80
+  JitInlineTraceProbe.lambda$main$1:149
 private: java.lang.ArrayIndexOutOfBoundsException
-  JitInlineTraceProbe.priv:56
-  JitInlineTraceProbe.callPriv:72
-  JitInlineTraceProbe.lambda$main$2:123
+  JitInlineTraceProbe.priv:70
+  JitInlineTraceProbe.callPriv:86
+  JitInlineTraceProbe.lambda$main$2:151
 final: java.lang.ArithmeticException
-  JitInlineTraceProbe.fin:61
-  JitInlineTraceProbe.callFinal:78
-  JitInlineTraceProbe.lambda$main$3:124
+  JitInlineTraceProbe.fin:75
+  JitInlineTraceProbe.callFinal:92
+  JitInlineTraceProbe.lambda$main$3:152
 other static: java.lang.ArrayIndexOutOfBoundsException
   JitInlineTraceProbe$Box.at:28
-  JitInlineTraceProbe.callAt:84
-  JitInlineTraceProbe.lambda$main$4:125
+  JitInlineTraceProbe.callAt:98
+  JitInlineTraceProbe.lambda$main$4:153
 other final: java.lang.ArithmeticException
   JitInlineTraceProbe$Box.div:33
-  JitInlineTraceProbe.callDiv:90
-  JitInlineTraceProbe.lambda$main$5:126
+  JitInlineTraceProbe.callDiv:104
+  JitInlineTraceProbe.lambda$main$5:154
 other private: java.lang.ArrayIndexOutOfBoundsException
   JitInlineTraceProbe$Box.get:38
-  JitInlineTraceProbe.callGet:96
-  JitInlineTraceProbe.lambda$main$6:128
+  JitInlineTraceProbe.callGet:110
+  JitInlineTraceProbe.lambda$main$6:156
+other static field: java.lang.ArrayIndexOutOfBoundsException
+  JitInlineTraceProbe$Box.tab:44
+  JitInlineTraceProbe.callTab:116
+  JitInlineTraceProbe.lambda$main$7:157
+other call: java.lang.NullPointerException
+  JitInlineTraceProbe$Box.len:50
+  JitInlineTraceProbe.callLen:122
+  JitInlineTraceProbe.lambda$main$8:158
 JitInlineTraceProbe done
