@@ -144,6 +144,37 @@ final class ReceiverProfile
         }
     }
 
+    /** O4-4b: the counter cell of the body being recompiled (its rows are what {@link #monoTib} reads); 0 = none. */
+    static long reading;
+
+    /**
+     * O4-4b: the one receiver TIB the site at {@code bci} of the body being recompiled ever saw, or 0 (no row, never
+     * ran, or another type seen). Under the loader lock.
+     */
+    static long monoTib(int bci)
+    {
+        if (reading == 0L)
+        {
+            return 0L;
+        }
+        long first = Address.fromLong(reading).plus(OptJit.CELL_ROWS).loadLong();
+        if (first == 0L)
+        {
+            return 0L;
+        }
+        int k = (int) first - 1;
+        while (k < nRows)
+        {
+            Address r = row(k);
+            if (r.loadLong() == reading && r.plus(8L).loadLong() == (long) bci)
+            {
+                return r.plus(24L).loadLong() == 0L ? r.plus(16L).loadLong() : 0L;
+            }
+            k += 1;
+        }
+        return 0L;
+    }
+
     /** Rows made. */
     static int rows()
     {

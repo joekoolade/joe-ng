@@ -2809,6 +2809,13 @@ public final class VM
             ReceiverProfile.on = false;                   // O4-4a: optprof=0, Baseline records no receiver types
             Uart.write(Magic.bytes("optprof off\n"));
         }
+        DataReference og = Heap.allocData(16);
+        int ogn = manifestValue(conf, flen, Magic.bytes("optguard"), og.toAddress(), 8);
+        if (ogn > 0 && og.loadUnsignedByte() == 0x30)
+        {
+            BoardCallees.guarded = false;                 // O4-4b: optguard=0, no guarded inlining from profiles
+            Uart.write(Magic.bytes("optguard off\n"));
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {

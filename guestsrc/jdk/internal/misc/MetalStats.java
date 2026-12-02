@@ -124,6 +124,7 @@ public final class MetalStats
         "... exact marks made without it",
         "... checked against it every collection (gcverify=1)",
         "... EXACT WORDS THAT WERE NOT A BLOCK BASE (gcverify=1; refused)",
+        "FALSE BLOCK BASES refused by the mark (status word fits no block)",
         "generational census on (S7-0; gcgen=1)",
         "... collections classified",
         "... young bytes (allocated since the previous collection), summed",
@@ -264,6 +265,9 @@ public final class MetalStats
         "... one receiver type only",
         "... another type now and then (under the cap)",
         "... other types to the cap",
+        "dispatches inlined behind a receiver-type guard (one profiled type)",
+        "... declined: no initialized class has the profiled type",
+        "... declined: the selected method cannot be inlined",
     };
 
     public static final String[] NET_NAMES = {

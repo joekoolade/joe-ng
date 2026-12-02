@@ -5276,8 +5276,9 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
       site of a counted body -- the first receiver TIB and a capped miss count, no hit count (a store per call cost
       the Pi's define 25%); rows in 64 KiB chunks as needed; the recompile tallies them; `optprof=0` turns it off.
       Pi: define within ~2% of `optprof=0`, FrameBench unchanged; stress: 55% of sites read monomorphic, 41% never ran.
-    - O4-4b: guarded inlining from a monomorphic row -- a TIB compare in front of the inlined body, the normal
-      dispatch on the other arm.
+    - O4-4b DONE: guarded inlining from a monomorphic row (`Inliner.guard`, `BoardCallees.receiverBody`) -- a TIB
+      compare in front of the inlined body, the normal dispatch on the other arm; `optguard=0` turns it off. Pi
+      FrameBench neutral; stress 1,102 sites guarded, recompile time +33%. Open: `classOfTib` is a linear scan.
   - **Later (O5 or BACKLOG): CHA with dependencies and deopt, OSR for long-running loops.**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and

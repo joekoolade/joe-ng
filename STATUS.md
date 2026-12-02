@@ -4,6 +4,32 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-4b: GUARDED INLINING FROM A MONOMORPHIC PROFILE (2026-12-02).** A virtual or interface call the opt tier
+  could not bind (`virtualBody` declined, `x.site < 0`) is offered to `CalleeBodies.receiverBody(cp, bci)`: the board
+  (`BoardCallees.receiverBody`) reads the site's O4-4a row through `ReceiverProfile.monoTib` (the body being
+  recompiled is `ReceiverProfile.reading`, set around `compileFor`), and only a row that saw ONE type and no other is
+  used. The TIB is mapped to its class (`classOfTib`, a linear scan of initialized non-interface classes), the class
+  and its superclasses are walked for the first declaration of the selector, and a non-static, non-private method
+  with code that the call can legally select (public/protected, or package-private in the named class's package) is
+  compiled, through a `ForeignPool` when it lives in another class. `Inliner.guard` splits the block: a TIB load and
+  compare against the profiled TIB; the equal arm is the inlined body, the other arm the ORIGINAL dispatch; both join.
+  No deopt -- HotSpot's guarded inline with a virtual-call fallback. `optguard=0` turns it off.
+  - New `GuardInlineProbe` (test/jdk/junit; regress list): a class hierarchy and an interface warmed on one receiver
+    type, then the other class, a subclass, another implementation, a mixed loop, and a divide-by-zero thrown through
+    a guarded `Div.apply` (trace as the host's). virt: passes under `opthot=30000` (5 guarded, 0 declined),
+    `opthot=0`, `optguard=0`, `optjit=1`, `opthot=100`; the 11 trace probes and the 21 targeted probes pass under
+    default and `opthot=100`; `make test` 0 failures. Stress: 1,102 guarded, 13 with no class for the TIB, 1,026
+    declined; recompile time +33% (10,552 -> 14,052 ms, more inlined code to compile).
+  - **Pi, default init, same session, 4 boots each:** guard (e7753da769bbcf67) FrameBench total 421-446 ms (mean 434);
+    `optguard=0` (809491beca632c51) 431-450 (mean 440); `optprof=0` (8ad21bf63efd7cb9, 3 boots) 432-446. Neutral:
+    FrameBench's kernels have no monomorphic virtual site the old binding missed (3 guarded on the Pi).
+  - **Open, NOT O4-4b's:** both profiling builds defined in 629-641 ms this session against 512-522 with `optprof=0`
+    -- O4-4a's major collection is landing in the define again (every boot, `/gc` longest pause ~125 ms). O4-4a
+    measured 497-513 in its own session.
+  - **Open, not reproduced:** one `optguard=0` trial boot printed `FALSE BLOCK BASE addr=0x0E063818` (large region,
+    status word garbage), an EXACT mark of a Baseline frame's data-reference slot (`StackRoots.markTyped`), and never
+    came up. New `/gc` row "FALSE BLOCK BASES refused by the mark" (`VMGc.falseBases`); 0 in the 11 Pi boots above
+    (after boot and after FrameBench) and on virt.
 - **O4-4a: RECEIVER-TYPE PROFILES IN BASELINE (2026-12-01).** Each invokevirtual/invokeinterface site of a COUNTED
   Baseline body (one with an O4-2 counter cell, so one a hot recompile can read) gets a 32-byte row
   (`vm.ReceiverProfile`; the cell's new +48 word names its first row): the first receiver TIB the site saw and how
