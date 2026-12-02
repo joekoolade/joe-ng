@@ -4,6 +4,14 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE DEFINE "REGRESSION" WAS ONE COLLECTION MOVING; `/run` NOW SAYS SO (2026-12-02).** O4-4b's A/B showed the
+  receiver-profiling builds defining FrameBench's 5 classes in ~630 ms against ~515 with `optprof=0`. `/gc` read at
+  boot and after the run settles it: both builds go 7 -> 8 full collections across the program, with the same pause
+  (prof total pause 427.8 -> 553.5-554.0 ms; noprof 427.9 -> 557.5-557.9), and "ran" agrees (prof 3,026-3,169 ms,
+  noprof 2,979-3,315). Profiling decides only WHETHER the one ~125 ms major collection lands inside the define or
+  just after it. `RunProgram` now reads the GC's total pause around the define and reports it:
+  `defined 5 classes in 631 ms (126 ms of it in gc)`. Pi, same session: prof 631/631 ms with 126/125 ms in gc
+  (505/506 without it); `optprof=0` 508/513 ms with none. Profiling's define cost is within noise.
 - **O4-4b: GUARDED INLINING FROM A MONOMORPHIC PROFILE (2026-12-02).** A virtual or interface call the opt tier
   could not bind (`virtualBody` declined, `x.site < 0`) is offered to `CalleeBodies.receiverBody(cp, bci)`: the board
   (`BoardCallees.receiverBody`) reads the site's O4-4a row through `ReceiverProfile.monoTib` (the body being
@@ -23,9 +31,8 @@ Newest entries are at the top.
   - **Pi, default init, same session, 4 boots each:** guard (e7753da769bbcf67) FrameBench total 421-446 ms (mean 434);
     `optguard=0` (809491beca632c51) 431-450 (mean 440); `optprof=0` (8ad21bf63efd7cb9, 3 boots) 432-446. Neutral:
     FrameBench's kernels have no monomorphic virtual site the old binding missed (3 guarded on the Pi).
-  - **Open, NOT O4-4b's:** both profiling builds defined in 629-641 ms this session against 512-522 with `optprof=0`
-    -- O4-4a's major collection is landing in the define again (every boot, `/gc` longest pause ~125 ms). O4-4a
-    measured 497-513 in its own session.
+  - **NOT O4-4b's, and not a cost:** both profiling builds defined in 629-641 ms this session against 512-522 with
+    `optprof=0` -- the same one major collection landing inside the define (see the card above; settled).
   - **Open, not reproduced:** one `optguard=0` trial boot printed `FALSE BLOCK BASE addr=0x0E063818` (large region,
     status word garbage), an EXACT mark of a Baseline frame's data-reference slot (`StackRoots.markTyped`), and never
     came up. New `/gc` row "FALSE BLOCK BASES refused by the mark" (`VMGc.falseBases`); 0 in the 11 Pi boots above
