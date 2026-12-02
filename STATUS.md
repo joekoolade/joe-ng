@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-4a: RECEIVER-TYPE PROFILES IN BASELINE (2026-12-01).** Each invokevirtual/invokeinterface site of a COUNTED
+  Baseline body (one with an O4-2 counter cell, so one a hot recompile can read) gets a 32-byte row
+  (`vm.ReceiverProfile`; the cell's new +48 word names its first row): the first receiver TIB the site saw and how
+  often it saw another, capped at `Baseline.PROFILE_MISS_CAP` (4,000). This is HotSpot's `ReceiverTypeData` cut to one
+  row with NO HIT COUNT. `Baseline.emitReceiverProfile` sits after the receiver null check and before the dispatch,
+  using x16..x18. A call with the row's own type loads and compares and stores nothing. The recompile tallies the
+  rows: never ran / monomorphic / another type under the cap / to the cap. `optprof=0` turns it off. Nothing reads a
+  profile for code yet; that is O4-4b.
+  - **A hit count cost the Pi's define 25%** (FrameBench define 489-500 -> 624-626 ms, `optprof=0` same session):
+    the define runs Baseline bodies that never get hot, and every virtual call in them stored to a shared line.
+    The kernels did not move (they are recompiled). Without hits there is no percentage, so "major receiver" is
+    "under the cap" rather than HotSpot's 90%; monomorphic stays exact.
+  - **A 2 MiB table made up front moved a ~123 ms major collection into the define** in 2 of 7 runs (505-515 ms
+    otherwise, 630/641 then; `/gc` last pause 122.7 ms). Rows now come in 64 KiB chunks as needed (the Pi uses
+    ~12,100 rows, 387 KB), and the outlier is gone. The table holds 65,536 rows; SslEngineProbe makes 30,689, and a
+    full table only leaves sites unprofiled (`rowsFull`).
+  - virt: trace probes 10/10 (`opthot=30000`: 10 sites read, 8 monomorphic, 2 never ran); the 21 targeted probes
+    21/21 under default and `opthot=100` (stress: 6,135 sites read -- 3,397 monomorphic, 2,534 never ran, 204 under
+    the cap, 0 to the cap at that short a profile). `make test` 0 failures.
+  - **Pi, default init, same session:** chunked profile (326b601c55e8250c) x5: define **497-513 ms**, FrameBench
+    total 421-446 ms; `optprof=0` (092aca1b5c366992) x3: define 494-502, total 425-440. Pi recompiles read 45 sites:
+    16 monomorphic, 28 never ran, 1 polymorphic; 12,106 sites profiled, 0 unprofiled.
 - **O4-3c: OTHER-CLASS CALLEES THAT NEED THEIR POOL INLINE TOO (2026-12-01).** O4-3b declined an other-class callee
   with any instruction that resolves its constant pool when the CALLER is emitted, because the board's `Symbols`
   reads the loader's one current class context and that is the caller's by then. Now such a callee's pool-resolving

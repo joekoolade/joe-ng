@@ -2324,6 +2324,7 @@ public final class Baseline
             }
             spillLive(cb);
         }
+        emitReceiverProfile(cb, pos);                               // O4-4a: counted bodies only
         cb.emit(A64Enc.ldrx(16, 0, ObjectModel.TIB_OFFSET));       // x16 = receiver.tib
         cb.emit(A64Enc.ldrx(16, 16, ObjectModel.tibSlotOffset(ObjectModel.tibVMethodSlot(slot)))); // x16 = code
         // Null-vtable-slot guard (metal JIT only; the trusted image writer stays check-free like nullCheck): a 0
@@ -2398,6 +2399,7 @@ public final class Baseline
         }
         watchReceiver(cpIndex, cb);
         marshalReceiverAndArgs(cb, pos, paramCount(cpIndex) + 1);
+        emitReceiverProfile(cb, pos);                                 // O4-4a: counted bodies only
         symbols.interfaceType(cb, 16, cpIndex);                       // x16 = &interfaceType
         itableDispatch(cb, pos, symbols.interfaceSlot(cpIndex), cpIndex);
     }
@@ -3375,6 +3377,43 @@ public final class Baseline
      * never-taken branch while nothing is requested. Like {@link #emitStopPoll}, the helper block leaves the
      * compiler's operand model as it found it for the code that follows.
      */
+    /**
+     * O4-4a: record this call's receiver type in the site's profile row ({@link Symbols#profileRow}; the board's
+     * {@code vm.ReceiverProfile}): the first TIB seen claims the row, and a call with any other counts a miss, up to
+     * {@link #PROFILE_MISS_CAP}. A call with the row's own type STORES NOTHING: counting hits too cost the Pi's
+     * define 25% (489-500 -> 624-626 ms), since the define runs Baseline bodies that never get hot, and every
+     * virtual call in them wrote a shared line. Counted bodies only -- the hot recompile reads the row. x0 is the
+     * receiver, already null-checked; x16..x18 are free (the dispatch after loads them itself).
+     */
+    private void emitReceiverProfile(CodeBuffer cb, int pos)
+    {
+        long row = hotCell != 0L ? symbols.profileRow(pos) : 0L;
+        if (row == 0L)
+        {
+            return;
+        }
+        cb.emit(A64Enc.ldrx(16, 0, ObjectModel.TIB_OFFSET));          // x16 = receiver.tib
+        cb.emitAll(A64Enc.loadImm64(17, row));
+        cb.emit(A64Enc.ldrx(18, 17, 16));                             // x18 = the row's type
+        cb.emit(A64Enc.cmpReg(18, 16));
+        int same = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));               // the row's type: nothing to record
+        int miss = cb.emit(A64Enc.cbnz(18, 0));                       // a type already there: another type
+        cb.emit(A64Enc.strx(16, 17, 16));                             // the first receiver claims the row
+        int claimed = cb.emit(A64Enc.b(0));
+        cb.set(miss, A64Enc.cbnz(18, cb.wordCount() - miss));
+        cb.emit(A64Enc.ldrx(18, 17, 24));
+        cb.emit(A64Enc.cmpImm(18, PROFILE_MISS_CAP));
+        int full = cb.emit(A64Enc.bcond(A64Enc.HS, 0));              // capped: a polymorphic site stops writing
+        cb.emit(A64Enc.addImm(18, 18, 1));
+        cb.emit(A64Enc.strx(18, 17, 24));
+        cb.set(same, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - same));
+        cb.set(claimed, A64Enc.b(cb.wordCount() - claimed));
+        cb.set(full, A64Enc.bcond(A64Enc.HS, cb.wordCount() - full));
+    }
+
+    /** O4-4a: a site's misses stop counting here (a 12-bit immediate for the compare). */
+    public static final int PROFILE_MISS_CAP = 4000;
+
     /** O4-2: this body's hotness counter cell ({@link Symbols#counterCell}), read once per compile; 0 = none. */
     private long hotCell;
 

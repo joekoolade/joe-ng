@@ -429,6 +429,16 @@ public interface Symbols
     }
 
     /**
+     * O4-4a: the address of the receiver-profile row for the virtual or interface call at bytecode {@code bci} of
+     * the body being compiled, or 0 = do not profile it (no counter cell, the writer). The same address every time
+     * it is asked for the same site of the same compile.
+     */
+    default long profileRow(int bci)
+    {
+        return 0L;
+    }
+
+    /**
      * O4-3c: called by the opt emitter before it emits an instruction that resolves through THIS pool (an inlined
      * callee's, {@code MInstr.pool}), and {@link #leavePool} after. A pool that reads a global class context (the
      * board's) makes its class current here; the writer's pools carry their class and need nothing.
