@@ -206,6 +206,18 @@ final class OptJit
         VM.printDec(BoardCallees.foreignPooled);
         Uart.write(Magic.bytes(" swaps="));
         VM.printDec((int) ForeignPool.swaps);
+        Uart.write(Magic.bytes(" prof="));
+        VM.printDec(ReceiverProfile.rows());
+        Uart.write(Magic.bytes(" read="));
+        VM.printDec(ReceiverProfile.sites);
+        Uart.write(Magic.bytes(" unreached="));
+        VM.printDec(ReceiverProfile.unreached);
+        Uart.write(Magic.bytes(" mono="));
+        VM.printDec(ReceiverProfile.mono);
+        Uart.write(Magic.bytes(" major="));
+        VM.printDec(ReceiverProfile.major);
+        Uart.write(Magic.bytes(" poly="));
+        VM.printDec(ReceiverProfile.poly);
         if (hotReport)
         {
             Uart.write(Magic.bytes(" counted="));
@@ -253,9 +265,11 @@ final class OptJit
      *                         given up on; tagged |1 = recompiled, the rest is the optimizing tier's body
      *   +32  blob length << 32 | the class's name offset
      *   +40  descriptor offset | isStatic << 32 | isSync << 33
+     *   +48  O4-4a: 1 + the index of the body's first receiver-profile row (0 = none; {@link ReceiverProfile})
      * </pre>
      */
-    static final int CELL_BYTES = 48;
+    static final int CELL_BYTES = 56;
+    static final long CELL_ROWS = 48L;
     static final int MAX_CELLS = 16384;
 
     /** The cells, in one mature data block: their addresses are baked into code, so they must never move. */
@@ -297,6 +311,7 @@ final class OptJit
         c.plus(24L).store(0L);
         c.plus(32L).store(((long) blobLen << 32) | ((long) nameOff & 0xFFFFFFFFL));
         c.plus(40L).store(((long) descOff & 0xFFFFFFFFL) | ((long) isStatic << 32) | ((long) isSync << 33));
+        c.plus(CELL_ROWS).store(0L);
         return c.toLong();
     }
 
@@ -351,6 +366,7 @@ final class OptJit
             return;                                     // another core's counter got here first
         }
         long code = c.plus(8L).loadLong();
+        ReceiverProfile.tally(c);                       // O4-4a: what the body's call sites saw
         long opt = doneFor(code);
         if (opt != 0L)
         {

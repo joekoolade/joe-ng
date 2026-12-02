@@ -257,6 +257,13 @@ public final class MetalStats
         "... other-class callees declined (they resolve their pool when emitted)",
         "... other-class callees emitted through their own class's pool",
         "... class-context changes made emitting them",
+        "call sites profiling their receiver type (Baseline, counted bodies)",
+        "... left unprofiled (the profile table was full)",
+        "... profiles read by recompiles",
+        "... of them, the site never ran",
+        "... one receiver type only",
+        "... another type now and then (under the cap)",
+        "... other types to the cap",
     };
 
     public static final String[] NET_NAMES = {

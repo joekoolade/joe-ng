@@ -873,6 +873,11 @@ class MetalSymbols implements Symbols
         return counterCell;
     }
 
+    public long profileRow(int bci)
+    {
+        return ReceiverProfile.rowFor(counterCell, bci);   // O4-4a
+    }
+
     public long yieldCellAddr()
     {
         return Heap.YIELD_CELL;

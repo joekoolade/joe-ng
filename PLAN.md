@@ -5272,6 +5272,12 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   - **O4-4: receiver-type profiles and guarded inlining** -- a per-site receiver cache in Baseline's
     invokevirtual/invokeinterface; opt inlines the dominant receiver behind a TIB compare with the normal dispatch
     as the fallback. No deopt needed.
+    - O4-4a DONE: the profiles (`vm.ReceiverProfile`, `Baseline.emitReceiverProfile`): one row per virtual/interface
+      site of a counted body -- the first receiver TIB and a capped miss count, no hit count (a store per call cost
+      the Pi's define 25%); rows in 64 KiB chunks as needed; the recompile tallies them; `optprof=0` turns it off.
+      Pi: define within ~2% of `optprof=0`, FrameBench unchanged; stress: 55% of sites read monomorphic, 41% never ran.
+    - O4-4b: guarded inlining from a monomorphic row -- a TIB compare in front of the inlined body, the normal
+      dispatch on the other arm.
   - **Later (O5 or BACKLOG): CHA with dependencies and deopt, OSR for long-running loops.**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and

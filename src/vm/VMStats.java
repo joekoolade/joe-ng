@@ -390,6 +390,13 @@ public final class VMStats
         i = put(arr, len, i, (long) BoardCallees.foreignNeedsPool);        // ... other-class callees declined: pool at emit
         i = put(arr, len, i, (long) BoardCallees.foreignPooled);           // O4-3c: other-class callees emitted in their pool
         i = put(arr, len, i, ForeignPool.swaps);                           // ... class-context changes emitting them
+        i = put(arr, len, i, (long) ReceiverProfile.rows());               // O4-4a: call sites profiled
+        i = put(arr, len, i, (long) ReceiverProfile.rowsFull);             // ... left unprofiled: the table was full
+        i = put(arr, len, i, (long) ReceiverProfile.sites);                // ... read by recompiles
+        i = put(arr, len, i, (long) ReceiverProfile.unreached);            // ... never ran
+        i = put(arr, len, i, (long) ReceiverProfile.mono);                 // ... one receiver type
+        i = put(arr, len, i, (long) ReceiverProfile.major);                // ... another type now and then
+        i = put(arr, len, i, (long) ReceiverProfile.poly);                 // ... other types to the cap
         return (long) i;
     }
 
