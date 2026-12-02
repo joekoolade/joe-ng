@@ -33,6 +33,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarInputStream;
 import java.util.jar.Manifest;
 import jdk.internal.misc.MetalRunExit;
+import jdk.internal.misc.MetalStats;
 
 /**
  * Run a program handed over as bytes -- a {@code .jar} or a single {@code .class} -- in this VM, and capture what it
@@ -133,6 +134,10 @@ final class RunProgram
 
         /** Milliseconds spent defining the classes, and running main (0 until it finishes). */
         long defineMs;
+
+        /** Of {@link #defineMs}, the milliseconds the collector paused the world: where one major collection lands
+         *  moves the define by its whole pause (~125 ms on the Pi) with no other change in work. */
+        long defineGcMs;
 
         long runMs;
 
@@ -290,6 +295,7 @@ final class RunProgram
                 throw new Refused("the program has no class " + p.mainClass);
             }
             long t0 = System.nanoTime();
+            long gc0 = gcPauseUs();
             Class<?> main;
             synchronized (DEFINE_LOCK)
             {
@@ -304,6 +310,7 @@ final class RunProgram
                 }
             }
             r.defineMs = (System.nanoTime() - t0) / 1_000_000L;
+            r.defineGcMs = (gcPauseUs() - gc0) / 1_000L;
             Method m = mainMethod(main);
             route();
             System.out.println("run #" + r.id + ": " + p.mainClass + ".main " + String.join(" ", args)
@@ -382,10 +389,36 @@ final class RunProgram
             r.forced = mark.forced();
         }
         r.status = status;
-        String report = "\n[" + ending(r) + "; defined " + r.defined + " classes in " + r.defineMs + " ms, ran "
+        String report = "\n[" + ending(r) + "; defined " + r.defined + " classes in " + r.defineMs + " ms" + defineGc(r) + ", ran "
                 + r.runMs + " ms]\n";
         System.out.println("run #" + r.id + ": " + r.mainClass + " " + ending(r));
         r.finish(status, report);
+    }
+
+    /** The report's note of the collector's share of the define; empty when no collection ran in it. */
+    static String defineGc(Result r)
+    {
+        if (r.defineGcMs <= 0L)
+        {
+            return "";
+        }
+        return " (" + r.defineGcMs + " ms of it in gc)";
+    }
+
+    /** The collector's total pause so far, in microseconds (the GC stats group's "total pause (us)"). */
+    private static long gcPauseUs()
+    {
+        String[] names = MetalStats.names(MetalStats.GC);
+        int i = 0;
+        while (i < names.length)
+        {
+            if (names[i].equals("total pause (us)"))
+            {
+                return MetalStats.read(MetalStats.GC)[i];
+            }
+            i += 1;
+        }
+        return 0L;
     }
 
     /** How main ended, for the report line. */
@@ -457,7 +490,7 @@ final class RunProgram
             r.killed = true;
             System.out.println("run #" + r.id + ": " + r.mainClass + " " + ending(r));
             r.finish(STOPPED, "\n[" + ending(r) + "; defined " + r.defined + " classes in " + r.defineMs
-                    + " ms, ran " + r.runMs + " ms]\n");
+                    + " ms" + defineGc(r) + ", ran " + r.runMs + " ms]\n");
         }
         int left = m.liveThreads().size();
         return "run #" + r.id + ": " + how + (ended ? "; ended in " + ms + " ms"
