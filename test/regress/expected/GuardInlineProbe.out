@@ -1,0 +1,12 @@
+warm 2501350000
+profiled square 9 18
+other class tri 4 8
+subclass big 900 1800
+profiled op 42
+other op -41
+mixed 913000
+div: java.lang.ArithmeticException
+  GuardInlineProbe$Div.apply:86
+  GuardInlineProbe.callDiv:110
+  GuardInlineProbe.main:143
+GuardInlineProbe done

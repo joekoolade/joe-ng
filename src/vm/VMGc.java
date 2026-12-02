@@ -1318,6 +1318,7 @@ final class VMGc implements Uninterruptible
         long sz = st & -8L;
         if (sz < 16L || w + sz > regionTop)
         {
+            falseBases += 1L;
             if (falseBaseSeen == 0)
             {
                 falseBaseSeen = 1;
@@ -1569,6 +1570,9 @@ final class VMGc implements Uninterruptible
 
     /** One-shot latch for the false-block-base report, so a recurring case does not flood the UART. */
     private static int falseBaseSeen;
+
+    /** Words markBlock refused because their status word did not describe a block that fits (each reported once). */
+    static long falseBases;
 
     /** Walk the code-block registry and total the blocks with a bit set. Runs after the trace has drained,
      *  so every reachable code pointer has been seen. */

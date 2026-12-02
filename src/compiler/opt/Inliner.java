@@ -34,6 +34,8 @@ public final class Inliner
     {
         int[] done = new int[8];
         int nDone = 0;
+        MInstr[] guarded = new MInstr[8];                // O4-4b: dispatches already given a guarded arm
+        int nGuarded = 0;
         int b = 0;
         while (b < f.nBlocks)
         {
@@ -55,6 +57,27 @@ public final class Inliner
                     // through it as its LAST use -- which is not an argument (O4-3b; until then the board never
                     // offered a virtual call, since it never selects VCALL). The VTARGET left behind is dead.
                     g = bodies.virtualBody(x.aux);
+                    if (g == null && x.op == A64Select.CALLR && !among(guarded, nGuarded, x))
+                    {
+                        // O4-4b: the profile's one receiver type, behind a TIB compare; x stays as the other arm
+                        MFunc h = bodies.receiverBody(x.aux, x.bci);
+                        if (h != null && fits(h, x))
+                        {
+                            if (nGuarded == guarded.length)
+                            {
+                                MInstr[] gg = new MInstr[nGuarded * 2];
+                                for (int k = 0; k < nGuarded; k++)
+                                {
+                                    gg[k] = guarded[k];
+                                }
+                                guarded = gg;
+                            }
+                            guarded[nGuarded] = x;
+                            nGuarded += 1;
+                            guard(f, blk, i, x, h, bodies.receiverTib());
+                            break;                           // blk now ends in the TIB compare
+                        }
+                    }
                 }
                 if (g != null && fits(g, x))
                 {
@@ -82,6 +105,100 @@ public final class Inliner
             out[k] = done[k];
         }
         return out;
+    }
+
+    private static boolean among(MInstr[] a, int n, MInstr x)
+    {
+        for (int k = 0; k < n; k++)
+        {
+            if (a[k] == x)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * O4-4b: guarded inlining. blk is split at the dispatch {@code call}: blk ends in a compare of the receiver's TIB
+     * with {@code tib}; equal, a copy of the call is spliced with {@code g} (the inlined arm, laid out next, so the
+     * expected type falls through); not equal, the call itself runs (the slow arm). Both continue in a join block
+     * holding what followed the call. The call's result is defined on both arms, as a multi-return splice defines
+     * it in each return block. No deoptimization: the slow arm is the full dispatch, so a type the profile never
+     * saw is only slower (HotSpot's guarded inline with a virtual-call fallback rather than an uncommon trap).
+     */
+    private static void guard(MFunc f, MBlock blk, int at, MInstr call, MFunc g, long tib)
+    {
+        MBlock join = tail(f, blk, at + 1);
+        MBlock fast = f.newBlockAfter(blk);
+        fast.cover = blk.cover;
+        MBlock slow = f.newBlockAfter(join);
+        slow.cover = blk.cover;
+        blk.n = at;
+        int have = f.newVreg(RegFile.INT);
+        MInstr lt = new MInstr(A64Select.LDRX, new int[] { have }, new int[] { call.uses[0] });
+        lt.imm = objectmodel.ObjectModel.TIB_OFFSET;
+        at(lt, call);
+        blk.add(lt);
+        int want = f.newVreg(RegFile.INT);
+        MInstr li = new MInstr(A64Select.LIMM, new int[] { want }, new int[0]);
+        li.imm = tib;
+        at(li, call);
+        blk.add(li);
+        MInstr br = new MInstr(A64Select.BCMP, new int[0], new int[] { have, want });
+        br.aux = asm.A64Enc.NE;
+        br.term = true;
+        br.targets = new MBlock[] { slow, fast };
+        at(br, call);
+        blk.add(br);
+        blk.link(slow);
+        blk.link(fast);
+        slow.add(call);
+        MInstr js = MInstr.jump(join);
+        at(js, call);
+        slow.add(js);
+        slow.link(join);
+        MInstr twin = new MInstr(call.op, call.defs, call.uses);
+        twin.aux = call.aux;
+        twin.imm = call.imm;
+        at(twin, call);
+        fast.add(twin);
+        MInstr jf = MInstr.jump(join);
+        at(jf, call);
+        fast.add(jf);
+        fast.link(join);
+        splice(f, fast, 0, twin, g);                         // fast: the jump into g; its tail jumps to join
+    }
+
+    /**
+     * Move blk's instructions from {@code from} on, and its successors, into a new block after it (the
+     * successors' predecessor entries keep their index: phi operand order); answers the new block.
+     */
+    private static MBlock tail(MFunc f, MBlock blk, int from)
+    {
+        MBlock cont = f.newBlockAfter(blk);
+        for (int i = from; i < blk.n; i++)
+        {
+            cont.add(blk.code[i]);
+        }
+        cont.cover = blk.cover;
+        for (int k = 0; k < blk.nSuccs; k++)
+        {
+            MBlock s = blk.succs[k];
+            cont.link(s);
+            for (int p = 0; p < s.nPreds; p++)
+            {
+                if (s.preds[p] == blk)
+                {
+                    s.preds[p] = cont;
+                    s.nPreds -= 1;
+                    break;
+                }
+            }
+        }
+        blk.n = from;
+        blk.nSuccs = 0;
+        return cont;
     }
 
     /** The callee's PARAMS take exactly the call's arguments, and a value it returns has somewhere to go. */

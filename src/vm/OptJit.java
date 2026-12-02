@@ -206,6 +206,12 @@ final class OptJit
         VM.printDec(BoardCallees.foreignPooled);
         Uart.write(Magic.bytes(" swaps="));
         VM.printDec((int) ForeignPool.swaps);
+        Uart.write(Magic.bytes(" guarded="));
+        VM.printDec(BoardCallees.guardedInlined);
+        Uart.write(Magic.bytes(" gnoclass="));
+        VM.printDec(BoardCallees.guardNoClass);
+        Uart.write(Magic.bytes(" gdeclined="));
+        VM.printDec(BoardCallees.guardDeclined);
         Uart.write(Magic.bytes(" prof="));
         VM.printDec(ReceiverProfile.rows());
         Uart.write(Magic.bytes(" read="));
@@ -374,7 +380,15 @@ final class OptJit
         }
         else
         {
-            opt = compileFor(c, code);
+            ReceiverProfile.reading = c.toLong();       // O4-4b: the profile the guarded inlines read
+            try
+            {
+                opt = compileFor(c, code);
+            }
+            finally
+            {
+                ReceiverProfile.reading = 0L;
+            }
         }
         if (opt == 0L || !patchEntry(body, opt))
         {

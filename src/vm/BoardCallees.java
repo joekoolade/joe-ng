@@ -59,6 +59,18 @@ final class BoardCallees implements CalleeBodies
     /** O4-3c: emit an other-class callee's pool-resolving instructions in its class; {@code optinline=2} declines them. */
     static boolean foreignPool = true;
 
+    /** O4-4b: inline a monomorphic site's receiver method behind a TIB compare; {@code optguard=0} turns it off. */
+    static boolean guarded = true;
+
+    static int guardedInlined;    // O4-4b: dispatches given an inlined arm for their profiled receiver
+    static int guardNoClass;      // ... declined: no registered, initialized class has the profiled TIB
+    static int guardDeclined;     // ... declined: the selected method may not be inlined (or selection was unsure)
+
+    /** {@link #declared}'s last search matched a name and descriptor, with code or without (abstract, native). */
+    private static boolean declaredAny;
+
+    private long guardTib;
+
     private final long callerCode;
     private final Symbols syms;
 
@@ -76,6 +88,156 @@ final class BoardCallees implements CalleeBodies
     public MFunc virtualBody(int cp)
     {
         return virtualBody0(cp);
+    }
+
+    public long receiverTib()
+    {
+        return guardTib;
+    }
+
+    /**
+     * O4-4b: the method a dispatch of {@code cp} selects (JVMS 5.4.6) for the site's one profiled receiver type,
+     * compiled in its declaring class's context. Selection walks the receiver's class and its superclasses for the
+     * first declaration of the name and descriptor. That declaration must be an instance method with code that
+     * OVERRIDES what the site named: public or protected, or package-private in the named class's own package
+     * (anything else -- private, static, a package-private method across packages -- and the walk is not sure it
+     * found what the vtable holds, so it declines). An interface default is never found this way: declined.
+     */
+    public MFunc receiverBody(int cp, int bci)
+    {
+        guardTib = 0L;
+        if (!guarded || !foreign || !Loader.optRecompile)
+        {
+            return null;
+        }
+        long tib = ReceiverProfile.monoTib(bci);
+        if (tib == 0L)
+        {
+            return null;
+        }
+        int reg = classOfTib(tib);
+        if (reg < 0)
+        {
+            guardNoClass += 1;
+            return null;
+        }
+        Address callerBase = Loader.gView.base.toAddress();
+        Address nameU = callerBase.plus(Loader.mrefNameOff(cp));
+        Address descU = callerBase.plus(Loader.mrefDescOff(cp));
+        Address namedU = callerBase.plus(Loader.refClassNameOff(cp));
+        if (nameU.plus(2).loadUnsignedByte() == 0x3C)
+        {
+            return null;                                // <init>: never dispatched
+        }
+        int callerReg = ClassRegistry.classRegByNameAt(callerBase, Loader.gView.thisNameOff);
+        if (callerReg < 0 || ClassRegistry.clTab[callerReg].base.toAddress().NE(callerBase))
+        {
+            return null;
+        }
+        int callerLen = Loader.gView.bytes.length;
+        MFunc g = null;
+        int r = reg;
+        int depth = 0;
+        try
+        {
+            while (r >= 0 && depth < 64)
+            {
+                RVMClass k = ClassRegistry.clTab[r];
+                int pd = Loader.findPdByName(k.base.toAddress(), k.nameOff);
+                if (pd < 0 || k.state < RVMClass.ST_INITIALIZED || k.base.toAddress().NE(Loader.pdBase.get(pd)))
+                {
+                    break;
+                }
+                LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(Loader.pdBase.get(pd)), Loader.pdLen[pd], r);
+                FoundMethod f = declared(nameU, descU);
+                if (declaredAny)
+                {
+                    boolean overrides = (f != null && (f.access & 0x0005) != 0)
+                            || (f != null && (f.access & 0x0002) == 0
+                                && samePackage(k.base.toAddress().plus(k.nameOff), namedU));
+                    if (f != null && f.isStatic == 0 && (f.access & 0x0002) == 0 && overrides && f.code != callerCode
+                            && !ClassReader.implementsDirectly(Loader.gView.bytes, Loader.gView.cp, Loader.gView.afterCp,
+                                                               compiler.Baseline.UNINTERRUPTIBLE_HASH))
+                    {
+                        boolean other = k.base.toAddress().NE(callerBase);
+                        g = body(f, nameOffOf(nameU), other);
+                        if (g != null && other && needsPool(g))
+                        {
+                            setPool(g, new ForeignPool(Loader.pdBase.get(pd), Loader.pdLen[pd], r,
+                                                       callerBase, callerLen, callerReg));
+                            foreignPooled += 1;
+                        }
+                    }
+                    break;
+                }
+                r = ClassRegistry.superRegOf(r);
+                depth += 1;
+            }
+        }
+        finally
+        {
+            LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(callerBase), callerLen, callerReg);
+        }
+        if (g == null)
+        {
+            guardDeclined += 1;
+            return null;
+        }
+        guardedInlined += 1;
+        guardTib = tib;
+        return g;
+    }
+
+    /** The registry index of the initialized class whose TIB is {@code tib}, or -1. */
+    private static int classOfTib(long tib)
+    {
+        int k = 0;
+        while (k < ClassRegistry.clCount)
+        {
+            RVMClass c = ClassRegistry.clTab[k];
+            if (c != null && !c.isIface && c.tib.toLong() == tib)
+            {
+                return c.state >= RVMClass.ST_INITIALIZED ? k : -1;
+            }
+            k += 1;
+        }
+        return -1;
+    }
+
+    /** Two {u2 len}{bytes} binary class names (in any blobs) name the same package: equal up to the last '/'. */
+    private static boolean samePackage(Address a, Address b)
+    {
+        int na = lastSlash(a);
+        if (na != lastSlash(b))
+        {
+            return false;
+        }
+        int k = 0;
+        while (k < na)
+        {
+            if (a.plus(2 + k).loadUnsignedByte() != b.plus(2 + k).loadUnsignedByte())
+            {
+                return false;
+            }
+            k += 1;
+        }
+        return true;
+    }
+
+    private static int lastSlash(Address u)
+    {
+        int n = ClassBytes.u2(u);
+        int last = -1;
+        int k = 0;
+        while (k < n)
+        {
+            if (u.plus(2 + k).loadUnsignedByte() == 0x2F)
+            {
+                last = k;
+            }
+            k += 1;
+        }
+        return last < 0 ? 0 : last;
     }
 
     private MFunc leafBody0(int cp, boolean hasReceiver)
@@ -189,6 +351,7 @@ final class BoardCallees implements CalleeBodies
     /** The current class's method named {@code nameU}{@code descU} (Utf8s in another blob), with code; else null. */
     private static FoundMethod declared(Address nameU, Address descU)
     {
+        declaredAny = false;
         Address p = Loader.gView.methodsStart;
         int mcount = ClassBytes.u2(p);
         p = p.plus(2);
@@ -200,6 +363,7 @@ final class BoardCallees implements CalleeBodies
             if (utf8Same(base.plus(Loader.gView.cp[ClassBytes.u2(p.plus(2))]), nameU)
                     && utf8Same(base.plus(Loader.gView.cp[ClassBytes.u2(p.plus(4))]), descU))
             {
+                declaredAny = true;
                 long c = Loader.findCode(base, p.plus(8), attrs);
                 return c != 0L ? new FoundMethod(c, Loader.gView.cp[ClassBytes.u2(p.plus(4))], ClassBytes.u2(p)) : null;
             }

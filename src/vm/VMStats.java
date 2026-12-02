@@ -230,6 +230,7 @@ public final class VMStats
         i = put(arr, len, i, VMGc.exactMarks);                             // ... exact marks (no bitmap)
         i = put(arr, len, i, (long) VMGc.verifyExact);                     // ... gcverify=1
         i = put(arr, len, i, VMGc.exactBad);                               // ... exact words gcverify refused
+        i = put(arr, len, i, VMGc.falseBases);                             // words markBlock refused: no block fits
         i = put(arr, len, i, (long) GenCensus.on);                         // S7-0: generational census on
         i = put(arr, len, i, GenCensus.collections);                       // ... collections it classified
         i = put(arr, len, i, GenCensus.youngAllocTotal);                   // ... young bytes, live + dead, summed
@@ -397,6 +398,9 @@ public final class VMStats
         i = put(arr, len, i, (long) ReceiverProfile.mono);                 // ... one receiver type
         i = put(arr, len, i, (long) ReceiverProfile.major);                // ... another type now and then
         i = put(arr, len, i, (long) ReceiverProfile.poly);                 // ... other types to the cap
+        i = put(arr, len, i, (long) BoardCallees.guardedInlined);          // O4-4b: dispatches inlined behind a TIB guard
+        i = put(arr, len, i, (long) BoardCallees.guardNoClass);            // ... declined: no class for the TIB
+        i = put(arr, len, i, (long) BoardCallees.guardDeclined);           // ... declined: the method
         return (long) i;
     }
 

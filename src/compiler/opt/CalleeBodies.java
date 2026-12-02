@@ -30,4 +30,20 @@ public interface CalleeBodies
     {
         return null;
     }
+
+    /**
+     * O4-4b: the body of the method a dispatch of {@code cp} at bytecode {@code bci} selects for the ONE receiver
+     * type the site's profile saw, under {@link #leafBody}'s rules, else null; {@link #receiverTib} is then that
+     * type's TIB. Speculative: the {@link Inliner} puts it behind a TIB compare, with the dispatch on the other arm.
+     */
+    default MFunc receiverBody(int cp, int bci)
+    {
+        return null;
+    }
+
+    /** O4-4b: the TIB {@link #receiverBody}'s last answer was selected for. */
+    default long receiverTib()
+    {
+        return 0L;
+    }
 }
