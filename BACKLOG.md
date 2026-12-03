@@ -25,6 +25,14 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Collector
 
+- **FALSE BLOCK BASE from a data-reference slot, twice (2026-12-02, 2026-12-03).** An EXACT mark of a compiled
+  frame's data-reference slot (`StackRoots.markTyped`, type 3, block = word - 16) named a large-region address whose
+  status word fits no block: `0x0E063818` (an O4-4b `optguard=0` trial boot, which never came up) and `0x0E05A818`
+  (the first boot after flashing O5-1's 556c9d305feb2e65, during the WebServerDemo launch; the guard refused it,
+  `/gc` read 2, and the boot carried on). Same low bits, so likely one site holding an interior pointer. Not
+  reproduced in 8 further boots (plain and after a flash). The report now also prints the slot, the word and the
+  frame being walked ("the data-reference slot at ... walking the frame that returns to ..."): the next sighting
+  names the method.
 - **Baseline's throw block holds the new exception in a slot its GC map may not type (found 2026-11-30, O4-1a).** An
   implicit throw (`throwImplicit`, and `throwStored`'s CAPTURE_TRACE call) resets the operand stack to 0 and pushes
   the exception there, but the reference map at those calls is the BYTECODE's state at that bci, so slot 0 is a

@@ -244,6 +244,7 @@ final class StackRoots implements Uninterruptible
                 if (FrameMaps.site(ma, FrameMaps.fStart, ret))
                 {
                     mapped += 1L;
+                    walkRet = ret;
                     markMapped(sp);
                     calleeSaved(ma, FrameMaps.fStart, ret, sp, fs);
                 }
@@ -284,6 +285,10 @@ final class StackRoots implements Uninterruptible
      * the innermost frame out, so every frame sees its own values where the frames inside it left them.
      */
     private static long[] regLoc = new long[10];
+    /** The return address of the mapped frame being scanned, for the FALSE BLOCK BASE slot report. */
+    private static long walkRet;
+    /** Set once that report has printed (one per boot, as markBlock's own). */
+    private static int falseSlotSeen;
     static long regsTyped;                                  // callee-saved values the register maps named
     static long regsLost;                                   // ... at an unknown location (scanned conservatively)
 
@@ -471,7 +476,20 @@ final class StackRoots implements Uninterruptible
             if (w != 0L)
             {
                 refs += 1L;
+                long before = VMGc.falseBases;
                 VMGc.markRoot(w - 16L);                     // a data reference: the block is one header earlier
+                if (VMGc.falseBases != before && falseSlotSeen == 0)
+                {
+                    // markBlock refused the block and printed the address; name where the word came from.
+                    falseSlotSeen = 1;
+                    Uart.write(Magic.bytes("  the data-reference slot at "));
+                    printHex(a);
+                    Uart.write(Magic.bytes(" held "));
+                    printHex(w);
+                    Uart.write(Magic.bytes(", walking the frame that returns to "));
+                    StackTrace.printFrameAt(Address.fromLong(walkRet - 4L));
+                    Uart.putc(0x0A);
+                }
             }
         }
     }
