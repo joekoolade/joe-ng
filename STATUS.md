@@ -4,6 +4,32 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O5-1: IMPLICIT NULL CHECKS (2026-12-03).** After the secondaries are released (the Pi's spin table is in page
+  0), `VMScheduler.unmapNullPage` clears page 0's L3 entry and flushes every core's TLB (`tlbi vmalle1is`, new
+  encoding, bit-exact test). The first 2 MiB block is split into 4 KiB pages when the tables are BUILT, MMU off
+  (`buildPageTables` on the Pi, `VirtPrelude` on virt), because a live block -> table change needs
+  break-before-make and the image's first 1.5 MiB is in that block; pages 16..511 carry the contiguous hint. The
+  opt tier's null check is now a `CBZ` to an out-of-line throw block placed at the END of the body (`coldGuard`), so
+  the hot path falls through. `A64Emit` drops the `CBZ` when the fall-through block is next and starts with a
+  load/store through the same register at an offset below 4096, verifies the emitted word, and records (access
+  word, throw block word). The pairs ride after the body's GC map in its heap int[] (`count`, `IMPLICIT_MARK`), so
+  they live and die with the map. `throwFromFault` takes a same-EL data abort with FAR < 4096 whose ELR is in such a
+  table (`VM.implicitNullAt`) and rewrites the saved ELR to the throw block, which the stub restores and ERETs into:
+  HotSpot's implicit exception table, with the continuation being the existing NPE block, so its GC map, bci and
+  handler edges are reused as they were. A check that does not fit (an invoke receiver) stays an explicit `CBZ`.
+  `optnull=0` keeps page 0 mapped and the checks explicit; `/threads` adds two rows (checks left to the access,
+  faults resumed as an NPE).
+  - New `ImplicitNullProbe` (regress list): getfield, putfield, volatile read, arraylength, array element, a call
+    on a null receiver and a chained read, each hot (40000 calls) then handed a null; a handler in the same method
+    that must see the locals live at the fault; a catch inside a running loop (every 7th element null, 50 rounds);
+    the trace as the host prints it. virt: passes at default, `opthot=30000` (15 checks implicit, 458 traps -- the
+    exact count the probe causes) and `optnull=0`. The 30 probes pass at default and under `opthot=100` (2,323
+    recompiles, 10,823 implicit checks, 458 traps); `make test` 0 failures.
+  - **Pi, same session, 3 boots each, two FrameBench runs per boot:** the split table and page-0 unmap boot on
+    hardware; 120 checks implicit, 0 faults taken. Pass 2 total implicit (556c9d305feb2e65) 393.5 / 394.2 / 394.8 ms
+    vs `optnull=0` (599965f0d2737ced) 416.9 / 418.6 / 423.8 -- about 6% faster; fib 49.3-57.3 vs 57.2. Both arms
+    include the throw block moving out of line; only the implicit arm drops the compare. Recompile time 636-668 vs
+    508-668 (no difference).
 - **O4-6: BACKGROUND COMPILATION (2026-12-03).** A Baseline counter that runs out (`OptJit.hot`) no longer
   recompiles on the caller's thread: it queues the counter cell in a 256-entry ring (two kernel semaphores, one as
   the queue's mutex and one counting cells) and returns, so the activation and every call until the install stay

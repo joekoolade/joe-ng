@@ -187,12 +187,12 @@ Constraints that hold across all phases:
   (3) The registry (`rgTab.buf`), TIB slots and baked BLs still name the Baseline entry and pay its B; only the lazy
   holders are redirected. (4) A recompiled method keeps its Baseline body's code alive; nothing frees either.
 
-- **Opt-tier candidates after O4-5 (2026-12-02; background compilation taken first).** In value order:
-  (1) **O5 implicit null checks** -- leave page 0 unmapped and map the faulting PC to a bci in the data-abort
-  handler, throwing `NullPointerException`; removes the explicit test before every field access and call in opt code.
-  (2) **Deopt** -- framestates, a bci -> PC map, rebuilding Baseline frames; lets CHA drop the dispatch arm and
-  speculate past it, and is what OSR stands on. (3) **OSR** -- enter opt code at a loop header from a running
-  Baseline frame (long-running `main` loops). (4) **CHA query scan** -- `ChaDeps.overriddenBelow` scans every
+- **Opt-tier candidates after O4-5 (2026-12-02; background compilation and implicit null checks (O5-1) taken
+  first).** In value order: (1) **Implicit receiver checks** -- O5-1 leaves an invoke's receiver check explicit
+  (the block after it does not start with a load through the receiver, so `implicitFits` declines it). (2)
+  **Deopt** -- framestates, a bci -> PC map, rebuilding Baseline frames; lets CHA drop the dispatch arm and speculate
+  past it, and is what OSR stands on. (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
+  (long-running `main` loops). (4) **CHA query scan** -- `ChaDeps.overriddenBelow` scans every
   registered class (3.4 ms per Pi FrameBench boot); a per-class subclass list removes it. (5) **Cross-core patch
   visibility** -- a patch point (O4-5) or entry patch (O4-2b) reaches another core at its next context
   synchronization; HotSpot does a handshake.

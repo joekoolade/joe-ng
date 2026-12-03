@@ -1,0 +1,15 @@
+warm 479272005259999
+getfield java.lang.NullPointerException
+putfield java.lang.NullPointerException
+volatile java.lang.NullPointerException
+arraylength java.lang.NullPointerException
+element java.lang.NullPointerException
+receiver java.lang.NullPointerException
+chained java.lang.NullPointerException
+still works 3 3 4
+handler 223003
+loop 10991085000450
+trace java.lang.NullPointerException
+  ImplicitNullProbe.nextV:77
+  ImplicitNullProbe.main:187
+ImplicitNullProbe done

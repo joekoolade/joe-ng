@@ -278,6 +278,8 @@ public final class MetalStats
         "... hot bodies the caller compiled instead (the queue was full)",
         "... ms from queued to installed, summed",
         "... the longest wait (ms)",
+        "null checks left to the access (page 0 unmapped; a fault there throws)",
+        "... faults resumed as a NullPointerException",
     };
 
     public static final String[] NET_NAMES = {

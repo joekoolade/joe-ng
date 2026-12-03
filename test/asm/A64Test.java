@@ -85,6 +85,8 @@ public final class A64Test
         T.eqWord("MSR CPACR_EL1,x0", 0xD5181040, A64.msr(A64.CPACR_EL1, 0));
         T.eqWord("ERET",             0xD69F03E0, A64.eret());
         T.eqWord("HVC #0",           0xD4000002, asm.A64Enc.hvc0());
+        T.eqWord("TLBI VMALLE1",     0xD508871F, asm.A64Enc.tlbiVmalle1());     // ARM ARM: SYS #0, C8, C7, #0
+        T.eqWord("TLBI VMALLE1IS",   0xD508831F, asm.A64Enc.tlbiVmalle1is());   // ARM ARM: SYS #0, C8, C3, #0
         // generic timer: physical (the Pi) and virtual (QEMU virt) -- ARM ARM D23.8 encodings, as objdump prints them
         T.eqWord("MRS x0,CNTPCT_EL0",    0xD53BE020, asm.A64Enc.mrs(0, asm.A64Enc.CNTPCT_EL0));
         T.eqWord("MSR CNTP_CTL_EL0,x0",  0xD51BE220, asm.A64Enc.msr(asm.A64Enc.CNTP_CTL_EL0, 0));

@@ -175,12 +175,75 @@ public final class VMScheduler implements Uninterruptible
             while (j < 512)
             {
                 long a = ((long) i << 30) + ((long) j << 21);   // i*1GiB + j*2MiB (block base, 2MiB aligned)
-                l2.plus(j * 8L).store(Magic.call2(pageBlockAddr, a, 0L));   // the board's map for this block
+                long d = Magic.call2(pageBlockAddr, a, 0L);     // the board's map for this block
+                if (a == 0L && (d & 3L) == 1L)
+                {
+                    d = nullBlockPages(d);                      // O5-1: the block null points into, in 4 KiB pages
+                }
+                l2.plus(j * 8L).store(d);
                 j = j + 1;
             }
             i = i + 1;
         }
         Magic.dsb();                                       // tables visible to every core's table walk
+    }
+
+    /**
+     * O5-1: the 2 MiB block at virtual 0 (descriptor {@code block}) as an L3 table of 512 pages with the same output
+     * and attributes, at {@link VM#PT_NULL_L3}; answers the table descriptor. Built before any core's MMU is on (on
+     * QEMU virt, {@code writer.VirtPrelude} built the same one), because turning a live block into a table needs
+     * break-before-make, and the image's first 1.5 MiB is in this block. Page 0 starts mapped -- the Pi's spin table
+     * is in it -- and {@link #unmapNullPage} takes it away later: a valid page made invalid needs no break. Pages
+     * 16..511 carry the contiguous hint, so the image's pages cost a TLB entry per 64 KiB, not per page.
+     */
+    static long nullBlockPages(long block)
+    {
+        Address l3 = Address.fromLong(PT_NULL_L3);
+        long out = block & 0x0000_FFFF_FFE0_0000L;
+        long attrs = (block & 0xFFF0_0000_0000_0FFCL) | 3L;
+        int k = 0;
+        while (k < 512)
+        {
+            long page = (out + ((long) k << 12)) | attrs;
+            if (k >= 16)
+            {
+                page = page | CONTIGUOUS;
+            }
+            l3.plus(k * 8L).store(page);
+            k = k + 1;
+        }
+        return Board.phys(PT_NULL_L3) | 3L;
+    }
+
+    /** The descriptor's contiguous hint (bit 52): 16 adjacent, aligned, alike entries may share one TLB entry. */
+    static final long CONTIGUOUS = 1L << 52;
+
+    /**
+     * O5-1: unmap page 0, so a load or store through null at an offset below 4 KiB faults on every core and the
+     * optimizing tier can leave its null checks to the access ({@code A64Select.nullPage}). False when the block at 0
+     * is not the L3 table {@link #nullBlockPages} built. Run after the secondaries are released (the Pi's spin
+     * table is in page 0) and before any compile relies on it; a valid entry made invalid needs only the TLBI.
+     */
+    static boolean unmapNullPage()
+    {
+        long l2e = Address.fromLong(PT_BASE + 0x1000L).loadLong();
+        if (l2e != (Board.phys(PT_NULL_L3) | 3L))
+        {
+            return false;
+        }
+        Address.fromLong(PT_NULL_L3).store(0L);
+        Magic.dsb();                                       // the table write is visible to every walker ...
+        long raw = Heap.allocCode(64).toLong();
+        Heap.pinCodeAt(Address.fromLong(raw));
+        long stub = (raw + (long) ObjectModel.HEADER_SIZE + 0xFL) & ~0xFL;
+        Address at = Address.fromLong(stub);
+        at.store(A64Enc.tlbiVmalle1is());                  // ... before every core forgets page 0's translation
+        at.plus(4L).store(A64Enc.dsb());
+        at.plus(8L).store(A64Enc.isb());
+        at.plus(12L).store(A64Enc.ret());
+        Heap.publishCode(at, at.plus(16L));
+        Magic.call2(stub, 0L, 0L);
+        return true;
     }
 
     /**
