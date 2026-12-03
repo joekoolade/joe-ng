@@ -416,6 +416,10 @@ public final class VMStats
         i = put(arr, len, i, (long) OptJit.trapSites);                     // O5-2: deoptimization traps installed
         i = put(arr, len, i, Deopt.traps);                                 // ... taken
         i = put(arr, len, i, Deopt.resumeCompiles);                        // ... resume bodies compiled
+        i = put(arr, len, i, (long) compiler.opt.Inliner.trapArms);        // O5-2 D2: speculations failing to a trap
+        i = put(arr, len, i, Deopt.classTraps);                            // ... taken at a profile guard
+        i = put(arr, len, i, Deopt.chaTraps);                              // ... taken at a broken CHA patch point
+        i = put(arr, len, i, (long) OptJit.notEntrant);                    // ... bodies made not entrant
         return (long) i;
     }
 

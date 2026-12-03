@@ -896,6 +896,11 @@ class MetalSymbols implements Symbols
         return Deopt.period > 0 ? Deopt.cell : 0L;
     }
 
+    public boolean deoptGuards()
+    {
+        return Deopt.guards && Deopt.stub != 0L;
+    }
+
     public boolean captureTraces()
     {
         return true;

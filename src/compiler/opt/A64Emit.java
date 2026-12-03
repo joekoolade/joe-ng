@@ -57,9 +57,12 @@ public final class A64Emit
     /** O5-1: implicit null checks -- the word of an access whose fault means "null", and the word of the throw block
      *  the fault resumes in (resolved with the branches). */
     /** O5-2: the trap records, back to back -- per trap its BL's word, bci, local and stack counts, two words for the
-     *  resume body Deopt caches, then one entry per JVM slot (kind | 0x10 if in the frame | location << 8: the
+     *  resume body Deopt caches, a word for its reason (MState.STRESS..CHA) and the count of times it fired (Deopt
+     *  keeps it, << 8), then one entry per JVM slot (kind | 0x10 if in the frame | location << 8: the
      *  x-register, or the byte offset from sp). */
     public int[] deoptWords = new int[0];
+    /** O5-2 D2: word 0 is a NOP, so the body can be made not entrant (HotSpot's patchable verified entry). */
+    public boolean entryNop;
     public int nDeoptWords;
     public int[] implicitWord = new int[4];
     public int[] implicitTarget = new int[4];
@@ -503,6 +506,10 @@ public final class A64Emit
         blockWord = new int[maxId + 1];
         fixWord = new int[16];
         fixBlock = new int[16];
+        if (entryNop)
+        {
+            cb.emit(A64Enc.nop());                         // O5-2 D2: invalidation writes a B to Baseline over it
+        }
         if (frameSize > 0)
         {
             cb.emit(A64Enc.subImm(31, 31, frameSize));
@@ -1344,7 +1351,7 @@ public final class A64Emit
     {
         MState st = x.state;
         int n = st.kind.length;
-        int need = nDeoptWords + 6 + n;
+        int need = nDeoptWords + 7 + n;
         if (need > deoptWords.length)
         {
             int[] g = new int[need * 2];
@@ -1361,6 +1368,7 @@ public final class A64Emit
         deoptWords[at + 3] = st.nStack;
         deoptWords[at + 4] = 0;
         deoptWords[at + 5] = 0;
+        deoptWords[at + 6] = (int) x.imm;
         for (int j = 0; j < n; j++)
         {
             int e = 0;
@@ -1375,7 +1383,7 @@ public final class A64Emit
                     e = st.kind[j] | (f.loc[x.uses[st.useIdx[j]]] << 8);
                 }
             }
-            deoptWords[at + 6 + j] = e;
+            deoptWords[at + 7 + j] = e;
         }
         nDeoptWords = need;
     }

@@ -74,6 +74,7 @@ GuardInlineProbe
 ChaInlineProbe
 ImplicitNullProbe
 DeoptProbe
+DeoptGuardProbe
 InvokeGapProbe
 ThrowableStockProbe
 ConstantDescOrderProbe

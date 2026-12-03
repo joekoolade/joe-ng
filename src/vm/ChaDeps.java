@@ -21,8 +21,8 @@ import magic.Address;
  * from another declaration. Each optimizing body inlined against one carries a patch point -- a NOP in front of the
  * inlined arm -- and keeps the {@code B} to its dispatch arm here. When a class is registered whose slot breaks a
  * dependency, every patch point on it is rewritten as that branch before the class can have an instance, so a
- * frame already running the body, even in a loop, dispatches from then on (Jikes RVM's patch points; nothing is
- * deoptimized).
+ * frame already running the body, even in a loop, dispatches from then on (Jikes RVM's patch points). O5-2 D2: with
+ * guard traps on, the branch leads to a trap instead, and the body is made not entrant ({@link OptJit#invalidate}).
  *
  * <p>Everything here runs under the loader lock: compiles, recompiles and class registration all hold it. The
  * patched bodies are pinned (an installed optimizing body is never freed), so a recorded address stays code.
@@ -46,6 +46,7 @@ final class ChaDeps
     private static long[] dNop = new long[64];          // the NOP's address in an installed, pinned body
     private static int[] dBranch = new int[64];         // the B to the dispatch arm (PC-relative)
     private static boolean[] dBroken = new boolean[64];
+    private static long[] dBody = new long[64];         // O5-2 D2: the optimizing body the patch point is in
     private static int nDeps;
 
     static int installed;         // patch points installed
@@ -106,6 +107,7 @@ final class ChaDeps
             dNop[nDeps] = base + 4L * (long) oc.patchWord(i);
             dBranch[nDeps] = oc.patchBranch(i);
             dBroken[nDeps] = false;
+            dBody[nDeps] = base;
             nDeps += 1;
             installed += 1;
             if (overriddenBelow(pReg[p], pSlot[p], pDecl[p], -1))
@@ -213,6 +215,12 @@ final class ChaDeps
         }
         dBroken[i] = true;
         invalidated += 1;
+        if (Deopt.guards)
+        {
+            // O5-2 D2: the patch now leads to a trap, so the body is made not entrant (HotSpot invalidates the
+            // dependent nmethod); a frame already in it deoptimizes there, and the recompile sees the new class
+            OptJit.invalidate(dBody[i]);
+        }
     }
 
     private static void grow()
@@ -228,6 +236,7 @@ final class ChaDeps
         long[] a = new long[n];
         int[] b = new int[n];
         boolean[] x = new boolean[n];
+        long[] o = new long[n];
         for (int i = 0; i < nDeps; i++)
         {
             r[i] = dReg[i];
@@ -236,6 +245,7 @@ final class ChaDeps
             a[i] = dNop[i];
             b[i] = dBranch[i];
             x[i] = dBroken[i];
+            o[i] = dBody[i];
         }
         dReg = r;
         dSlot = s;
@@ -243,5 +253,6 @@ final class ChaDeps
         dNop = a;
         dBranch = b;
         dBroken = x;
+        dBody = o;
     }
 }
