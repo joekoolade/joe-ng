@@ -73,6 +73,7 @@ JitInlineTraceProbe
 GuardInlineProbe
 ChaInlineProbe
 ImplicitNullProbe
+DeoptProbe
 InvokeGapProbe
 ThrowableStockProbe
 ConstantDescOrderProbe

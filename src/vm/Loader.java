@@ -4488,6 +4488,65 @@ public final class Loader
         return mBuf.get(0);
     }
 
+    /**
+     * O5-2: compile a DEOPT RESUME BODY of the method whose Code attribute is at {@code code}, in the class context
+     * the caller restored: Baseline over {@code prologue} followed by the method's own bytecode. The prologue
+     * (Deopt.prologue) loads the trapped frame's values and jumps to the trap's bci; its length is a multiple of
+     * 4, so the original code's branch offsets and switch padding stand. Never opt-compiled, never counted, never
+     * registered as the method's body for linking -- only for stack traces. The entry, or 0.
+     */
+    static long compileDeopt(long code, int descOff, int isStatic, byte[] prologue)
+    {
+        if (!singleCompile)
+        {
+            return 0L;
+        }
+        checkCompileLockHeld(1);
+        allocMethodTables();
+        ClassInitializer.resetInitGuardMemo();
+        addMethod(code, ClassBytes.codeLength(code), ClassBytes.maxLocals(code), descOff, isStatic, 0);
+        boolean reuseWas = compileReuseTib;
+        boolean compilingWas = lzCompiling;
+        boolean retriedWas = lzRetried;
+        compileReuseTib = true;
+        int rcMark = Relocator.rcCount;
+        int rsMark = Relocator.rsCount;
+        lzCompiling = true;
+        lzPullN = 0;
+        lzRetried = false;
+        deoptPrologue = prologue;
+        boolean ok;
+        try
+        {
+            ok = compileOnce();
+        }
+        finally
+        {
+            deoptPrologue = null;
+            lzCompiling = compilingWas;
+            lzRetried = retriedWas;
+            compileReuseTib = reuseWas;
+        }
+        if (ok && lzPullN > 0)
+        {
+            Relocator.truncateRelocs(rcMark);
+            Relocator.rsCount = rsMark;
+            lzPullN = 0;
+            ok = false;
+        }
+        if (!ok)
+        {
+            return 0L;
+        }
+        publishEmitted();
+        Relocator.patchRelocsFrom(rcMark, rsMark);
+        LazyCompiler.registerOptBody();                 // stack traces name it; lookups find the method's first entry
+        return mBuf.get(0);
+    }
+
+    /** O5-2: set while {@link #compileDeopt} runs -- the bytecode compileMethod puts in front of the method's. */
+    private static byte[] deoptPrologue;
+
     // When set, compile() reuses the caller's already-allocated gBuild.tib (two-phase clinit) instead of rebuilding it.
     //
     // Every setter RESTORES the value it found rather than clearing it, because compiles nest: lazyCompileLocked's
@@ -5832,6 +5891,10 @@ public final class Loader
             ec[k] = u2(e + 6);
             k += 1;
         }
+        if (deoptPrologue != null)
+        {
+            return compileDeoptBody(i, es, ee, eh, ec, n, base, real, relocatable);
+        }
         if (OptJit.on != 0 || optRecompile)
         {
             // O4-1b: the optimizing tier first (optjit=1). Both passes of a two-pass compile ask it, so they agree.
@@ -5870,6 +5933,49 @@ public final class Loader
         METAL_SYMBOLS.counterCell = 0L;                 // a nested compile sets its own; Baseline read ours already
         lastBaseRead = relocatable && b.baseRead();
         return new CompileResult(b, words, ec);
+    }
+
+    /** O5-2: {@link #compileMethod} for a deopt resume body -- the prologue in front, the exception table shifted
+     *  past it, no counter cell, the reference map always built (a resume body is on a stack from its first word). */
+    private static CompileResult compileDeoptBody(int i, int[] es, int[] ee, int[] eh, int[] ec, int n, long base,
+                                                  boolean real, boolean relocatable)
+    {
+        byte[] own = extractCode(i);
+        byte[] pro = deoptPrologue;
+        int shift = pro.length;
+        byte[] code = new byte[shift + own.length];
+        int k = 0;
+        while (k < shift)
+        {
+            code[k] = pro[k];
+            k += 1;
+        }
+        k = 0;
+        while (k < own.length)
+        {
+            code[shift + k] = own[k];
+            k += 1;
+        }
+        int[] s2 = new int[n];
+        int[] e2 = new int[n];
+        int[] h2 = new int[n];
+        k = 0;
+        while (k < n)
+        {
+            s2[k] = es[k] + shift;
+            e2[k] = ee[k] + shift;
+            h2[k] = eh[k] + shift;
+            k += 1;
+        }
+        METAL_SYMBOLS.counterCell = 0L;
+        Baseline b = new Baseline(gView.bytes, gView.cp, gView.cpTag, METAL_SYMBOLS);
+        b.setRelocatable(relocatable);
+        b.setExceptionTable(s2, e2, h2, ec, n);
+        b.setGcMaps(real);
+        b.setMapNotes(false);
+        int[] words = b.compileBody(code, mDescOff[i], mStatic[i] != 0, false, mLocals[i], base, false);
+        lastBaseRead = relocatable && b.baseRead();
+        return new CompileResult(b, words, ec, shift);
     }
 
     /**
@@ -6042,7 +6148,7 @@ public final class Loader
      */
     private static long gcMapOf(int[] words, int codeLen)
     {
-        return gcMapOf(words, codeLen, null, null);
+        return gcMapOf(words, codeLen, null, null, null);
     }
 
     /**
@@ -6050,7 +6156,7 @@ public final class Loader
      * access's word, the throw block's word), their count, then {@link VM#IMPLICIT_MARK} as the array's last
      * element -- so the table lives and dies with the body's map ({@link VM#implicitNullAt} reads it).
      */
-    private static long gcMapOf(int[] words, int codeLen, int[] iw, int[] it)
+    private static long gcMapOf(int[] words, int codeLen, int[] iw, int[] it, int[] dw)
     {
         int n = words.length - codeLen;
         if (n <= 0)
@@ -6058,7 +6164,10 @@ public final class Loader
             return 0L;
         }
         int ni = iw == null ? 0 : iw.length;
-        int extra = ni > 0 ? 2 * ni + 2 : 0;
+        int nd = dw == null ? 0 : dw.length;
+        // O5-2: the trap records come first, then their length and VM.DEOPT_MARK; the implicit table always follows
+        // them (with a count of 0 if it is empty), so a reader finds both from the array's end.
+        int extra = (ni > 0 || nd > 0 ? 2 * ni + 2 : 0) + (nd > 0 ? nd + 2 : 0);
         Address m = Heap.allocArrayOld(n + extra, 4).plus(ObjectModel.ARRAY_BASE_OFFSET);
         int k = 0;
         while (k < n)
@@ -6066,7 +6175,20 @@ public final class Loader
             m.plus(k * 4L).store(words[codeLen + k]);
             k += 1;
         }
-        if (ni > 0)
+        if (nd > 0)
+        {
+            int j = 0;
+            while (j < nd)
+            {
+                m.plus((n + j) * 4L).store(dw[j]);
+                j += 1;
+            }
+            m.plus((n + nd) * 4L).store(nd);
+            m.plus((n + nd + 1) * 4L).store(VM.DEOPT_MARK);
+            n += nd + 2;
+            OptJit.trapSites += Deopt.countRecords(dw);
+        }
+        if (ni > 0 || nd > 0)
         {
             int j = 0;
             while (j < ni)
@@ -6140,7 +6262,7 @@ public final class Loader
         if (r.frameSize > 0)                            // let VM.unwind pop this JIT'd frame
         {
             VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize,
-                           gcMapOf(words, codeLen, r.implicitW, r.implicitT));
+                           gcMapOf(words, codeLen, r.implicitW, r.implicitT, r.deoptW));
         }
         int h = 0;                                      // register try/catch ranges: a throw in another JIT'd
         while (h < r.handlerCount)                      // method can unwind into this method's catch (cross-method)

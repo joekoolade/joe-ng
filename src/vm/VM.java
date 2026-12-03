@@ -2167,6 +2167,8 @@ public final class VM
         if (stopPollAddr == 0L) { long u = stopPoll(); }
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
         if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
+        if (deoptValueAddr == 0L) { long u = Deopt.value(-1); }         // a deopt prologue's value (O5-2)
+        if (deoptTrapJavaAddr == 0L) { long u = Deopt.trap(0L); }       // never reached: keeps the trap's Java side
         if (runStopAddr == 0L) { long u = VMNatives.runStop(ObjectReference.nullReference(), ObjectReference.nullReference()); }                // MetalRunExit.stop0
         if (runDefiningAddr == 0L) { long u = VMNatives.runDefining(0L); }            // MetalRunExit.defining0
         if (newNaseAddr == 0L) { long u = newNase(0L); }                // NegativeArraySizeException (newarray < 0)
@@ -2849,6 +2851,31 @@ public final class VM
         {
             compiler.opt.A64Select.nullPage = true;       // O5-1: past the secondaries' release, so page 0 can go
         }
+        DataReference od = Heap.allocData(16);
+        int odn = manifestValue(conf, flen, Magic.bytes("optdeopt"), od.toAddress(), 10);
+        int deoptN = 0;
+        int dk = 0;
+        while (dk < odn)
+        {
+            int c = od.toAddress().plus(dk).loadUnsignedByte();
+            if (c >= 0x30 && c <= 0x39)
+            {
+                deoptN = deoptN * 10 + (c - 0x30);
+            }
+            dk += 1;
+        }
+        DataReference dl = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("deoptlog"), dl.toAddress(), 8) > 0 && dl.loadUnsignedByte() == 0x31)
+        {
+            Deopt.log = true;
+        }
+        Deopt.init(deoptN);                               // O5-2: the trap stub; optdeopt=N traps every Nth call
+        if (deoptN > 0)
+        {
+            Uart.write(Magic.bytes("optdeopt "));
+            printDec(deoptN);
+            Uart.putc(0x0A);
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {
@@ -3115,6 +3142,54 @@ public final class VM
 
     /** O5-1: the last element of a JIT map array that carries an implicit null-check table ({@code Loader.gcMapOf}). */
     static final int IMPLICIT_MARK = 0x4E554C4C;
+    /** O5-2: ends a body's trap records in its map array, ahead of the implicit table (Loader.gcMapOf). */
+    static final int DEOPT_MARK = 0x44454F50;
+    /** O5-2: the code start of the body {@link #deoptRecordAt}'s last answer is in. */
+    static long deoptRecordStart;
+
+    /** O5-2: the address of the trap record whose BL is at {@code pc}, or 0. */
+    static long deoptRecordAt(long pc)
+    {
+        long i = jitIndex(pc);
+        if (i < 0L)
+        {
+            return 0L;
+        }
+        long start = jitLocalTable.plus(i * 24L).loadLong();
+        long m = jitLocalTable.plus(i * 24L + 16L).loadLong();
+        if (m <= 0L)
+        {
+            return 0L;
+        }
+        Address map = Address.fromLong(m);
+        long len = Address.fromLong(m - (long) ObjectModel.ARRAY_BASE_OFFSET + (long) ObjectModel.ARRAY_LENGTH_OFFSET)
+                       .loadLong() & 0xFFFF_FFFFL;
+        if (len < 4L || map.plus((len - 1L) * 4L).loadInt() != IMPLICIT_MARK)
+        {
+            return 0L;
+        }
+        long ni = map.plus((len - 2L) * 4L).loadInt();
+        long tail = len - 2L - 2L * ni;
+        if (tail < 2L || map.plus((tail - 1L) * 4L).loadInt() != DEOPT_MARK)
+        {
+            return 0L;
+        }
+        long nd = map.plus((tail - 2L) * 4L).loadInt();
+        long k = tail - 2L - nd;
+        long end = tail - 2L;
+        long w = (pc - start) >> 2;
+        while (k + 6L <= end)
+        {
+            Address r = map.plus(k * 4L);
+            if (r.loadInt() == w)
+            {
+                deoptRecordStart = start;
+                return r.toLong();
+            }
+            k += 6L + r.plus(8L).loadInt() + r.plus(12L).loadInt();
+        }
+        return 0L;
+    }
 
     /** O5-1: faults resumed in an optimizing body's throw block (each a NullPointerException thrown there). */
     static long implicitNullTraps;
@@ -4667,6 +4742,8 @@ public final class VM
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)
     static long optHotAddr;            // OptJit.hot(J)V — a Baseline body's hotness counter reached zero (O4-2)
+    static long deoptValueAddr;        // Deopt.value(I)J — a deopt resume body's captured value (O5-2)
+    static long deoptTrapJavaAddr;     // Deopt.trap(J)J — the trap stub's call (O5-2)
     static long runStopAddr;           // VMNatives.runStop(Lmagic/ObjectReference;Lmagic/ObjectReference;)J — MetalRunExit.stop0(Thread, Throwable)
     static long runDefiningAddr;       // VMNatives.runDefining(J)J — MetalRunExit.defining0(boolean)
     static long newAseAddr;            // VM.newAse(J)J   — a java/lang/ArrayStoreException (aastore mismatch)

@@ -280,6 +280,9 @@ public final class MetalStats
         "... the longest wait (ms)",
         "null checks left to the access (page 0 unmapped; a fault there throws)",
         "... faults resumed as a NullPointerException",
+        "deoptimization traps installed in optimized code",
+        "... traps taken (each resumed in a Baseline body)",
+        "... resume bodies compiled (one per trap site)",
     };
 
     public static final String[] NET_NAMES = {

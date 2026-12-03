@@ -142,6 +142,10 @@ public interface Symbols
     int YIELDPOINT = 68;        // vm/VMScheduler.yieldpoint()V
     // O4-2: a Baseline body's hotness counter reached zero (Baseline.emitHotCount): x0 = its counter cell.
     int OPT_HOT = 69;           // vm/OptJit.hot(J)V
+    // O5-2: a deopt resume body's prologue fetches captured value x0 of this task (Baseline.DEOPT_OP).
+    int DEOPT_VALUE = 70;       // vm/Deopt.value(I)J
+    // O5-2: an optimizing-tier trap's BL target -- the generated stub that saves x0..x30 and calls Deopt.trap.
+    int DEOPT_TRAP = 71;        // VM.deoptTrapAddr (generated at boot, not a Java method)
 
     /**
      * The yieldpoint request word (frames/GC arc S3): one byte per core, nonzero while that core is asked to
@@ -497,6 +501,12 @@ public interface Symbols
      * in every framed method's prologue and at every loop header, except in a class that implements
      * {@code magic/Uninterruptible}.
      */
+    /** O5-2: the {@code optdeopt=N} countdown cell the optimizing tier decrements before each call (0: off). */
+    default long deoptCountdownCell()
+    {
+        return 0L;
+    }
+
     default long yieldCellAddr()
     {
         return 0L;

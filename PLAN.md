@@ -5288,7 +5288,34 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   - **O5-1 DONE: implicit null checks** (`VMScheduler.unmapNullPage`, `A64Emit.implicitAt`, `VM.implicitNullAt`):
     page 0 unmapped after SMP start, a null check fused into the access it guards, and a fault at a recorded PC
     resumed in the body's out-of-line NPE block; `optnull=0` keeps them explicit. Pi FrameBench pass 2 -6%.
-  - **Later (BACKLOG.md "Opt-tier candidates after O4-5"): deopt (CHA without the dispatch arm, speculation past it), OSR for long-running loops.**
+  - **O5-2 deoptimization (decided 2026-12-03; D1 DONE: mechanism + `optdeopt=N`, Pi-validated).** HotSpot's uncommon trap, resumed in Baseline the
+    way Jikes RVM's OSR resumes in its baseline compiler.
+    - **Trap.** A `TRAP` MInstr ends a cold block: `bl` to the VM's trap stub, with the bytecode state as uses that
+      may sit in ANY register or spill slot (the stub saves all of x0..x30 first, so a trap costs the allocator only
+      the live ranges). A spilled state value is not reloaded: the allocator records its slot instead, and
+      SlotLiveness counts the trap as reading it, so the trap's GC map types it. The trap is a GC map site (the
+      walk types the opt frame at it) and makes the body non-leaf.
+    - **Record.** Per trap: word, bci, locals and stack count, and per JVM slot its kind (I J F D A, or dead) and
+      where it is (x-register, or sp offset). The records ride after the GC map in the heap int[] with their own
+      mark, as O5-1's implicit table does. Single frame always: an inlined body is a leaf (no call, poll,
+      allocation or throw), so a trap is never inside one.
+    - **Resume.** `Deopt.trap` (Java, called from the stub, whose frame is a new stub kind scanned conservatively,
+      pinning what the registers name): allocate the holder, then copy the values in (refs read after the last
+      allocation, so a minor collection that moved a spilled reference has already updated it). Compile a one-off
+      Baseline body S of the same method from `prologue ++ original code`: the prologue fetches each value with the
+      pseudo-op `impdep1 kind k` (a helper call reading the task's holder), stores the locals, pushes the stack,
+      and `goto_w`s the trap's bci. Padded to a multiple of 4, so branch offsets and switch alignment are
+      unchanged; the exception table and bci map are shifted by its length. Then pop the opt frame as the
+      unwinder does (`restoreSaved` gives the caller's x19..x28, LR from [sp]) and branch to S with zeroed
+      argument registers. S returns to the opt frame's caller.
+    - **Declined** (no trap, the old path stays): synchronized methods, methods with monitorenter, and any state
+      holding an unboxed kind (W, O, R).
+    - **Increments.** D1: the mechanism, with `optdeopt=N` (HotSpot's DeoptimizeALot): a countdown before every
+      eligible call traps on every Nth crossing, so every call site's state is exercised under `opthot=100`. D2:
+      CHA patch points and profile guards branch to a trap instead of a dispatch arm, with a recompile policy
+      (a trapping body is made not entrant, and a site that keeps trapping is compiled without the speculation).
+      D3: OSR -- the same state description, in the other direction.
+  - **Later (BACKLOG.md "Opt-tier candidates after O4-5"): OSR for long-running loops (D3 above).**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like
