@@ -20,6 +20,9 @@ the item leaves this list; new findings that are not fixed on the spot come here
   stops only when the call returns. While such a stop is PENDING, every poll in every run calls into the VM (~30-38
   cycles per loop pass on the Pi, against 1-2 with none pending): a per-task flag the poll could read inline would
   remove that, if a run left blocked like this ever matters.
+- **A `/run` longer than ~30 s returns a truncated HTTP response (2026-12-03):** the program runs to the end and the
+  /run page shows the full output, but the streamed reply to the uploading client stops early (seen with FrameBench
+  under `optdeopt=5`, 38 s: the reply ended after ~31 s). Not measured further.
 - **A `/run` thread other than main that calls `System.exit` ends only itself (2026-11-14):** main carries on to its
   own end; the run reports the exit. There is no safe way to stop main from another thread.
 
@@ -198,8 +201,10 @@ Constraints that hold across all phases:
 - **Opt-tier candidates after O4-5 (2026-12-02; background compilation and implicit null checks (O5-1) taken
   first).** In value order: (1) **Implicit receiver checks** -- O5-1 leaves an invoke's receiver check explicit
   (the block after it does not start with a load through the receiver, so `implicitFits` declines it). (2)
-  **Deopt** -- framestates, a bci -> PC map, rebuilding Baseline frames; lets CHA drop the dispatch arm and speculate
-  past it, and is what OSR stands on. (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
+  **Deopt D2** -- the mechanism is in (O5-2 D1, `optdeopt=N`); next, CHA patch points and profile guards branch to a
+  trap instead of a dispatch arm, with a recompile policy (a trapping body made not entrant; a site that keeps
+  trapping compiled without the speculation). Open from D1: resume bodies are pinned for ever (one per trap site
+  hit), and monitors/unboxed state are declined. (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
   (long-running `main` loops). (4) **CHA query scan** -- `ChaDeps.overriddenBelow` scans every
   registered class (3.4 ms per Pi FrameBench boot); a per-class subclass list removes it. (5) **Cross-core patch
   visibility** -- a patch point (O4-5) or entry patch (O4-2b) reaches another core at its next context

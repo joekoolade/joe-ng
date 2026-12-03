@@ -603,7 +603,7 @@ final class VMUnwind
      * set is bits 16..25 of the GC map's header word 9 (x19..x28; a Baseline map's word 9 is its out-args count,
      * below 0x10000), stored in register order in the frame's top words.
      */
-    private static void restoreSaved(Address pc, Address sp, long fs, Address regs)
+    static void restoreSaved(Address pc, Address sp, long fs, Address regs)
     {
         long ma = VM.gcMapAt(pc);
         if (ma <= 0L)

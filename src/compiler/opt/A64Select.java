@@ -125,6 +125,8 @@ public final class A64Select
                                              //   dependency rewrites the NOP as B targets[0] (the dispatch arm)
     public static final int CALLR = 73;      // a dispatch through the target in the LAST use (0: resolve late, as
                                              //   Baseline's null slot -- virtualSite + VIRTUAL_RESOLVE); aux = cp     // emitter-only: store the used callee-saved registers (a save edge, O2-3)
+    public static final int TRAP = 75;       // O5-2 term: deoptimize -- BL the trap stub; uses = the bytecode state's
+                                             //   values, read wherever they are (MInstr.state says which is which)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -173,6 +175,18 @@ public final class A64Select
     private boolean captureTraces;
     /** An instance-synchronized method on the board: the implicit monitor (Baseline's emitSyncEnter/Exit). */
     private boolean sync;
+    /** O5-2: the {@code optdeopt=N} countdown cell (0: off), and whether this method may trap at all. */
+    private long deoptCell;
+    private boolean deoptOk;
+    /** O5-2: set for a body selected to be INLINED: no traps, since a trap there would resume the callee's bytecode
+     *  in the caller's frame (the single-frame rule: an inlined body never deoptimizes). */
+    public boolean noTraps;
+    /** O5-2: the traps this selection made, and how many it dropped (a state value with no code of its own). */
+    private MInstr[] traps = new MInstr[4];
+    private MBlock[] trapBlocks = new MBlock[4];
+    private MBlock[] trapConts = new MBlock[4];
+    private int nTraps;
+    public int trapsDropped;
 
     public A64Select(Graph g, Symbols syms, boolean uninterruptible)
     {
@@ -281,6 +295,10 @@ public final class A64Select
                     one(x);
                 }
             }
+        }
+        if (nTraps > 0)
+        {
+            checkTraps();
         }
         f.nHomes = f.nSlots;
         f.handlerOf = new MBlock[g.exCount];
@@ -548,6 +566,206 @@ public final class A64Select
         cur = ok;
     }
 
+    // ----- O5-2: deoptimization traps ----------------------------------------------------------------------------
+
+    /** Whether the method takes a monitor in its bytecode (a trap there would leave Baseline a lock it never took). */
+    private boolean hasMonitors()
+    {
+        for (int b = 0; b < g.nBlocks; b++)
+        {
+            Block blk = g.blocks[b];
+            for (int i = 0; i < blk.nCode; i++)
+            {
+                if (blk.code[i].op == Op.MONITORENTER || blk.code[i].op == Op.MONITOREXIT)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code optdeopt=N} (HotSpot's DeoptimizeALot): before invoke {@code x}, count the shared cell down and trap
+     * when it reaches zero, to re-execute the invoke in a Baseline body -- so every call site's state is exercised.
+     * The trap block is appended to the layout, as a cold throw block is; Deopt.trap sets the cell back to N.
+     */
+    private void deoptCountdown(Instr x)
+    {
+        int[][] uses = new int[1][];
+        MState st = mstate(x.state, uses);
+        if (st == null)
+        {
+            return;
+        }
+        int a = temp();
+        MInstr l = emit(LIMM, a, null, x);
+        l.imm = deoptCell;
+        int t = temp();
+        MInstr ld = emit(LDRX, t, new int[] { a }, x);
+        ld.imm = 0L;
+        int one = temp();
+        MInstr c1 = emit(LIMM, one, null, x);
+        c1.imm = 1L;
+        int t2 = temp();
+        emit(SUB, t2, new int[] { t, one }, x);
+        MInstr sx = emit(STRX, -1, new int[] { a, t2 }, x);
+        sx.imm = 0L;
+        MInstr br = emit(CBZ, -1, new int[] { t2 }, x);
+        MBlock from = cur;
+        MBlock ok = subBlock(from);
+        MBlock trp = f.newBlock();
+        moveSuccs(from, ok);
+        br.term = true;
+        br.targets = new MBlock[] { trp, ok };
+        from.link(ok);
+        from.link(trp);
+        cur = trp;
+        MInstr tr = emit(TRAP, -1, uses[0], x);
+        tr.term = true;
+        tr.state = st;
+        nonLeaf = true;                                      // the trap is a BL: the frame saves its link register
+        if (nTraps == traps.length)
+        {
+            MInstr[] gt = new MInstr[nTraps * 2];
+            MBlock[] gb = new MBlock[nTraps * 2];
+            MBlock[] gc = new MBlock[nTraps * 2];
+            for (int i = 0; i < nTraps; i++)
+            {
+                gt[i] = traps[i];
+                gb[i] = trapBlocks[i];
+                gc[i] = trapConts[i];
+            }
+            traps = gt;
+            trapBlocks = gb;
+            trapConts = gc;
+        }
+        traps[nTraps] = tr;
+        trapBlocks[nTraps] = trp;
+        trapConts[nTraps] = ok;
+        nTraps += 1;
+        cur = ok;
+    }
+
+    /** {@code s} as a trap's state, its distinct value registers in {@code uses[0]}; null when a value has a kind a
+     *  Baseline frame cannot be given back (an unboxed Address, Word or data reference). */
+    private MState mstate(FrameState s, int[][] uses)
+    {
+        if (s == null)
+        {
+            return null;
+        }
+        int nl = s.locals.length;
+        int ns = s.stack.length;
+        MState st = new MState(s.bci, nl, ns);
+        int[] u = new int[nl + ns];
+        int nu = 0;
+        for (int j = 0; j < nl + ns; j++)
+        {
+            Instr v = Instr.resolve(j < nl ? s.locals[j] : s.stack[j - nl]);
+            if (v == null || v.removed)
+            {
+                continue;
+            }
+            int k = v.kind;
+            byte dk;
+            if (k == Kind.I)
+            {
+                dk = compiler.Baseline.DEOPT_I;
+            }
+            else if (k == Kind.J)
+            {
+                dk = compiler.Baseline.DEOPT_J;
+            }
+            else if (k == Kind.F)
+            {
+                dk = compiler.Baseline.DEOPT_F;
+            }
+            else if (k == Kind.D)
+            {
+                dk = compiler.Baseline.DEOPT_D;
+            }
+            else if (k == Kind.A)
+            {
+                dk = compiler.Baseline.DEOPT_A;
+            }
+            else if (k == Kind.W || k == Kind.O || k == Kind.R)
+            {
+                return null;
+            }
+            else
+            {
+                continue;                                    // undefined here (TOP), or a long's second slot
+            }
+            int vr = vreg[v.id];
+            int at = -1;
+            for (int i = 0; i < nu; i++)
+            {
+                if (u[i] == vr)
+                {
+                    at = i;
+                }
+            }
+            if (at < 0)
+            {
+                at = nu;
+                u[nu] = vr;
+                nu += 1;
+            }
+            st.kind[j] = dk;
+            st.useIdx[j] = at;
+        }
+        int[] r = new int[nu];
+        for (int i = 0; i < nu; i++)
+        {
+            r[i] = u[i];
+        }
+        uses[0] = r;
+        return st;
+    }
+
+    /**
+     * A trap's value must have been computed by code: a value the selection folded away (a compare that became a
+     * branch's condition) has a register nothing defines. Such a trap is dropped -- its block jumps on to the
+     * invoke -- which only ever costs a stress run one trap site.
+     */
+    private void checkTraps()
+    {
+        boolean[] defined = new boolean[f.nV];
+        for (int b = 0; b < f.nBlocks; b++)
+        {
+            MBlock blk = f.blocks[b];
+            for (int i = 0; i < blk.n; i++)
+            {
+                int[] d = blk.code[i].defs;
+                for (int k = 0; k < d.length; k++)
+                {
+                    defined[d[k]] = true;
+                }
+            }
+        }
+        for (int t = 0; t < nTraps; t++)
+        {
+            int[] u = traps[t].uses;
+            boolean ok = true;
+            for (int k = 0; k < u.length; k++)
+            {
+                if (!defined[u[k]])
+                {
+                    ok = false;
+                }
+            }
+            if (!ok)
+            {
+                MBlock trp = trapBlocks[t];
+                trp.remove(trp.n - 1);
+                trp.add(MInstr.jump(trapConts[t]));
+                trp.link(trapConts[t]);
+                trapsDropped += 1;
+            }
+        }
+    }
+
     /** Baseline's boundsCheck: null, then an index not below the length (unsigned, so a negative one too) throws
      *  ArrayIndexOutOfBoundsException naming both. */
     private void boundsCheck(int arr, int index, Instr x)
@@ -742,6 +960,8 @@ public final class A64Select
         {
             nonLeaf = true;                                  // Baseline's leaf decision, so the polls and LR match
         }
+        deoptCell = checks && !uninterruptible && !g.isSynchronized && !noTraps ? syms.deoptCountdownCell() : 0L;
+        deoptOk = deoptCell != 0L && !hasMonitors();
         if (g.isSynchronized && checks)
         {
             if (g.isStatic)
@@ -1305,6 +1525,10 @@ public final class A64Select
             int mh = syms.mathIntrinsicId(cp);
             emit(mh == compiler.Intrinsics.SMULH ? SMULH : UMULH, d, new int[] { v(x.in[0]), v(x.in[1]) }, x);
             return;
+        }
+        if (deoptOk)
+        {
+            deoptCountdown(x);                               // O5-2 optdeopt=N: re-execute this invoke in Baseline
         }
         if ((x.aux2 == 0xB6 && !syms.isDesiredAssertionStatus(cp)) || x.aux2 == 0xB9)
         {

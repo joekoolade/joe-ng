@@ -39,8 +39,16 @@ final class CompileResult
     final compiler.opt.OptCompiler.InlineRanges inline;   // O4-3a: what the optimizing tier inlined, or null
     final int[] implicitW;    // O5-1: implicit null checks -- an access's word ...
     final int[] implicitT;    // ... and the throw block's a fault there resumes in (empty for Baseline)
+    final int[] deoptW;       // O5-2: the optimizing tier's trap records (A64Emit.deoptWords), empty for Baseline
 
     CompileResult(Baseline b, int[] words, int[] catchCp)
+    {
+        this(b, words, catchCp, 0);
+    }
+
+    /** A Baseline body whose bytecode had {@code bciShift} bytes put in front of the method's own (a deopt resume
+     *  body, O5-2): its line table reads the method's bcis, so the map is shifted back by that much. */
+    CompileResult(Baseline b, int[] words, int[] catchCp, int bciShift)
     {
         this.words = words;
         this.frameSize = b.frameSize();
@@ -60,12 +68,13 @@ final class CompileResult
             this.catchCp[h] = catchCp[h];
             h += 1;
         }
-        this.bcToWord = b.bcToWord();
+        this.bcToWord = shifted(b.bcToWord(), bciShift);
         this.mapInputs = b.mapInputs();
         this.pcBci = null;
         this.inline = null;
         this.implicitW = new int[0];
         this.implicitT = new int[0];
+        this.deoptW = new int[0];
     }
 
     /** O4-1b: an optimizing-tier body ({@link OptJit}). Its map is always built (never deferred: LazyMaps rebuilds a
@@ -102,5 +111,24 @@ final class CompileResult
             this.implicitW[k] = oc.implicitWord(k);
             this.implicitT[k] = oc.implicitTarget(k);
         }
+        this.deoptW = oc.deoptWords();
+    }
+
+    /** {@code bcToWord} for the bytecode after the first {@code shift} bytes, indexed from 0. */
+    private static int[] shifted(int[] bcToWord, int shift)
+    {
+        if (shift == 0 || bcToWord == null)
+        {
+            return bcToWord;
+        }
+        int n = bcToWord.length - shift;
+        int[] r = new int[n < 0 ? 0 : n];
+        int k = 0;
+        while (k < r.length)
+        {
+            r[k] = bcToWord[k + shift];
+            k += 1;
+        }
+        return r;
     }
 }

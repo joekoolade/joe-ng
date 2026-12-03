@@ -68,6 +68,8 @@ public final class MInstr
     public int site = -1;
     /** O3-2b: with {@link #site}, the bytecode offset in that site's callee. */
     public int siteBci = -1;
+    /** O5-2, a {@link A64Select#TRAP}: the bytecode state it deoptimizes to; its values are this instruction's uses. */
+    public MState state;
     /** Linear position, set by {@link Liveness}: uses read at 4*index, clobbers at +1..+2, defs written at +3. */
     public int pos;
 

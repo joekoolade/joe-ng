@@ -413,6 +413,9 @@ public final class VMStats
         i = put(arr, len, i, ticksToUs(OptJit.bgWaitMax) / 1000L);         // ... the longest, ms
         i = put(arr, len, i, (long) OptJit.implicitChecks);                // O5-1: null checks left to the access
         i = put(arr, len, i, VM.implicitNullTraps);                        // ... faults resumed as an NPE
+        i = put(arr, len, i, (long) OptJit.trapSites);                     // O5-2: deoptimization traps installed
+        i = put(arr, len, i, Deopt.traps);                                 // ... taken
+        i = put(arr, len, i, Deopt.resumeCompiles);                        // ... resume bodies compiled
         return (long) i;
     }
 

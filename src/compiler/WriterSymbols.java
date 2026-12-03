@@ -85,6 +85,7 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
         HELPER_KEY[Symbols.NEW_CCE]          = "vm/VM.newCce(Lmagic/ObjectReference;Lmagic/DataReference;)J";
         HELPER_KEY[Symbols.ARRAY_STORE_OK]   = "vm/VM.arrayStoreOk(Lmagic/ObjectReference;Lmagic/ObjectReference;)I";
         HELPER_KEY[Symbols.CAST_OK]          = "vm/VM.castOk(Lmagic/ObjectReference;Lmagic/Address;)I";
+        HELPER_KEY[Symbols.DEOPT_VALUE]      = "vm/Deopt.value(I)J";
         HELPER_KEY[Symbols.CAPTURE_TRACE]    = "vm/VMUnwind.captureTrace(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V";
     }
 

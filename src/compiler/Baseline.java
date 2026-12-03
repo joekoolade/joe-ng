@@ -804,6 +804,13 @@ public final class Baseline
         {
             return wideOp(cb, code, pos);
         }  // wide
+        else if (op == DEOPT_OP)
+        {
+            // O5-2: a deopt prologue's value -- its index as the helper's one argument, the value pushed back
+            loadConst(cb, ((code[pos + 2] & 0xFF) << 8) | (code[pos + 3] & 0xFF));
+            emitCall(cb, 1, true, false, SYM_HELPER, Symbols.DEOPT_VALUE);
+            return 4;
+        }
         else if (op == 0xC8)
         {
             int target = pos + s4(code, pos + 1);             // goto_w: a 4-byte signed offset
@@ -4998,7 +5005,7 @@ public final class Baseline
             {
                 return true;    // new/newarray/anewarray/invokevirtual/invoke{interface,dynamic}/athrow/checkcast/instanceof
             }
-            if (op == 0x72 || op == 0x73 || op == 0xC5)
+            if (op == 0x72 || op == 0x73 || op == 0xC5 || op == DEOPT_OP)
             {
                 return true;    // frem/drem emit a BL to VM.drem; multianewarray one to VM.multiNewArray.
             }                   //   Missing this, a method whose ONLY call is one of them saves no LR and
@@ -5132,6 +5139,7 @@ public final class Baseline
         if (op == 0xC6 || op == 0xC7) { return -1; }       // ifnull / ifnonnull
         if (op == 0xC9) { return 1; }                      // jsr_w
         if (op == 0xA8) { return 1; }                      // jsr
+        if (op == DEOPT_OP) { return 1; }                  // a deopt prologue's value
         return 0;                                          // nop, ret, and anything else
     }
 
@@ -5265,6 +5273,10 @@ public final class Baseline
             // but overflows mid-lowering stays wrongly classified shallow (FAIL_STACK_OVERFLOW at emit).
             int trans = 0;
             if (op == 0xC0 || op == 0xC1)                              // checkcast / instanceof: +1 (target Type)
+            {
+                trans = d + 1;
+            }
+            else if (op == DEOPT_OP)                                   // the value's index, the helper's argument
             {
                 trans = d + 1;
             }
@@ -5496,6 +5508,11 @@ public final class Baseline
             if (w == 0x84 || (w >= 0x36 && w <= 0x39) || w == 0x3A) { return -1; }   // iinc / stores
             return (w == 0x16 || w == 0x18) ? 1 : 0;
         }
+        if (op == DEOPT_OP)                                // a deopt prologue's value: wide for a long/double
+        {
+            int k = code[pos + 1] & 0xFF;
+            return k == DEOPT_J || k == DEOPT_D ? 1 : 0;
+        }
         // pushes exactly one non-wide value:
         if (op == 0x01) { return 0; }                      // aconst_null
         if (op >= 0x02 && op <= 0x08) { return 0; }        // iconst
@@ -5541,8 +5558,24 @@ public final class Baseline
         return c == 'J' || c == 'D';
     }
 
+    /**
+     * O5-2 deoptimization: the pseudo-op a deopt resume body's prologue is built from (impdep1, which no class file
+     * may contain). {@code 0xFE kind k_hi k_lo} pushes captured value {@code k} of the deoptimizing task, a value of
+     * {@code kind} (one of the DEOPT_* below), through {@link Symbols#DEOPT_VALUE}.
+     */
+    public static final int DEOPT_OP = 0xFE;
+    public static final int DEOPT_I = 1;
+    public static final int DEOPT_J = 2;
+    public static final int DEOPT_F = 3;
+    public static final int DEOPT_D = 4;
+    public static final int DEOPT_A = 5;
+
     public static int opLen(int op, byte[] code, int pos)
     {
+        if (op == DEOPT_OP)
+        {
+            return 4;
+        }
         // 2-byte: bipush/ldc/iload/lload/aload/fload/dload/istore/lstore/astore/fstore/dstore/newarray
         if (op == 0x10 || op == 0x12 || op == 0x15 || op == 0x16 || op == 0x19 || op == 0x17 || op == 0x18
             || op == 0x36 || op == 0x37 || op == 0x3A || op == 0x38 || op == 0x39 || op == 0xBC)

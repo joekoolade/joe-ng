@@ -4,6 +4,40 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O5-2 D1: DEOPTIMIZATION -- THE MECHANISM, UNDER `optdeopt=N` (2026-12-03).** An optimizing body can now trap
+  and go on as Baseline code from the trap's bytecode (PLAN.md "O5-2 deoptimization"): HotSpot's uncommon trap,
+  resumed the way Jikes RVM's OSR resumes in its baseline compiler. A `TRAP` MInstr ends a cold block with a BL to a
+  generated stub (`Deopt.stub`, frame kind `K_DEOPT`, scanned conservatively) that saves x0..x30 and calls
+  `Deopt.trap`. The trap's state values are its uses, read wherever the allocator left them: a spilled one is not
+  reloaded -- `LinearScan` records its slot, and `SlotLiveness` counts the trap as reading it so its GC map types it.
+  Each trap's record (bci, locals, stack, per JVM slot its kind and register or sp offset) rides after the body's GC
+  map with `DEOPT_MARK`. `Deopt.trap` allocates the holder, then copies the values in with no allocation between
+  (a collection inside the allocation has already updated the frame's typed slots and pinned what the registers
+  name), and finds -- or compiles once per site, pinned -- the RESUME BODY: Baseline over a prologue that fetches
+  each value through the new pseudo-op `impdep1 kind k` (`Baseline.DEOPT_OP`, helper `Deopt.value`), stores the
+  locals, pushes the stack and `goto_w`s the trap's bci, followed by the method's own bytecode. The prologue is padded
+  to a multiple of 4 so branch offsets and switch padding stand; the exception table and bci map are shifted
+  (`Loader.compileDeopt`). The stub then pops the opt frame as the unwinder does (`VMUnwind.restoreSaved`) and branches
+  to the resume body, which returns to the opt frame's caller. Single frame: inlined bodies never trap
+  (`A64Select.noTraps`). Declined: synchronized methods, methods with monitors, a state holding an unboxed kind.
+  - The only trap source in D1 is the stress switch `optdeopt=N` (HotSpot's DeoptimizeALot): every eligible call in
+    optimized code first decrements a shared cell and traps at zero, re-executing the invoke in Baseline. Off by
+    default; the default build emits no traps. `/threads` adds three rows (traps installed, taken, resume bodies).
+  - New `DeoptProbe` (regress list): every value kind in locals and on the stack at a call, more live longs than
+    registers, a call mid-expression, a handler, an instance method, recursion, long and double arguments.
+  - virt: DeoptProbe passes at default, `optdeopt=7`, and `opthot=100 optdeopt=1` (every call traps: 193,293 deopts).
+    A 30-probe opt-tier set passes under `opthot=100` with `optdeopt=1` (943,639 deopts, 304 resume bodies), 5
+    (191,557) and 13 (86,026), and without (control); `make test` 0 failures.
+  - **Found on the way, both mine:** (1) stress traps were selected into callee bodies too, and the inliner copied a
+    TRAP without its state -- fixed by `noTraps`, which is also the single-frame rule stated as code; (2) the countdown
+    cell was an old-space array held only by its raw address, so the first major collection freed it and every call
+    site went on decrementing a word of whatever took the memory: FormatProbe's `%d` threw NPEs on two images and
+    passed on a third, where the traps had silently stopped (30/30 with "deopts 0"). Rooted with a reference.
+  - **Pi, same session:** default build (7ab0db753661d34b) FrameBench pass 2 396.1 / 397.3 ms, 0 traps (O5-1:
+    393.5-394.8). `optdeopt=5` (4ea237b8f16b0f60): 96-111 trap sites, ~8.6-9.9 million traps per boot, 36-49 resume
+    bodies; every FrameBench checksum right in every run; pass 2 total 464.8 / 476.4 ms, pass 1 6,416 ms (fib(32)
+    4.4 s, each fifth call through a Baseline resume). A `/run` whose program outlasts ~30 s returns a truncated HTTP
+    response though the run completes (the /run page has the full output) -- a web-server matter, noted in BACKLOG.
 - **O5-1: IMPLICIT NULL CHECKS (2026-12-03).** After the secondaries are released (the Pi's spin table is in page
   0), `VMScheduler.unmapNullPage` clears page 0's L3 entry and flushes every core's TLB (`tlbi vmalle1is`, new
   encoding, bit-exact test). The first 2 MiB block is split into 4 KiB pages when the tables are BUILT, MMU off

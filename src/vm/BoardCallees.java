@@ -523,6 +523,7 @@ final class BoardCallees implements CalleeBodies
                 return null;
             }
             A64Select sel = new A64Select(oc.graph(), syms, false);
+            sel.noTraps = true;                         // O5-2: an inlined body never deoptimizes
             g = sel.select();
             if (g == null)
             {

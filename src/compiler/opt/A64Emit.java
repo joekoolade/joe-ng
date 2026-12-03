@@ -56,6 +56,11 @@ public final class A64Emit
     public int nPatch;
     /** O5-1: implicit null checks -- the word of an access whose fault means "null", and the word of the throw block
      *  the fault resumes in (resolved with the branches). */
+    /** O5-2: the trap records, back to back -- per trap its BL's word, bci, local and stack counts, two words for the
+     *  resume body Deopt caches, then one entry per JVM slot (kind | 0x10 if in the frame | location << 8: the
+     *  x-register, or the byte offset from sp). */
+    public int[] deoptWords = new int[0];
+    public int nDeoptWords;
     public int[] implicitWord = new int[4];
     public int[] implicitTarget = new int[4];
     private int[] implicitBlock = new int[4];
@@ -710,6 +715,27 @@ public final class A64Emit
             syms.callHelper(cb, x.aux);
             site(cb.wordCount() - 1);
         }
+        else if (op == A64Select.TRAP)
+        {
+            long[] live = new long[liveOutSlots.length];
+            for (int k = 0; k < live.length; k++)
+            {
+                live[k] = liveOutSlots[k];
+            }
+            int[] so = x.state.slotOf;
+            for (int j = 0; j < so.length; j++)
+            {
+                if (so[j] >= 0)
+                {
+                    live[so[j] >> 6] |= 1L << (so[j] & 63);  // what the trap reads in place, typed at its site
+                }
+            }
+            liveOutSlots = live;
+            syms.callHelper(cb, Symbols.DEOPT_TRAP);
+            int w = cb.wordCount() - 1;
+            site(w);
+            deoptRecord(w, x);
+        }
         else if (op == A64Select.STATICADDR)
         {
             syms.staticField(cb, d, x.aux);                // a relocated address load, as Baseline's getstatic
@@ -1311,6 +1337,47 @@ public final class A64Emit
         dynWord[nDyn] = w;
         dynCp[nDyn] = cp;
         nDyn += 1;
+    }
+
+    /** O5-2: append trap {@code x}'s record (see {@link #deoptWords}); its BL is word {@code w}. */
+    private void deoptRecord(int w, MInstr x)
+    {
+        MState st = x.state;
+        int n = st.kind.length;
+        int need = nDeoptWords + 6 + n;
+        if (need > deoptWords.length)
+        {
+            int[] g = new int[need * 2];
+            for (int k = 0; k < nDeoptWords; k++)
+            {
+                g[k] = deoptWords[k];
+            }
+            deoptWords = g;
+        }
+        int at = nDeoptWords;
+        deoptWords[at] = w;
+        deoptWords[at + 1] = st.bci;
+        deoptWords[at + 2] = st.nLocals;
+        deoptWords[at + 3] = st.nStack;
+        deoptWords[at + 4] = 0;
+        deoptWords[at + 5] = 0;
+        for (int j = 0; j < n; j++)
+        {
+            int e = 0;
+            if (st.kind[j] != 0)
+            {
+                if (st.slotOf[j] >= 0)
+                {
+                    e = st.kind[j] | 0x10 | ((slotBase + st.slotOf[j] * 8) << 8);
+                }
+                else
+                {
+                    e = st.kind[j] | (f.loc[x.uses[st.useIdx[j]]] << 8);
+                }
+            }
+            deoptWords[at + 6 + j] = e;
+        }
+        nDeoptWords = need;
     }
 
     /** Record a GC map site at the BL in word {@code w}: the spill slots live after it. */

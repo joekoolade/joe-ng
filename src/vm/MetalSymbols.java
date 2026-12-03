@@ -802,6 +802,14 @@ class MetalSymbols implements Symbols
         {
             return VM.stopPollAddr;
         }
+        if (helper == Symbols.DEOPT_VALUE)
+        {
+            return VM.deoptValueAddr;
+        }
+        if (helper == Symbols.DEOPT_TRAP)
+        {
+            return Deopt.stub;
+        }
         if (helper == Symbols.OPT_HOT)
         {
             return VM.optHotAddr;
@@ -881,6 +889,11 @@ class MetalSymbols implements Symbols
     public long yieldCellAddr()
     {
         return Heap.YIELD_CELL;
+    }
+
+    public long deoptCountdownCell()
+    {
+        return Deopt.period > 0 ? Deopt.cell : 0L;
     }
 
     public boolean captureTraces()

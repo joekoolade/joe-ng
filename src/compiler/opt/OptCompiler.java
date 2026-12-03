@@ -37,6 +37,9 @@ public final class OptCompiler
     private int[] dynWord;
     private int[] patchWord = new int[0];
     private int[] implicitWord = new int[0];
+    private int[] deoptWords = new int[0];
+    /** O5-2: the traps the last generate dropped (a state value with no code of its own). */
+    public int trapsDropped;
     private int[] implicitTarget = new int[0];
     private int nImplicit;
     private int[] patchBranch = new int[0];
@@ -107,6 +110,7 @@ public final class OptCompiler
     {
         A64Select sel = new A64Select(graph, syms, uninterruptible);
         MFunc f = sel.select();
+        trapsDropped = sel.trapsDropped;
         if (f == null)
         {
             backReason = sel.reason;
@@ -154,6 +158,11 @@ public final class OptCompiler
         patchDep = e.patchDep;
         nPatch = e.nPatch;
         implicitWord = e.implicitWord;
+        deoptWords = new int[e.nDeoptWords];
+        for (int k = 0; k < e.nDeoptWords; k++)
+        {
+            deoptWords[k] = e.deoptWords[k];
+        }
         implicitTarget = e.implicitTarget;
         nImplicit = e.nImplicit;
         dynCp = e.dynCp;
@@ -195,6 +204,12 @@ public final class OptCompiler
     public int patchDep(int i)
     {
         return patchDep[i];
+    }
+
+    /** O5-2: the last generate's trap records ({@code A64Emit.deoptWords}'s format), empty when it has none. */
+    public int[] deoptWords()
+    {
+        return deoptWords;
     }
 
     /** O5-1: the implicit null checks of the last generate: each access's word and its throw block's word. */

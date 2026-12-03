@@ -498,6 +498,14 @@ final class StackRoots implements Uninterruptible
     private static void markStub(long d, long sp, long fs, long top)
     {
         int kind = StubFrames.stubKind(d);
+        if (kind == StubFrames.K_DEOPT)
+        {
+            // O5-2: the trapping opt frame's registers, any of which may hold a reference its record names: pinned
+            // and marked as conservative roots, so Deopt.trap reads them unmoved.
+            consFrames += 1L;
+            conservative(sp + 8L, sp + fs);
+            return;
+        }
         if (kind == StubFrames.K_MASK)
         {
             long mask = StubFrames.stubPayload(d);

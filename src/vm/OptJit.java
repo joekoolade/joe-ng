@@ -267,6 +267,12 @@ final class OptJit
             VM.printDec(implicitChecks);
             Uart.write(Magic.bytes(" traps="));
             VM.printDec((int) VM.implicitNullTraps);
+            Uart.write(Magic.bytes(" trapsites="));
+            VM.printDec(trapSites);
+            Uart.write(Magic.bytes(" deopts="));
+            VM.printDec((int) Deopt.traps);
+            Uart.write(Magic.bytes(" resumes="));
+            VM.printDec((int) Deopt.resumeCompiles);
         }
         Uart.putc(0x0A);
     }
@@ -418,6 +424,7 @@ final class OptJit
     static int queueFull;         // ... not: the queue was full, so the caller compiled
     static int bgDone;            // recompiles the compiler task ran
     static int implicitChecks;    // O5-1: null checks optimizing bodies left to their access (page 0 unmapped)
+    static int trapSites;         // O5-2: deoptimization traps installed in optimizing bodies
     static long bgWaitTicks;      // CNTPCT from queued to the compile's end, summed
     static long bgWaitMax;        // ... the longest
 
@@ -576,6 +583,39 @@ final class OptJit
             if ((b & 1L) != 0L && c.plus(8L).loadLong() == code)
             {
                 return b & ~1L;
+            }
+            c = c.plus((long) CELL_BYTES);
+            k += 1;
+        }
+        return 0L;
+    }
+
+    /**
+     * O5-2: a deopt resume body for the method whose optimizing body starts at {@code opt}: Baseline, its bytecode
+     * {@code prologue} followed by the method's own (Loader.compileDeopt), compiled in the class context of the
+     * counter cell the body was installed through. 0 when no cell names that body, or the class is gone. The
+     * caller holds the loader lock.
+     */
+    static long compileResume(long opt, byte[] prologue)
+    {
+        Address c = cells.toAddress();
+        int k = 0;
+        while (k < nCells)
+        {
+            if (c.plus(24L).loadLong() == (opt | 1L))
+            {
+                long blob = c.plus(16L).loadLong();
+                long w32 = c.plus(32L).loadLong();
+                long w40 = c.plus(40L).loadLong();
+                int blobLen = (int) (w32 >>> 32);
+                int nameOff = (int) w32;
+                int reg = ClassRegistry.classRegByNameAt(Address.fromLong(blob), nameOff);
+                if (reg < 0 || ClassRegistry.clTab[reg].base.toAddress().toLong() != blob)
+                {
+                    return 0L;
+                }
+                LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(Address.fromLong(blob)), blobLen, reg);
+                return Loader.compileDeopt(c.plus(8L).loadLong(), (int) w40, (int) ((w40 >>> 32) & 1L), prologue);
             }
             c = c.plus((long) CELL_BYTES);
             k += 1;

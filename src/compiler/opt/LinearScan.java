@@ -385,6 +385,10 @@ public final class LinearScan
                     homesShared += 1;
                     continue;
                 }
+                if (x.state != null)
+                {
+                    trapSpills(x, spilled, slot, nv);        // O5-2: a trap reads a spilled value in its slot
+                }
                 int before = 0;
                 int after = 0;
                 for (int k = 0; k < x.uses.length; k++)
@@ -425,6 +429,57 @@ public final class LinearScan
                 i += before + 1 + after;
             }
         }
+    }
+
+    /**
+     * O5-2: a trap's spilled values stay where they are. Each state slot reading one is given its spill slot instead,
+     * and the use is removed (the rest renumbered), so no reload is inserted for a trap: the stub that runs it saves
+     * every register first, and a value in a frame slot is read there.
+     */
+    private static void trapSpills(MInstr x, boolean[] spilled, int[] slot, int nv)
+    {
+        MState st = x.state;
+        int n = x.uses.length;
+        int[] newIdx = new int[n];
+        int kept = 0;
+        for (int k = 0; k < n; k++)
+        {
+            int v = x.uses[k];
+            if (v < nv && spilled[v])
+            {
+                newIdx[k] = -1;
+            }
+            else
+            {
+                newIdx[k] = kept;
+                kept += 1;
+            }
+        }
+        if (kept == n)
+        {
+            return;
+        }
+        for (int j = 0; j < st.useIdx.length; j++)
+        {
+            int k = st.useIdx[j];
+            if (k >= 0)
+            {
+                if (newIdx[k] < 0)
+                {
+                    st.slotOf[j] = slot[x.uses[k]];
+                }
+                st.useIdx[j] = newIdx[k];
+            }
+        }
+        int[] u = new int[kept];
+        for (int k = 0; k < n; k++)
+        {
+            if (newIdx[k] >= 0)
+            {
+                u[newIdx[k]] = x.uses[k];
+            }
+        }
+        x.uses = u;
     }
 
     /** O2-2: spilled values that took their home as their slot. */

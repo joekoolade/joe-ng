@@ -594,6 +594,12 @@ public final class RefMaps
         {
             return;
         }
+        if (op == Baseline.DEOPT_OP)
+        {
+            int k = code[pc + 1] & 0xFF;                       // O5-2: a deopt prologue's value, of its kind
+            push(k == Baseline.DEOPT_A ? REF : (k == Baseline.DEOPT_J || k == Baseline.DEOPT_D ? WIDE : RAW));
+            return;
+        }
         if (op == 0x01)
         {
             push(REF);

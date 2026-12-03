@@ -59,6 +59,8 @@ final class StubFrames
      *  With {@link #MASK_OVERFLOW} set, [sp + 128] (a saved x15) points at a call's arguments past the fifteenth,
      *  and bit 17 + j types argument 15 + j (up to 30 of them). */
     static final int K_MASK = 6;
+    /** O5-2: the deopt trap stub -- x0..x30 at [sp+8..]: the trapping frame's registers, scanned conservatively. */
+    static final int K_DEOPT = 7;
     static final long MASK_OVERFLOW = 1L << 47;
     static final int MASK_OVERFLOW_SLOT = 16;
     static final int MASK_OVERFLOW_BIT0 = 17;

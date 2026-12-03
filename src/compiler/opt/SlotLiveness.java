@@ -100,6 +100,17 @@ final class SlotLiveness
         {
             live[x.aux >> 6] |= 1L << (x.aux & 63);
         }
+        else if (x.state != null)
+        {
+            int[] so = x.state.slotOf;                       // O5-2: a trap reads its spilled values in place
+            for (int j = 0; j < so.length; j++)
+            {
+                if (so[j] >= 0)
+                {
+                    live[so[j] >> 6] |= 1L << (so[j] & 63);
+                }
+            }
+        }
     }
 
     private long[] copy(long[] a)
