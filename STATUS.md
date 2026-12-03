@@ -4,6 +4,35 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-5: CLASS HIERARCHY ANALYSIS BEHIND PATCH POINTS (2026-12-02).** An invokevirtual the opt tier cannot bind
+  statically is first offered to `CalleeBodies.chaBody`: the board (`BoardCallees.chaBody`) finds the named class's
+  vtable slot for the method in the vtable registry, whose entry records the blob of the class that DECLARED what
+  fills the slot (an override writes its own), and accepts only when no registered subclass fills that slot from
+  another declaration (`ChaDeps.overriddenBelow`). The method is then selected and compiled as O4-4b's guarded
+  inline does (`selectFrom`, shared now). `Inliner.guard` puts it behind a `PATCHPT`: emitted as a NOP falling into
+  the inlined arm, with the resolved `B` to the dispatch arm kept aside (PC-relative, so placement-free). After the
+  body is installed and pinned, `ChaDeps.commit` records each patch point with its dependency (class, slot,
+  declaring blob). Registering a class (`Loader`, after its vtable entries) runs `ChaDeps.classAdded`, which writes
+  the `B` over the NOP of every dependency the class breaks, before the class can have an instance: a frame already
+  running the body, even in a loop, dispatches from its next pass. No deopt -- Jikes RVM's patch-point inlining
+  (HotSpot invalidates by deoptimization). `resetLoader` breaks every patch point (`breakAll`). Not for Object or
+  interfaces. CHA is tried before the profile guard. `optcha=0` turns it off. The receiver null check stays in the
+  VTARGET load ahead of the call.
+  - New `ChaInlineProbe` (regress list): Animal/Dog warmed with no override loaded, then Bird (overrides legs) and
+    Snake (overrides Dog.tail) loaded BY NAME -- Snake from inside a running loop whose compiled body inlines
+    Dog.tail -- plus a null receiver and a divide-by-zero through an inlined body (trace as the host's). virt: passes
+    under `opthot=30000` (5 patch points, 3 broken), `opthot=0`, `optcha=0`. **Negative control:** with `breakAt` made
+    a no-op the probe FAILS exactly where it should (`bird 4` for 2, `loop with snake 30` for 70, `snake 4`) -- the
+    running-loop case is real. 29 probes (the 21 targeted, the inline/trace and dispatch probes) pass under default
+    and `opthot=100` (stress: 687 inlined by CHA, 366 declined as overridden, 12 patch points broken, 611 still
+    guarded by profile); `make test` 0 failures.
+  - **Pi, same session, 3 boots each:** CHA (c3b8a685d7951ac6) FrameBench total 425-436 ms, 4 sites inlined by CHA,
+    0 broken; `optcha=0` (f7f38d9a1f63b6dc) 422-432 -- neutral (FrameBench's virtual sites were already guarded).
+    Recompiling 444-449 ms vs 414-418: +30 ms, of which the hierarchy checks are 3.4 ms (compiling the inlined
+    bodies is the rest). An earlier 4-boot pair read 431-451 vs 424-436 (same builds' code, before the timer).
+  - Follow-ups: the CHA query is a scan of every registered class (3.4 ms on the Pi; a per-class subclass list would
+    remove it); a patch is visible to another core after its next context synchronization (an interrupt or
+    exception return) -- the same as O4-2b's entry patch; HotSpot does a handshake.
 - **THE DEFINE "REGRESSION" WAS ONE COLLECTION MOVING; `/run` NOW SAYS SO (2026-12-02).** O4-4b's A/B showed the
   receiver-profiling builds defining FrameBench's 5 classes in ~630 ms against ~515 with `optprof=0`. `/gc` read at
   boot and after the run settles it: both builds go 7 -> 8 full collections across the program, with the same pause

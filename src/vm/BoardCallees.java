@@ -66,6 +66,18 @@ final class BoardCallees implements CalleeBodies
     static int guardNoClass;      // ... declined: no registered, initialized class has the profiled TIB
     static int guardDeclined;     // ... declined: the selected method may not be inlined (or selection was unsure)
 
+    /** O4-5: inline what no loaded subclass overrides, behind a patch point; {@code optcha=0} turns it off. */
+    static boolean cha = true;
+
+    static int chaInlined;        // O4-5: dispatches given an inlined arm behind a patch point
+    static int chaOverridden;     // ... declined: a loaded subclass overrides the method (or might: no vtable entry)
+    static int chaDeclined;       // ... declined: no override, but the method may not be inlined
+
+    /** {@link #selectFrom}'s last answer's declaring class blob; 0 = none. */
+    private long selectedBase;
+
+    private int chaDepIndex = -1;
+
     /** {@link #declared}'s last search matched a name and descriptor, with code or without (abstract, native). */
     private static boolean declaredAny;
 
@@ -121,6 +133,81 @@ final class BoardCallees implements CalleeBodies
             guardNoClass += 1;
             return null;
         }
+        MFunc g = selectFrom(reg, cp);
+        if (g == null)
+        {
+            guardDeclined += 1;
+            return null;
+        }
+        guardedInlined += 1;
+        guardTib = tib;
+        return g;
+    }
+
+    /**
+     * O4-5: class hierarchy analysis. The method an invokevirtual of {@code cp} selects for EVERY receiver the loaded
+     * classes allow: the named class's vtable slot for it names one declaring class (the vtable registry records,
+     * per slot, the blob of the class that declared what fills it -- an override writes its own), and no loaded
+     * subclass's slot names another. That method is selected from the named class as {@link #receiverBody} selects
+     * it, and the Inliner puts it behind a patch point recorded as a dependency in {@link ChaDeps}: loading a class
+     * whose slot names another declaration breaks it, and the patch point becomes a branch to the dispatch (Jikes
+     * RVM's patch-point inlining; HotSpot invalidates by deoptimization instead). Not for java/lang/Object, whose
+     * every class is a subclass, and not for interfaces (no vtable).
+     */
+    public MFunc chaBody(int cp)
+    {
+        chaDepIndex = -1;
+        if (!cha || !foreign || !Loader.optRecompile)
+        {
+            return null;
+        }
+        Address callerBase = Loader.gView.base.toAddress();
+        int namedOff = Loader.refClassNameOff(cp);
+        int c = ClassRegistry.classRegByNameAt(callerBase, namedOff);
+        if (c < 0 || ClassRegistry.clTab[c].isIface || ClassRegistry.superRegOf(c) < 0)
+        {
+            return null;                                // unknown, an interface, or Object (no superclass)
+        }
+        RVMClass named = ClassRegistry.clTab[c];
+        int e = VtableLayout.vtEntryOf(named.base.toAddress(), named.nameOff, callerBase, Loader.mrefNameOff(cp),
+                                       callerBase, Loader.mrefDescOff(cp));
+        if (e < 0)
+        {
+            return null;
+        }
+        int slot = VtableLayout.vtSlot[e];
+        long decl = VtableLayout.vtNameBase.get(e).toLong();
+        if (ChaDeps.overriddenBelow(c, slot, decl, -1))
+        {
+            chaOverridden += 1;
+            return null;
+        }
+        MFunc g = selectFrom(c, cp);
+        if (g == null || selectedBase != decl)
+        {
+            chaDeclined += 1;
+            return null;
+        }
+        chaDepIndex = ChaDeps.pend(c, slot, decl);
+        chaInlined += 1;
+        return g;
+    }
+
+    public int chaDep()
+    {
+        return chaDepIndex;
+    }
+
+    /**
+     * The method a dispatch of {@code cp} selects (JVMS 5.4.6) for a receiver of class {@code reg}, compiled in its
+     * declaring class's context, or null. Selection walks the class and its superclasses for the first declaration
+     * of the name and descriptor; that declaration must be an instance method with code that OVERRIDES what the site
+     * named: public or protected, or package-private in the named class's own package (anything else, and the walk
+     * is not sure it found what the vtable holds: null). {@link #selectedBase} is then the declaring class's blob.
+     */
+    private MFunc selectFrom(int reg, int cp)
+    {
+        selectedBase = 0L;
         Address callerBase = Loader.gView.base.toAddress();
         Address nameU = callerBase.plus(Loader.mrefNameOff(cp));
         Address descU = callerBase.plus(Loader.mrefDescOff(cp));
@@ -160,6 +247,7 @@ final class BoardCallees implements CalleeBodies
                                                                compiler.Baseline.UNINTERRUPTIBLE_HASH))
                     {
                         boolean other = k.base.toAddress().NE(callerBase);
+                        selectedBase = k.base.toAddress().toLong();
                         g = body(f, nameOffOf(nameU), other);
                         if (g != null && other && needsPool(g))
                         {
@@ -178,13 +266,6 @@ final class BoardCallees implements CalleeBodies
         {
             LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(callerBase), callerLen, callerReg);
         }
-        if (g == null)
-        {
-            guardDeclined += 1;
-            return null;
-        }
-        guardedInlined += 1;
-        guardTib = tib;
         return g;
     }
 

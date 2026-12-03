@@ -1,0 +1,12 @@
+warm 1410000
+dog 4 21 2
+bird 2 21 4
+dog again 4 2
+loop with snake 70
+snake 0 21 5
+null: NullPointerException
+perLeg snake: java.lang.ArithmeticException
+  ChaInlineProbe$Animal.perLeg:33
+  ChaInlineProbe.callPerLeg:87
+  ChaInlineProbe.main:157
+ChaInlineProbe done

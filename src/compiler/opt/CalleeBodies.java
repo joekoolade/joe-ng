@@ -46,4 +46,21 @@ public interface CalleeBodies
     {
         return 0L;
     }
+
+    /**
+     * O4-5: the body every receiver of an invokevirtual of {@code cp} selects AS THE LOADED CLASSES STAND -- no loaded
+     * subclass of the named class overrides the method (class hierarchy analysis) -- under {@link #leafBody}'s rules,
+     * else null; {@link #chaDep} then names the dependency. Speculative: the {@link Inliner} puts it behind a patch
+     * point, a NOP that loading an overriding class rewrites as a branch to the dispatch on the other arm.
+     */
+    default MFunc chaBody(int cp)
+    {
+        return null;
+    }
+
+    /** O4-5: the dependency {@link #chaBody}'s last answer rests on (a {@code PATCHPT}'s aux). */
+    default int chaDep()
+    {
+        return -1;
+    }
 }

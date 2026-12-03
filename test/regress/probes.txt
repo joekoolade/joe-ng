@@ -71,6 +71,7 @@ DeepTraceProbe
 InlineTraceProbe
 JitInlineTraceProbe
 GuardInlineProbe
+ChaInlineProbe
 InvokeGapProbe
 ThrowableStockProbe
 ConstantDescOrderProbe

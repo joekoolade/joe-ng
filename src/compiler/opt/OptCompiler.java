@@ -35,6 +35,10 @@ public final class OptCompiler
     private int[] pcBci;
     private int gcMapWord;
     private int[] dynWord;
+    private int[] patchWord = new int[0];
+    private int[] patchBranch = new int[0];
+    private int[] patchDep = new int[0];
+    private int nPatch;
     private int[] dynCp;
     private int nDyn;
     private int nHandlers;
@@ -142,6 +146,10 @@ public final class OptCompiler
         }
         gcMapWord = e.gcMapWord;
         dynWord = e.dynWord;
+        patchWord = e.patchWord;
+        patchBranch = e.patchBranch;
+        patchDep = e.patchDep;
+        nPatch = e.nPatch;
         dynCp = e.dynCp;
         nDyn = e.nDyn;
         nHandlers = e.nHandlers;
@@ -159,6 +167,28 @@ public final class OptCompiler
     public int homeCount()
     {
         return nHomes;
+    }
+
+    /** O4-5: the patch points of the last generate: each one's NOP word, the B invalidation writes over it, and its
+     *  dependency. */
+    public int patchCount()
+    {
+        return nPatch;
+    }
+
+    public int patchWord(int i)
+    {
+        return patchWord[i];
+    }
+
+    public int patchBranch(int i)
+    {
+        return patchBranch[i];
+    }
+
+    public int patchDep(int i)
+    {
+        return patchDep[i];
     }
 
     public int handlerCount()

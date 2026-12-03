@@ -5279,7 +5279,10 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
     - O4-4b DONE: guarded inlining from a monomorphic row (`Inliner.guard`, `BoardCallees.receiverBody`) -- a TIB
       compare in front of the inlined body, the normal dispatch on the other arm; `optguard=0` turns it off. Pi
       FrameBench neutral; stress 1,102 sites guarded, recompile time +33%. Open: `classOfTib` is a linear scan.
-  - **Later (O5 or BACKLOG): CHA with dependencies and deopt, OSR for long-running loops.**
+  - **O4-5 DONE: CHA behind patch points** (`ChaDeps`, `BoardCallees.chaBody`, `PATCHPT`): inline what no loaded
+    subclass overrides, with a NOP that registering an overriding class rewrites as a branch to the dispatch (Jikes
+    RVM's patch points, no deopt); `optcha=0` turns it off. Pi FrameBench neutral, recompile +30 ms.
+  - **Later (O5 or BACKLOG): deopt (CHA without the dispatch arm, speculation past it), OSR for long-running loops.**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

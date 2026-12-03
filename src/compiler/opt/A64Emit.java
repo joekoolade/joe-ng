@@ -48,6 +48,12 @@ public final class A64Emit
     public int[] dynWord = new int[8];
     public int[] dynCp = new int[8];
     public int nDyn;
+    /** O4-5: patch points -- the NOP's word, the B to its dispatch arm that invalidation writes over it (PC-relative,
+     *  so it holds wherever the code is placed), and the dependency (the PATCHPT's aux). */
+    public int[] patchWord = new int[4];
+    public int[] patchBranch = new int[4];
+    public int[] patchDep = new int[4];
+    public int nPatch;
     private int[] blockWord;
     private int[] fixWord;
     private int[] fixBlock;
@@ -934,6 +940,29 @@ public final class A64Emit
             fixup(A64Enc.bcond(x.aux, 0), x.targets[0]);
             jumpTo(x.targets[1], next);
         }
+        else if (op == A64Select.PATCHPT)
+        {
+            if (nPatch == patchWord.length)
+            {
+                int[] w = new int[nPatch * 2];
+                int[] bw = new int[nPatch * 2];
+                int[] dp = new int[nPatch * 2];
+                for (int i = 0; i < nPatch; i++)
+                {
+                    w[i] = patchWord[i];
+                    bw[i] = patchBranch[i];
+                    dp[i] = patchDep[i];
+                }
+                patchWord = w;
+                patchBranch = bw;
+                patchDep = dp;
+            }
+            patchWord[nPatch] = cb.wordCount();
+            patchDep[nPatch] = x.aux;
+            nPatch += 1;
+            fixup(A64Enc.b(0), x.targets[0]);            // resolved with the rest, then kept aside for a NOP (patch)
+            jumpTo(x.targets[1], next);
+        }
         else if (op == A64Select.CBZ || op == A64Select.CBNZ)
         {
             fixup(op == A64Select.CBZ ? A64Enc.cbz(a, 0) : A64Enc.cbnz(a, 0), x.targets[0]);
@@ -1439,6 +1468,11 @@ public final class A64Emit
             {
                 cb.set(at, A64Enc.cbnz(w & 0x1F, off));
             }
+        }
+        for (int i = 0; i < nPatch; i++)
+        {
+            patchBranch[i] = cb.get(patchWord[i]);       // the B to the dispatch arm, for invalidation to write
+            cb.set(patchWord[i], A64Enc.nop());          // valid: the inlined arm, which follows
         }
     }
 

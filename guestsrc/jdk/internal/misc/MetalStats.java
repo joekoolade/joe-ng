@@ -268,6 +268,12 @@ public final class MetalStats
         "dispatches inlined behind a receiver-type guard (one profiled type)",
         "... declined: no initialized class has the profiled type",
         "... declined: the selected method cannot be inlined",
+        "dispatches inlined by class hierarchy analysis (no loaded subclass overrides; behind a patch point)",
+        "... declined: a loaded subclass overrides the method",
+        "... declined: the method cannot be inlined",
+        "... patch points installed",
+        "... patch points broken by a class that overrides (now a dispatch)",
+        "... time in hierarchy checks: compile-time queries and class registrations (us)",
     };
 
     public static final String[] NET_NAMES = {

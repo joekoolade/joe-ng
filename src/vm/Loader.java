@@ -1587,6 +1587,7 @@ public final class Loader
         ClassMirrors.mirObj = ObjectReferenceArray.create(ClassMirrors.MAXMIRROR);
         ClassMirrors.mirN = 0;
         ClassMirrors.classTibCache = DataReference.zero();
+        ChaDeps.breakAll();                                           // O4-5: their class indices are about to name others
         ClassRegistry.clTab = new RVMClass[ClassRegistry.MAXCLASS];
         ClassRegistry.clCount = 0;
         ClassRegistry.clIndexed = 0;                                  // BESIDE the table it indexes: a watermark that
@@ -6847,6 +6848,7 @@ public final class Loader
             VtableLayout.vtCount += 1;
             v += 1;
         }
+        ChaDeps.classAdded(ClassRegistry.clCount - 1);   // O4-5: before it can have an instance, break what it overrides
     }
 
 
