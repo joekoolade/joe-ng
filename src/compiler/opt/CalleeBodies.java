@@ -63,4 +63,13 @@ public interface CalleeBodies
     {
         return -1;
     }
+
+    /**
+     * O5-2 D2: whether the call at bytecode {@code bci} of the method being compiled may be speculated on (a guarded
+     * or CHA inline). False once a trap there kept firing: the recompile dispatches (HotSpot's too_many_traps).
+     */
+    default boolean speculate(int bci)
+    {
+        return true;
+    }
 }

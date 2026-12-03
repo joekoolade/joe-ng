@@ -21,6 +21,12 @@ package compiler.opt;
  */
 public final class MState
 {
+    /** Why a trap deoptimizes (its record's reason word, and {@code MInstr.imm} of the TRAP): {@code optdeopt=N}'s
+     *  countdown, a profile guard's other receiver type, a CHA patch point an overriding class broke. */
+    public static final int STRESS = 1;
+    public static final int CLASS_CHECK = 2;
+    public static final int CHA = 3;
+
     public final int bci;
     public final int nLocals;
     public final int nStack;

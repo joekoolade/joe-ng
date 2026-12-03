@@ -29,6 +29,9 @@ public final class Inliner
     {
     }
 
+    /** O5-2 D2: speculative inlines given a trap rather than the dispatch as their failing arm (cumulative). */
+    public static int trapArms;
+
     /** Inline what {@code bodies} offers at each direct call of {@code f}; answers the Methodref cps inlined. */
     public static int[] run(MFunc f, CalleeBodies bodies)
     {
@@ -57,7 +60,7 @@ public final class Inliner
                     // through it as its LAST use -- which is not an argument (O4-3b; until then the board never
                     // offered a virtual call, since it never selects VCALL). The VTARGET left behind is dead.
                     g = bodies.virtualBody(x.aux);
-                    if (g == null && x.op == A64Select.CALLR && !among(guarded, nGuarded, x))
+                    if (g == null && x.op == A64Select.CALLR && !among(guarded, nGuarded, x) && bodies.speculate(x.bci))
                     {
                         // O4-5: the one method the loaded classes select, behind a patch point; else O4-4b: the
                         // profile's one receiver type, behind a TIB compare. Either way x stays as the other arm.
@@ -138,6 +141,10 @@ public final class Inliner
      * holding what followed the call. The call's result is defined on both arms, as a multi-return splice defines
      * it in each return block. No deoptimization: the slow arm is the full dispatch, so a type the profile never
      * saw is only slower (HotSpot's guarded inline with a virtual-call fallback rather than an uncommon trap).
+     *
+     * <p>O5-2 D2: when the call carries a deopt state ({@link MInstr#callState}), the slow arm is a TRAP instead --
+     * HotSpot's uncommon trap: the failing case re-executes the invoke in Baseline, and nothing after the inlined arm
+     * has a call's clobbers or a second definition of its result to merge.
      */
     private static void guard(MFunc f, MBlock blk, int at, MInstr call, MFunc g, long tib, int dep)
     {
@@ -163,7 +170,7 @@ public final class Inliner
         }
         blk.link(slow);
         blk.link(fast);
-        arms(f, blk, call, g, join, fast, slow);
+        arms(f, blk, call, g, join, fast, slow, dep >= 0 ? MState.CHA : MState.CLASS_CHECK);
     }
 
     /** O4-4b: end blk in a compare of the receiver's TIB with {@code tib}: not equal, slow; equal, fast. */
@@ -188,13 +195,32 @@ public final class Inliner
     }
 
     /** The two arms: slow is the original dispatch, fast a twin of it spliced with {@code g}; both go on to join. */
-    private static void arms(MFunc f, MBlock blk, MInstr call, MFunc g, MBlock join, MBlock fast, MBlock slow)
+    private static void arms(MFunc f, MBlock blk, MInstr call, MFunc g, MBlock join, MBlock fast, MBlock slow,
+                             int reason)
     {
-        slow.add(call);
-        MInstr js = MInstr.jump(join);
-        at(js, call);
-        slow.add(js);
-        slow.link(join);
+        if (call.callState != null)
+        {
+            int[] u = new int[call.stateUses.length];
+            for (int k = 0; k < u.length; k++)
+            {
+                u[k] = call.stateUses[k];
+            }
+            MInstr tr = new MInstr(A64Select.TRAP, new int[0], u);
+            tr.term = true;
+            tr.state = call.callState;
+            tr.imm = reason;
+            at(tr, call);
+            slow.add(tr);                                    // D2: the failing case deoptimizes
+            trapArms += 1;
+        }
+        else
+        {
+            slow.add(call);
+            MInstr js = MInstr.jump(join);
+            at(js, call);
+            slow.add(js);
+            slow.link(join);
+        }
         MInstr twin = new MInstr(call.op, call.defs, call.uses);
         twin.aux = call.aux;
         twin.imm = call.imm;

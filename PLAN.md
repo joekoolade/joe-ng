@@ -5288,7 +5288,7 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   - **O5-1 DONE: implicit null checks** (`VMScheduler.unmapNullPage`, `A64Emit.implicitAt`, `VM.implicitNullAt`):
     page 0 unmapped after SMP start, a null check fused into the access it guards, and a fault at a recorded PC
     resumed in the body's out-of-line NPE block; `optnull=0` keeps them explicit. Pi FrameBench pass 2 -6%.
-  - **O5-2 deoptimization (decided 2026-12-03; D1 DONE: mechanism + `optdeopt=N`, Pi-validated).** HotSpot's uncommon trap, resumed in Baseline the
+  - **O5-2 deoptimization (decided 2026-12-03; D1 DONE: mechanism + `optdeopt=N`; D2 DONE: speculation traps + not entrant; both Pi-validated).** HotSpot's uncommon trap, resumed in Baseline the
     way Jikes RVM's OSR resumes in its baseline compiler.
     - **Trap.** A `TRAP` MInstr ends a cold block: `bl` to the VM's trap stub, with the bytecode state as uses that
       may sit in ANY register or spill slot (the stub saves all of x0..x30 first, so a trap costs the allocator only
@@ -5315,6 +5315,15 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
       CHA patch points and profile guards branch to a trap instead of a dispatch arm, with a recompile policy
       (a trapping body is made not entrant, and a site that keeps trapping is compiled without the speculation).
       D3: OSR -- the same state description, in the other direction.
+    - **D2 as built.** A checked dispatch (`CALLR`) carries its invoke's state (`MInstr.callState`); the Inliner
+      puts a TRAP (reason `CLASS_CHECK` or `CHA`, in the record's new reason word) on a guard's or patch point's
+      failing arm instead of the dispatch. Optimizing bodies start with a NOP (HotSpot's patchable verified entry);
+      `OptJit.invalidate` makes a body NOT ENTRANT: its NOP becomes `B` to the Baseline body it replaced (kept in the
+      counter cell, +56, and pinned), whose entry is a NOP again, the lazy holders move back, and the counter starts
+      over. A profile guard that traps `Deopt.TRAP_LIMIT` (4, HotSpot's PerBytecodeTrapLimit) times puts its
+      (method, bci) on the no-speculation list (`CalleeBodies.speculate`) and invalidates; a broken CHA patch point
+      invalidates at once (`ChaDeps.breakAt`). After 8 invalidations a method stays Baseline. `opttrap=0` keeps the
+      O4 dispatch arms.
   - **Later (BACKLOG.md "Opt-tier candidates after O4-5"): OSR for long-running loops (D3 above).**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and

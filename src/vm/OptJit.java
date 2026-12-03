@@ -132,6 +132,7 @@ final class OptJit
             {
                 oc.inliner = inline ? new BoardCallees(codeAddr, syms) : null;   // O4-3a: same-class callees
                 oc.relocatable = relocatable;
+                oc.entryNop = syms.deoptGuards();     // O5-2 D2: so the body can be made not entrant
                 oc.memoryBudget = MEMORY_BUDGET;
                 r = oc.generateA64(syms, false, base, code.length);
             }
@@ -273,6 +274,18 @@ final class OptJit
             VM.printDec((int) Deopt.traps);
             Uart.write(Magic.bytes(" resumes="));
             VM.printDec((int) Deopt.resumeCompiles);
+            Uart.write(Magic.bytes(" traparms="));
+            VM.printDec(compiler.opt.Inliner.trapArms);
+            Uart.write(Magic.bytes(" ctraps="));
+            VM.printDec((int) Deopt.classTraps);
+            Uart.write(Magic.bytes(" chatraps="));
+            VM.printDec((int) Deopt.chaTraps);
+            Uart.write(Magic.bytes(" notentrant="));
+            VM.printDec(notEntrant);
+            Uart.write(Magic.bytes(" nospec="));
+            VM.printDec(Deopt.nNoSpec);
+            Uart.write(Magic.bytes(" gaveup="));
+            VM.printDec(gaveUp);
         }
         Uart.putc(0x0A);
     }
@@ -303,11 +316,13 @@ final class OptJit
      *   +24  Baseline entry   the counted body (its first word is the patchable NOP); 0 = not installed yet, or
      *                         given up on; tagged |1 = recompiled, the rest is the optimizing tier's body
      *   +32  blob length << 32 | the class's name offset
-     *   +40  descriptor offset | isStatic << 32 | isSync << 33
+     *   +40  descriptor offset | isStatic << 32 | isSync << 33 | O5-2 D2: times made not entrant << 34
      *   +48  O4-4a: 1 + the index of the body's first receiver-profile row (0 = none; {@link ReceiverProfile})
+     *   +56  O5-2 D2: the counted Baseline body, kept while +24 names the optimizing one (to go back to it)
      * </pre>
      */
-    static final int CELL_BYTES = 56;
+    static final int CELL_BYTES = 64;
+    static final long CELL_BASELINE = 56L;
     static final long CELL_ROWS = 48L;
     static final int MAX_CELLS = 16384;
 
@@ -351,6 +366,7 @@ final class OptJit
         c.plus(32L).store(((long) blobLen << 32) | ((long) nameOff & 0xFFFFFFFFL));
         c.plus(40L).store(((long) descOff & 0xFFFFFFFFL) | ((long) isStatic << 32) | ((long) isSync << 33));
         c.plus(CELL_ROWS).store(0L);
+        c.plus(CELL_BASELINE).store(0L);
         return c.toLong();
     }
 
@@ -562,12 +578,16 @@ final class OptJit
             notRecompiled += 1;
             return;
         }
+        c.plus(CELL_BASELINE).store(body);
+        Heap.pinCodeAt(Address.fromLong(body));         // O5-2 D2: making opt not entrant branches back here
+        c.plus(24L).store(opt | 1L);
         if (lastCompile != null)
         {
-            ChaDeps.commit(lastCompile, opt);           // O4-5: the body is pinned now, so its patch points stay code
+            // O4-5: the body is pinned now, so its patch points stay code; after the cell names it, so a dependency
+            // already broken makes it not entrant (D2)
+            ChaDeps.commit(lastCompile, opt);
             lastCompile = null;
         }
-        c.plus(24L).store(opt | 1L);
         recompiled += 1;
         redirected += LazyCompiler.redirectBody(body, opt);   // the holders that can name the new body directly
     }
@@ -598,29 +618,157 @@ final class OptJit
      */
     static long compileResume(long opt, byte[] prologue)
     {
+        long cell = cellOf(opt);                        // D2: also a body made not entrant, a frame still in it
+        if (cell == 0L)
+        {
+            return 0L;
+        }
+        Address c = Address.fromLong(cell);
+        long blob = c.plus(16L).loadLong();
+        long w32 = c.plus(32L).loadLong();
+        long w40 = c.plus(40L).loadLong();
+        int blobLen = (int) (w32 >>> 32);
+        int nameOff = (int) w32;
+        int reg = ClassRegistry.classRegByNameAt(Address.fromLong(blob), nameOff);
+        if (reg < 0 || ClassRegistry.clTab[reg].base.toAddress().toLong() != blob)
+        {
+            return 0L;
+        }
+        LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(Address.fromLong(blob)), blobLen, reg);
+        return Loader.compileDeopt(c.plus(8L).loadLong(), (int) w40, (int) ((w40 >>> 32) & 1L), prologue);
+    }
+
+    // ---- O5-2 D2: not entrant ----------------------------------------------------------------------------------
+
+    /** A body made not entrant this many times stays Baseline (HotSpot's {@code PerMethodRecompilationCutoff}). */
+    static final int MAX_INVALIDATIONS = 8;
+
+    static int notEntrant;        // optimizing bodies made not entrant
+    static int gaveUp;            // ... whose method then stayed Baseline (MAX_INVALIDATIONS)
+
+    /** Bodies made not entrant, and the cell each was installed through: a frame still in one may trap. */
+    private static long[] deadOpt = new long[16];
+    private static long[] deadCell = new long[16];
+    private static int nDead;
+
+    /** The cell an optimizing body was installed through -- current, or made not entrant since; 0 if none. */
+    private static long cellOf(long opt)
+    {
+        int k = 0;
+        while (k < nCells)
+        {
+            Address c = cells.toAddress().plus((long) k * CELL_BYTES);
+            if (c.plus(24L).loadLong() == (opt | 1L))
+            {
+                return c.toLong();
+            }
+            k += 1;
+        }
+        int i = 0;
+        while (i < nDead)
+        {
+            if (deadOpt[i] == opt)
+            {
+                return deadCell[i];
+            }
+            i += 1;
+        }
+        return 0L;
+    }
+
+    /** The bytecode address of the method the optimizing body {@code opt} compiles; 0 if no cell names it. */
+    static long codeOf(long opt)
+    {
+        long c = cellOf(opt);
+        return c == 0L ? 0L : Address.fromLong(c).plus(8L).loadLong();
+    }
+
+    /**
+     * Make the optimizing body {@code opt} not entrant (HotSpot's make_not_entrant): its entry NOP becomes a B to the
+     * Baseline body it replaced, whose entry is a NOP again, so every holder of either lands in Baseline; the holders
+     * redirected to {@code opt} go back; and the counter starts over, so the method is recompiled -- without what
+     * failed -- once it is hot again. A frame already in {@code opt} finishes there (its failed speculation traps).
+     * Under the loader lock. False when no cell names the body as installed (made not entrant already).
+     */
+    static boolean invalidate(long opt)
+    {
+        if (cells.isZero())
+        {
+            return false;
+        }
+        long base = 0L;
         Address c = cells.toAddress();
         int k = 0;
         while (k < nCells)
         {
             if (c.plus(24L).loadLong() == (opt | 1L))
             {
-                long blob = c.plus(16L).loadLong();
-                long w32 = c.plus(32L).loadLong();
-                long w40 = c.plus(40L).loadLong();
-                int blobLen = (int) (w32 >>> 32);
-                int nameOff = (int) w32;
-                int reg = ClassRegistry.classRegByNameAt(Address.fromLong(blob), nameOff);
-                if (reg < 0 || ClassRegistry.clTab[reg].base.toAddress().toLong() != blob)
+                long b = c.plus(CELL_BASELINE).loadLong();
+                Address entry = Address.fromLong(b);
+                if (b != 0L && entry.loadInt() == A64Enc.b((int) ((opt - b) >> 2)))
                 {
-                    return 0L;
+                    entry.store(A64Enc.nop());          // B and NOP: both safe to swap under a running core
+                    Heap.publishCode(entry, entry.plus(4L));
                 }
-                LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(Address.fromLong(blob)), blobLen, reg);
-                return Loader.compileDeopt(c.plus(8L).loadLong(), (int) w40, (int) ((w40 >>> 32) & 1L), prologue);
+                if (b != 0L)
+                {
+                    LazyCompiler.redirectBody(opt, b);  // the holders a recompile moved to opt
+                }
+                long w40 = c.plus(40L).loadLong();
+                long times = ((w40 >>> 34) & 0xFFL) + 1L;
+                c.plus(40L).store((w40 & 0x3_FFFF_FFFFL) | (times << 34));
+                if (times >= MAX_INVALIDATIONS || b == 0L)
+                {
+                    c.plus(24L).store(0L);              // given up: Baseline for good
+                    c.store(-1L);
+                    gaveUp += 1;
+                }
+                else
+                {
+                    c.plus(24L).store(b);               // counted again: hot once more, it recompiles
+                    c.store(hotThreshold);
+                }
+                if (base == 0L)
+                {
+                    base = b;
+                }
+                dead(opt, c.toLong());
             }
             c = c.plus((long) CELL_BYTES);
             k += 1;
         }
-        return 0L;
+        if (base == 0L)
+        {
+            return false;
+        }
+        Address at = Address.fromLong(opt);
+        long delta = (base - opt) >> 2;
+        if (at.loadInt() == A64Enc.nop() && delta < (1L << 25) && delta >= -(1L << 25))
+        {
+            at.store(A64Enc.b((int) delta));
+            Heap.publishCode(at, at.plus(4L));
+        }
+        notEntrant += 1;
+        return true;
+    }
+
+    private static void dead(long opt, long cell)
+    {
+        if (nDead == deadOpt.length)
+        {
+            long[] o = new long[nDead * 2];
+            long[] c = new long[nDead * 2];
+            for (int i = 0; i < nDead; i++)
+            {
+                o[i] = deadOpt[i];
+                c[i] = deadCell[i];
+            }
+            deadOpt = o;
+            deadCell = c;
+        }
+        deadOpt[nDead] = opt;
+        deadCell[nDead] = cell;
+        nDead += 1;
     }
 
     /** Restore the cell's class context and compile its method with the optimizing tier: the body, or 0. */

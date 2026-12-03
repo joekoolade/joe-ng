@@ -507,6 +507,13 @@ public interface Symbols
         return 0L;
     }
 
+    /** O5-2 D2: a speculation's failing arm (a profile guard's miss, a broken CHA patch point) deoptimizes instead of
+     *  dispatching. */
+    default boolean deoptGuards()
+    {
+        return false;
+    }
+
     default long yieldCellAddr()
     {
         return 0L;

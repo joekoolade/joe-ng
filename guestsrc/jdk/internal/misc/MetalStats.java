@@ -283,6 +283,10 @@ public final class MetalStats
         "deoptimization traps installed in optimized code",
         "... traps taken (each resumed in a Baseline body)",
         "... resume bodies compiled (one per trap site)",
+        "speculative inlines whose failing arm deoptimizes",
+        "... traps taken at a profile guard (another receiver type)",
+        "... traps taken at a broken CHA patch point",
+        "... optimized bodies made not entrant (recompiled when hot again)",
     };
 
     public static final String[] NET_NAMES = {

@@ -70,6 +70,10 @@ public final class MInstr
     public int siteBci = -1;
     /** O5-2, a {@link A64Select#TRAP}: the bytecode state it deoptimizes to; its values are this instruction's uses. */
     public MState state;
+    /** O5-2 D2, a dispatch ({@code CALLR}): the state its invoke would deoptimize to, and that state's value
+     *  registers -- the uses a TRAP in place of the dispatch takes. Null when the method may not trap. */
+    public MState callState;
+    public int[] stateUses;
     /** Linear position, set by {@link Liveness}: uses read at 4*index, clobbers at +1..+2, defs written at +3. */
     public int pos;
 

@@ -100,6 +100,8 @@ public final class OptCompiler
     public long memoryBudget;
     /** O4-1b: compile relocatable (the board's compile-once path); after it, whether the base was read unfixed. */
     public boolean relocatable;
+    /** O5-2 D2: start the body with a NOP that making it not entrant rewrites (the board, with guard traps on). */
+    public boolean entryNop;
     public boolean baseRead;
     /** O2-1: reloads {@link ReloadReuse} turned into moves or dropped. */
     public int reused;
@@ -136,6 +138,7 @@ public final class OptCompiler
         }
         A64Emit e = new A64Emit(f, syms, sel.nonLeaf);
         e.relocatable = relocatable;
+        e.entryNop = entryNop;
         words = e.emit(base, codeLength);
         baseRead = e.cbBaseRead();
         if (words == null)

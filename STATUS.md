@@ -4,6 +4,33 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O5-2 D2: FAILED SPECULATION DEOPTIMIZES; BODIES MADE NOT ENTRANT (2026-12-03).** A profile guard's (O4-4b) and a
+  CHA patch point's (O4-5) failing arm is now a TRAP instead of the full dispatch -- HotSpot's uncommon trap. A checked
+  dispatch carries its invoke's state (`MInstr.callState`, taken before the receiver check, as D1's countdown); the
+  Inliner puts the TRAP there, with a reason (`MState.CLASS_CHECK`/`CHA`) in a new record word that also counts its
+  firings. Every optimizing body on the board starts with a NOP, so it can be made NOT ENTRANT (`OptJit.invalidate`):
+  the NOP becomes `B` to the Baseline body it replaced (now kept in the counter cell at +56 and pinned), that body's
+  entry is a NOP again, the lazy holders move back, and the counter starts over, so the method recompiles once hot.
+  A guard that traps 4 times (HotSpot's PerBytecodeTrapLimit) puts its (method, bci) on a no-speculation list
+  (`CalleeBodies.speculate`) and invalidates; a broken patch point invalidates at once (`ChaDeps.breakAt`; a frame
+  already inside traps at it). 8 invalidations and a method stays Baseline. A resume for a body made not entrant
+  finds its class context through a dead-body list. `opttrap=0` restores the O4 dispatch arms (and no entry NOP).
+  - New `DeoptGuardProbe` (regress list): a guard missed by a subclass and by another interface implementor, under
+    and past the limit, with int/long/float/double/reference values and a partial expression live across the call;
+    a CHA site broken from outside and from inside a running loop; the sums equal the host's. GuardInlineProbe and
+    ChaInlineProbe now run through the traps too.
+  - virt, 31 opt probes under `opthot=100`: 31/31 with D2 (186 trap arms, 26 guard traps + 1 CHA trap, 11 bodies made
+    not entrant, 6 no-speculation sites); 31/31 with D2 + `optdeopt=5` (279,857 deopts); 31/31 `opttrap=0` (control).
+    `make test` 0 failures, overlaycheck OK.
+  - **Found on the way, not D2's:** `BoardCallees.selectFrom` declines a method inherited from a superclass that was
+    never instantiated itself (its state stays below initialized), so DeoptGuardProbe's CHA phase inlined nothing
+    until it did `new Base()`. In BACKLOG.
+  - **Pi, same session, FrameBench pass 2:** D2 (59c180df62bdfb99) 386.6 / 412.9 / 408.6 / 391.3 ms over four boots;
+    `opttrap=0` (8b719bdbe17a935b) 391.4 / 391.0. 8 trap arms, none taken; every checksum right. fib(32) is faster
+    with D2 (53.4-56.3 vs 57.3-58.0: no dispatch arm in the guarded path), but sha256 is bimodal under D2 -- 122.7,
+    135.1, 135.4, 127.6 against 121.9 twice -- though it has no trap sites; the entry NOP shifts every optimizing body
+    by 4 bytes, so loop alignment is the suspect. NOT YET EXPLAINED. D2 is live on the Pi.
+
 - **O5-2 D1: DEOPTIMIZATION -- THE MECHANISM, UNDER `optdeopt=N` (2026-12-03).** An optimizing body can now trap
   and go on as Baseline code from the trap's bytecode (PLAN.md "O5-2 deoptimization"): HotSpot's uncommon trap,
   resumed the way Jikes RVM's OSR resumes in its baseline compiler. A `TRAP` MInstr ends a cold block with a BL to a

@@ -14,6 +14,7 @@ package vm;
 import asm.A64Enc;
 import board.Uart;
 import compiler.Baseline;
+import compiler.opt.MState;
 import magic.Address;
 import magic.Magic;
 import magic.ObjectReference;
@@ -59,6 +60,26 @@ final class Deopt
     static long traps;            // traps taken
     static long resumeCompiles;   // resume bodies compiled (once per trap site)
     static long resumeFailed;     // traps whose resume body could not be compiled (fatal)
+
+    // ---- O5-2 D2: failed speculation ------------------------------------------------------------------------------
+
+    /** {@code opttrap=0}: a speculation's failing arm keeps its dispatch (O4-4b/O4-5) instead of trapping. */
+    static boolean guards = true;
+
+    /**
+     * Traps at one profile-guard site before its body is made not entrant and the site compiled without the guard:
+     * HotSpot's {@code PerBytecodeTrapLimit} (4). A receiver type the profile never saw costs a few resumes, not the
+     * guard.
+     */
+    static final int TRAP_LIMIT = 4;
+
+    static long classTraps;       // traps taken at a profile guard (a receiver of another type)
+    static long chaTraps;         // ... at a broken CHA patch point (a frame that was already in the body)
+
+    /** The call sites (method bytecode address, bci) a recompile must not speculate on: their guard kept trapping. */
+    private static long[] nsCode = new long[16];
+    private static int[] nsBci = new int[16];
+    static int nNoSpec;
 
     /** Build the stub and, with {@code optdeopt=N}, the countdown (before any optimizing compile reads either). */
     static void init(int n)
@@ -129,9 +150,9 @@ final class Deopt
     {
         int n = 0;
         int k = 0;
-        while (k + 6 <= dw.length)
+        while (k + 7 <= dw.length)
         {
-            k += 6 + dw[k + 2] + dw[k + 3];
+            k += 7 + dw[k + 2] + dw[k + 3];
             n += 1;
         }
         return n;
@@ -180,7 +201,7 @@ final class Deopt
         int j = 0;
         while (j < n)
         {
-            int kind = r.plus(24L + j * 4L).loadInt() & 15;
+            int kind = r.plus(28L + j * 4L).loadInt() & 15;
             if (kind == Baseline.DEOPT_A)
             {
                 nRefs += 1;
@@ -200,7 +221,7 @@ final class Deopt
         j = 0;
         while (j < n)
         {
-            int e = r.plus(24L + j * 4L).loadInt();
+            int e = r.plus(28L + j * 4L).loadInt();
             int kind = e & 15;
             if (kind != 0)
             {
@@ -256,7 +277,7 @@ final class Deopt
                 j = 0;
                 while (j < n)
                 {
-                    int e = r.plus(24L + j * 4L).loadInt();
+                    int e = r.plus(28L + j * 4L).loadInt();
                     Uart.write(Magic.bytes("  slot "));
                     VM.printDec(j);
                     Uart.write(Magic.bytes(" kind "));
@@ -275,7 +296,86 @@ final class Deopt
         {
             Address.fromLong(cell).store((long) period);
         }
+        int rw = r.plus(24L).loadInt();
+        int reason = rw & 0xFF;
+        if (reason == MState.CLASS_CHECK || reason == MState.CHA)
+        {
+            failed(r, rw, opt);
+        }
         return body;
+    }
+
+    /**
+     * D2: a speculation failed at record {@code r} of the body at {@code opt}. A CHA patch point's body was made not
+     * entrant when the patch broke ({@link ChaDeps}), so this frame was already in it: only counted. A profile guard
+     * counts its traps, and at {@link #TRAP_LIMIT} its site goes on the no-speculation list and the body is made not
+     * entrant, so the method recompiles with that call a dispatch (HotSpot's Reason_class_check, make_not_entrant).
+     */
+    private static void failed(Address r, int rw, long opt)
+    {
+        int fired = (rw >>> 8) + 1;
+        r.plus(24L).store((rw & 0xFF) | (fired << 8));
+        if ((rw & 0xFF) == MState.CHA)
+        {
+            chaTraps += 1L;
+            return;
+        }
+        classTraps += 1L;
+        if (fired != TRAP_LIMIT)
+        {
+            return;
+        }
+        VM.loaderLock(VM.LOCK_OPT_HOT);
+        try
+        {
+            long code = OptJit.codeOf(opt);
+            if (code != 0L)
+            {
+                noSpeculation(code, r.plus(4L).loadInt());
+            }
+            OptJit.invalidate(opt);
+        }
+        finally
+        {
+            VM.loaderUnlock();
+        }
+    }
+
+    /** Record that the call at {@code bci} of the method at {@code code} is not to be speculated on. Loader lock. */
+    private static void noSpeculation(long code, int bci)
+    {
+        if (!speculate(code, bci))
+        {
+            return;
+        }
+        if (nNoSpec == nsCode.length)
+        {
+            long[] c = new long[nNoSpec * 2];
+            int[] b = new int[nNoSpec * 2];
+            for (int i = 0; i < nNoSpec; i++)
+            {
+                c[i] = nsCode[i];
+                b[i] = nsBci[i];
+            }
+            nsCode = c;
+            nsBci = b;
+        }
+        nsCode[nNoSpec] = code;
+        nsBci[nNoSpec] = bci;
+        nNoSpec += 1;
+    }
+
+    /** Whether a compile of the method at {@code code} may speculate at its call at {@code bci}. Loader lock. */
+    static boolean speculate(long code, int bci)
+    {
+        for (int i = 0; i < nNoSpec; i++)
+        {
+            if (nsCode[i] == code && nsBci[i] == bci)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Compile the resume body for record {@code r} of the optimizing body at {@code opt}, pinned (the record holds
@@ -317,7 +417,7 @@ final class Deopt
         int j = 0;
         while (j < nl + ns)
         {
-            int kind = r.plus(24L + j * 4L).loadInt() & 15;
+            int kind = r.plus(28L + j * 4L).loadInt() & 15;
             if (kind != 0)
             {
                 int k;

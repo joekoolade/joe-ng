@@ -2869,6 +2869,12 @@ public final class VM
         {
             Deopt.log = true;
         }
+        DataReference ot = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("opttrap"), ot.toAddress(), 8) > 0 && ot.loadUnsignedByte() == 0x30)
+        {
+            Deopt.guards = false;                         // O5-2 D2: opttrap=0, speculation keeps its dispatch arm
+            Uart.write(Magic.bytes("opttrap off\n"));
+        }
         Deopt.init(deoptN);                               // O5-2: the trap stub; optdeopt=N traps every Nth call
         if (deoptN > 0)
         {
@@ -3178,7 +3184,7 @@ public final class VM
         long k = tail - 2L - nd;
         long end = tail - 2L;
         long w = (pc - start) >> 2;
-        while (k + 6L <= end)
+        while (k + 7L <= end)
         {
             Address r = map.plus(k * 4L);
             if (r.loadInt() == w)
@@ -3186,7 +3192,7 @@ public final class VM
                 deoptRecordStart = start;
                 return r.toLong();
             }
-            k += 6L + r.plus(8L).loadInt() + r.plus(12L).loadInt();
+            k += 7L + r.plus(8L).loadInt() + r.plus(12L).loadInt();
         }
         return 0L;
     }

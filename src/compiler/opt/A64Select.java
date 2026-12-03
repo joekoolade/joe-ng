@@ -178,6 +178,14 @@ public final class A64Select
     /** O5-2: the {@code optdeopt=N} countdown cell (0: off), and whether this method may trap at all. */
     private long deoptCell;
     private boolean deoptOk;
+    /** O5-2 D2: a dispatch's speculative inline may deoptimize on its failing arm (the board, a method that may trap). */
+    private boolean guardTraps;
+    /** O5-2 D2: the state the next CALLR takes ({@link MInstr#callState}), and its value registers; null: none. */
+    private MState callState;
+    private int[] callStateUses;
+    /** O5-2 D2: the dispatches given a state, checked with the traps. */
+    private MInstr[] stateCalls = new MInstr[4];
+    private int nStateCalls;
     /** O5-2: set for a body selected to be INLINED: no traps, since a trap there would resume the callee's bytecode
      *  in the caller's frame (the single-frame rule: an inlined body never deoptimizes). */
     public boolean noTraps;
@@ -296,7 +304,7 @@ public final class A64Select
                 }
             }
         }
-        if (nTraps > 0)
+        if (nTraps > 0 || nStateCalls > 0)
         {
             checkTraps();
         }
@@ -624,6 +632,7 @@ public final class A64Select
         MInstr tr = emit(TRAP, -1, uses[0], x);
         tr.term = true;
         tr.state = st;
+        tr.imm = MState.STRESS;
         nonLeaf = true;                                      // the trap is a BL: the frame saves its link register
         if (nTraps == traps.length)
         {
@@ -762,6 +771,18 @@ public final class A64Select
                 trp.add(MInstr.jump(trapConts[t]));
                 trp.link(trapConts[t]);
                 trapsDropped += 1;
+            }
+        }
+        for (int t = 0; t < nStateCalls; t++)
+        {
+            int[] u = stateCalls[t].stateUses;
+            for (int k = 0; k < u.length; k++)
+            {
+                if (!defined[u[k]])
+                {
+                    stateCalls[t].callState = null;              // D2: no trap here, the dispatch stays its other arm
+                    stateCalls[t].stateUses = null;
+                }
             }
         }
     }
@@ -960,8 +981,10 @@ public final class A64Select
         {
             nonLeaf = true;                                  // Baseline's leaf decision, so the polls and LR match
         }
-        deoptCell = checks && !uninterruptible && !g.isSynchronized && !noTraps ? syms.deoptCountdownCell() : 0L;
-        deoptOk = deoptCell != 0L && !hasMonitors();
+        boolean trapsOk = checks && !uninterruptible && !g.isSynchronized && !noTraps && !hasMonitors();
+        deoptCell = trapsOk ? syms.deoptCountdownCell() : 0L;
+        deoptOk = deoptCell != 0L;
+        guardTraps = trapsOk && syms.deoptGuards();
         if (g.isSynchronized && checks)
         {
             if (g.isStatic)
@@ -1530,6 +1553,14 @@ public final class A64Select
         {
             deoptCountdown(x);                               // O5-2 optdeopt=N: re-execute this invoke in Baseline
         }
+        callState = null;
+        callStateUses = null;
+        if (guardTraps && (x.aux2 == 0xB6 || x.aux2 == 0xB9))
+        {
+            int[][] su = new int[1][];
+            callState = mstate(x.state, su);                 // O5-2 D2: a failed speculation re-executes the invoke
+            callStateUses = su[0];
+        }
         if ((x.aux2 == 0xB6 && !syms.isDesiredAssertionStatus(cp)) || x.aux2 == 0xB9)
         {
             nullCheck(v(x.in[0]), x);                        // a call on a null receiver (Baseline's order: first)
@@ -1611,6 +1642,24 @@ public final class A64Select
         uses[n] = t;
         pins[n] = -1;                                        // the target: any register the arguments leave
         MInstr m = emit(CALLR, d, uses, x);
+        if (callState != null)
+        {
+            m.callState = callState;
+            m.stateUses = callStateUses;
+            if (nStateCalls == stateCalls.length)
+            {
+                MInstr[] gs = new MInstr[nStateCalls * 2];
+                for (int i = 0; i < nStateCalls; i++)
+                {
+                    gs[i] = stateCalls[i];
+                }
+                stateCalls = gs;
+            }
+            stateCalls[nStateCalls] = m;
+            nStateCalls += 1;
+            callState = null;
+            callStateUses = null;
+        }
         m.fixedUses = pins;
         if (d >= 0)
         {

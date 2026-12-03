@@ -107,6 +107,11 @@ final class BoardCallees implements CalleeBodies
         return guardTib;
     }
 
+    public boolean speculate(int bci)
+    {
+        return Deopt.speculate(callerCode, bci);         // O5-2 D2: not where a guard kept trapping
+    }
+
     /**
      * O4-4b: the method a dispatch of {@code cp} selects (JVMS 5.4.6) for the site's one profiled receiver type,
      * compiled in its declaring class's context. Selection walks the receiver's class and its superclasses for the

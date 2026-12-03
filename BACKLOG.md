@@ -201,10 +201,13 @@ Constraints that hold across all phases:
 - **Opt-tier candidates after O4-5 (2026-12-02; background compilation and implicit null checks (O5-1) taken
   first).** In value order: (1) **Implicit receiver checks** -- O5-1 leaves an invoke's receiver check explicit
   (the block after it does not start with a load through the receiver, so `implicitFits` declines it). (2)
-  **Deopt D2** -- the mechanism is in (O5-2 D1, `optdeopt=N`); next, CHA patch points and profile guards branch to a
-  trap instead of a dispatch arm, with a recompile policy (a trapping body made not entrant; a site that keeps
-  trapping compiled without the speculation). Open from D1: resume bodies are pinned for ever (one per trap site
-  hit), and monitors/unboxed state are declined. (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
+  **Deopt leftovers** -- D1 and D2 are in (O5-2). Open: resume bodies and bodies made not entrant are pinned for
+  ever (one resume body per trap site hit); monitors/unboxed state are declined; the no-speculation list is a linear
+  scan; a receiver profile is not reset when its body is made not entrant (the list stands in for it). **Speculative
+  selection skips an uninitialized superclass** -- `BoardCallees.selectFrom` breaks its superclass walk at a class
+  whose state is below `ST_INITIALIZED`, so a method inherited from a class never instantiated itself (only through
+  a subclass) is declined for CHA and guarded inlining (found writing DeoptGuardProbe: `cha=0` until `new Base()`);
+  JVMS 5.5 initializes the superclass first, so check whether the state is set there. (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
   (long-running `main` loops). (4) **CHA query scan** -- `ChaDeps.overriddenBelow` scans every
   registered class (3.4 ms per Pi FrameBench boot); a per-class subclass list removes it. (5) **Cross-core patch
   visibility** -- a patch point (O4-5) or entry patch (O4-2b) reaches another core at its next context
