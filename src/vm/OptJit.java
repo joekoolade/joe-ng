@@ -255,6 +255,14 @@ final class OptJit
             VM.printDec(notRecompiled);
             Uart.write(Magic.bytes(" rms="));
             VM.printDec((int) (recompileTicks * 1000L / Magic.readCNTFRQ_EL0()));
+            Uart.write(Magic.bytes(" bg="));
+            VM.printDec(bgDone);
+            Uart.write(Magic.bytes(" queued="));
+            VM.printDec(queued);
+            Uart.write(Magic.bytes(" qfull="));
+            VM.printDec(queueFull);
+            Uart.write(Magic.bytes(" waitmax="));
+            VM.printDec((int) (bgWaitMax * 1000L / Magic.readCNTFRQ_EL0()));
         }
         Uart.putc(0x0A);
     }
@@ -366,6 +374,10 @@ final class OptJit
         {
             return;                                     // not installed yet, given up on, or done
         }
+        if (background && enqueue(cell))
+        {
+            return;                                     // the compiler task takes it; this activation stays Baseline
+        }
         long t0 = Magic.readCNTPCT_EL0();
         VM.loaderLock(VM.LOCK_OPT_HOT);                 // the compile context is static: one compiler at a time
         try
@@ -377,6 +389,128 @@ final class OptJit
             VM.loaderUnlock();
         }
         recompileTicks += Magic.readCNTPCT_EL0() - t0;
+    }
+
+    // ---- O4-6: background compilation ----------------------------------------------------------------------------
+
+    /**
+     * {@code optbg=0}: recompile on the thread whose counter ran out, under the loader lock, as O4-2b did. Otherwise
+     * a hot body is queued for the compiler task and its caller goes on in Baseline -- HotSpot's background
+     * compilation ({@code BackgroundCompilation}, on by default): the program stops paying for the compiles of what
+     * it warms, and the Pi's idle cores do them.
+     */
+    static boolean background = true;
+
+    private static final int QUEUE = 256;
+    private static final long[] queue = new long[QUEUE];       // counter cells, oldest at qHead
+    private static final long[] queuedAt = new long[QUEUE];    // ... and the CNTPCT each was queued at
+    private static int qHead;
+    private static int qCount;
+    private static int qLock = -1;                             // kernel semaphore used as the queue's mutex
+    private static int qReady = -1;                            // ... and one counting the queued cells
+    private static int compilerTask = -1;
+
+    static int queued;            // hot bodies handed to the compiler task
+    static int queueFull;         // ... not: the queue was full, so the caller compiled
+    static int bgDone;            // recompiles the compiler task ran
+    static long bgWaitTicks;      // CNTPCT from queued to the compile's end, summed
+    static long bgWaitMax;        // ... the longest
+
+    /** Queue {@code cell} for the compiler task (starting it on first use); false when the caller must compile. */
+    private static boolean enqueue(long cell)
+    {
+        if (compilerTask < 0 && !startCompiler())
+        {
+            return false;
+        }
+        VMScheduler.semWait(qLock);
+        boolean ok = qCount < QUEUE;
+        if (ok)
+        {
+            int at = (qHead + qCount) % QUEUE;
+            queue[at] = cell;
+            queuedAt[at] = Magic.readCNTPCT_EL0();
+            qCount += 1;
+            queued += 1;
+        }
+        else
+        {
+            queueFull += 1;
+        }
+        VMScheduler.kernelPost(qLock);
+        if (ok)
+        {
+            VMScheduler.kernelPost(qReady);
+        }
+        return ok;
+    }
+
+    /** Start the compiler task once; false (and background off) when the image holds no entry for it. */
+    private static boolean startCompiler()
+    {
+        VM.loaderLock(VM.LOCK_OPT_HOT);                 // two first hots must not start two tasks
+        try
+        {
+            if (compilerTask >= 0)
+            {
+                return true;
+            }
+            long entry = VM.optCompilerTaskAddr;
+            if (entry == 1L)
+            {
+                compilerTask();                         // never runs: makes the writer compile + stash compilerTask
+            }
+            if (entry == 0L)
+            {
+                background = false;
+                return false;
+            }
+            qLock = VMScheduler.kernelSem(1);
+            qReady = VMScheduler.kernelSem(0);
+            compilerTask = VMScheduler.spawnKernel(entry);
+            return true;
+        }
+        finally
+        {
+            VM.loaderUnlock();
+        }
+    }
+
+    /** The compiler task: take a queued cell, recompile it under the loader lock, repeat. Never returns. */
+    static void compilerTask()
+    {
+        while (true)
+        {
+            VMScheduler.semWait(qReady);
+            VMScheduler.semWait(qLock);
+            long cell = queue[qHead];
+            long at = queuedAt[qHead];
+            qHead = (qHead + 1) % QUEUE;
+            qCount -= 1;
+            VMScheduler.kernelPost(qLock);
+            long t0 = Magic.readCNTPCT_EL0();
+            VM.loaderLock(VM.LOCK_OPT_HOT);
+            try
+            {
+                recompileLocked(Address.fromLong(cell));
+            }
+            catch (Throwable t)
+            {
+                notRecompiled += 1;                     // a compile that threw: the body stays Baseline
+            }
+            finally
+            {
+                VM.loaderUnlock();
+            }
+            long t1 = Magic.readCNTPCT_EL0();
+            recompileTicks += t1 - t0;
+            bgDone += 1;
+            bgWaitTicks += t1 - at;
+            if (t1 - at > bgWaitMax)
+            {
+                bgWaitMax = t1 - at;
+            }
+        }
     }
 
     /** O4-5: the optimizing compile the current recompile made; null when it made none (or reused a body). */

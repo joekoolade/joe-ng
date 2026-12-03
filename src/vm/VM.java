@@ -2823,6 +2823,13 @@ public final class VM
             BoardCallees.cha = false;                     // O4-5: optcha=0, no inlining from class hierarchy analysis
             Uart.write(Magic.bytes("optcha off\n"));
         }
+        DataReference ob = Heap.allocData(16);
+        int obn = manifestValue(conf, flen, Magic.bytes("optbg"), ob.toAddress(), 8);
+        if (obn > 0 && ob.loadUnsignedByte() == 0x30)
+        {
+            OptJit.background = false;                    // O4-6: optbg=0, recompile on the caller's thread
+            Uart.write(Magic.bytes("optbg off\n"));
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {
@@ -4738,6 +4745,7 @@ public final class VM
     static long taskRAddr;             // VM.taskR()V — UART reader task entry (writer-stashed)
     public static long netRxTaskAddr;  // board.cyw43.WlanPoll.rxTask()V -- the WiFi RX poller task (writer-stashed)
     public static long virtNetRxTaskAddr;  // board.virt.VirtioNet.rxTask()V -- the virtio-net RX task (writer-stashed)
+    static long optCompilerTaskAddr;   // OptJit.compilerTask()V -- the background compiler task (writer-stashed)
     static long secondaryMainAddr;     // VM.secondaryMain(I)V — secondary-core entry (writer-stashed)
     public static long pageBlockAddr;         // <Platform>.pageBlock(J)J -- the board's descriptor for a 2 MiB block
     public static long startSecondariesAddr;  // <Platform>.startSecondaries(J)V -- release cores 1-3 at an entry

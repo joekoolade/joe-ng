@@ -5282,7 +5282,10 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   - **O4-5 DONE: CHA behind patch points** (`ChaDeps`, `BoardCallees.chaBody`, `PATCHPT`): inline what no loaded
     subclass overrides, with a NOP that registering an overriding class rewrites as a branch to the dispatch (Jikes
     RVM's patch points, no deopt); `optcha=0` turns it off. Pi FrameBench neutral, recompile +30 ms.
-  - **Later (O5 or BACKLOG): deopt (CHA without the dispatch arm, speculation past it), OSR for long-running loops.**
+  - **O4-6 DONE: background compilation** (`OptJit.compilerTask`): a hot body is queued and the program goes on in
+    Baseline while a kernel task recompiles it on a free core; `optbg=0` compiles on the caller. Pi steady state
+    unchanged; 64-byte entry alignment was tried and dropped (no effect).
+  - **Later (BACKLOG.md "Opt-tier candidates after O4-5"): deopt (CHA without the dispatch arm, speculation past it), OSR for long-running loops.**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and
   passes the regression with every accepted method opt-compiled. That is O1 done: opt code behaves exactly like

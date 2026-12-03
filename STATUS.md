@@ -4,6 +4,27 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O4-6: BACKGROUND COMPILATION (2026-12-03).** A Baseline counter that runs out (`OptJit.hot`) no longer
+  recompiles on the caller's thread: it queues the counter cell in a 256-entry ring (two kernel semaphores, one as
+  the queue's mutex and one counting cells) and returns, so the activation and every call until the install stay
+  Baseline. A kernel task (`OptJit.compilerTask`, started on the first hot body; its entry is writer-stashed as
+  `VM.optCompilerTaskAddr`) takes cells and runs the unchanged `recompileLocked` under the loader lock on whichever
+  core is free -- HotSpot's `BackgroundCompilation`. A full queue falls back to compiling on the caller; `optbg=0`
+  restores O4-2b's synchronous recompile. A counter that fires again before its install queues the cell twice; the
+  second compile finds the body done and returns (bg 46 vs 44 patched). `/threads` adds four rows (background
+  compiles, queue full, summed and longest queued-to-installed wait); `scripts/virt.sh` takes `VIRT_INIT_EXTRA`.
+  - virt: the 29 probes pass under default and `opthot=100` (stress: 2,489 background compiles, queue never full,
+    longest wait ~1 s); the inline probes pass under `optbg=0`; `make test` 0 failures.
+  - **Pi, same session:** 46 compiles run on the compiler task, longest wait 145-148 ms, recompile time 502-510 ms
+    (sync 443-453: it now runs beside the program and no longer stalls it). FrameBench total bg 412-471 vs sync
+    423-444 -- the only kernel that moves is fib, FIRST in the run: 74-86 ms bg vs 57-64 sync, because its reps run
+    while the task is still draining the startup backlog. **Two runs per boot settle it:** pass 2 fib 57.2/57.4 bg vs
+    57.2/58.0 sync, total 425.5/413.1 vs 412.3/413.9 -- steady state identical.
+  - **Tried and dropped: 64-byte entry alignment** (HotSpot's `CodeEntryAlignment`), on the theory that fib's speed
+    moved with where the arena put its body. 3 boots each: bg+align fib 82.5-84.1, bg 74.2-85.7, sync+align
+    60.4-62.1 -- no effect, and the two-pass run showed the cause was timing, not placement.
+  - Follow-ups in BACKLOG.md ("Opt-tier candidates after O4-5"): implicit null checks, deopt, OSR, the CHA scan,
+    cross-core patch visibility.
 - **O4-5: CLASS HIERARCHY ANALYSIS BEHIND PATCH POINTS (2026-12-02).** An invokevirtual the opt tier cannot bind
   statically is first offered to `CalleeBodies.chaBody`: the board (`BoardCallees.chaBody`) finds the named class's
   vtable slot for the method in the vtable registry, whose entry records the blob of the class that DECLARED what
