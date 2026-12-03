@@ -36,6 +36,9 @@ public final class OptCompiler
     private int gcMapWord;
     private int[] dynWord;
     private int[] patchWord = new int[0];
+    private int[] implicitWord = new int[0];
+    private int[] implicitTarget = new int[0];
+    private int nImplicit;
     private int[] patchBranch = new int[0];
     private int[] patchDep = new int[0];
     private int nPatch;
@@ -150,6 +153,9 @@ public final class OptCompiler
         patchBranch = e.patchBranch;
         patchDep = e.patchDep;
         nPatch = e.nPatch;
+        implicitWord = e.implicitWord;
+        implicitTarget = e.implicitTarget;
+        nImplicit = e.nImplicit;
         dynCp = e.dynCp;
         nDyn = e.nDyn;
         nHandlers = e.nHandlers;
@@ -189,6 +195,22 @@ public final class OptCompiler
     public int patchDep(int i)
     {
         return patchDep[i];
+    }
+
+    /** O5-1: the implicit null checks of the last generate: each access's word and its throw block's word. */
+    public int implicitCount()
+    {
+        return nImplicit;
+    }
+
+    public int implicitWord(int i)
+    {
+        return implicitWord[i];
+    }
+
+    public int implicitTarget(int i)
+    {
+        return implicitTarget[i];
     }
 
     public int handlerCount()

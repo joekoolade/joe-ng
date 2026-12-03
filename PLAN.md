@@ -5285,6 +5285,9 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   - **O4-6 DONE: background compilation** (`OptJit.compilerTask`): a hot body is queued and the program goes on in
     Baseline while a kernel task recompiles it on a free core; `optbg=0` compiles on the caller. Pi steady state
     unchanged; 64-byte entry alignment was tried and dropped (no effect).
+  - **O5-1 DONE: implicit null checks** (`VMScheduler.unmapNullPage`, `A64Emit.implicitAt`, `VM.implicitNullAt`):
+    page 0 unmapped after SMP start, a null check fused into the access it guards, and a fault at a recorded PC
+    resumed in the body's out-of-line NPE block; `optnull=0` keeps them explicit. Pi FrameBench pass 2 -6%.
   - **Later (BACKLOG.md "Opt-tier candidates after O4-5"): deopt (CHA without the dispatch arm, speculation past it), OSR for long-running loops.**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and

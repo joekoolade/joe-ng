@@ -491,15 +491,61 @@ public final class A64Select
         from.nSuccs = 0;
     }
 
-    /** Baseline's nullCheck: a null {@code ref} throws NullPointerException. */
+    /**
+     * O5-1: the machine leaves page 0 unmapped, so a load or store through null at an offset below
+     * {@link #NULL_PAGE} faults. Set by the VM once it has unmapped the page; the writer leaves it off.
+     */
+    public static boolean nullPage;
+
+    /** O5-1: the bytes from address 0 that fault ({@code VM}'s unmapped page). */
+    public static final int NULL_PAGE = 4096;
+
+    /** O5-1: a {@code CBZ}'s aux: a null check the emitter may leave to the access right after it. */
+    public static final int IMPLICIT_NULL = 1;
+
+    /**
+     * Baseline's nullCheck: a null {@code ref} throws NullPointerException. O5-1: with {@link #nullPage} the check is
+     * a {@code CBZ} to an out-of-line throw block, marked {@link #IMPLICIT_NULL}; when the access it guards comes
+     * next, the emitter drops it and records the access's PC with the throw block's (HotSpot's implicit exception
+     * table), and a fault there resumes in that block.
+     */
     private void nullCheck(int ref, Instr x)
     {
         if (!checks)
         {
             return;
         }
+        if (nullPage)
+        {
+            MInstr br = emit(CBZ, -1, new int[] { ref }, x);
+            br.aux = IMPLICIT_NULL;
+            coldGuard(br, Symbols.NEW_NPE, new int[0], x.bci);
+            return;
+        }
         MInstr br = emit(CBNZ, -1, new int[] { ref }, x);
         guard(br, Symbols.NEW_NPE, new int[0], x.bci);
+    }
+
+    /**
+     * O5-1: {@link #guard}, with {@code br} TAKEN when the check FAILS and the throw block appended to the layout,
+     * so the code that goes on follows the check directly -- where a dropped implicit check leaves its access.
+     */
+    private void coldGuard(MInstr br, int helper, int[] args, int pos)
+    {
+        MBlock from = cur;
+        MBlock ok = subBlock(from);
+        MBlock thr = f.newBlock();
+        thr.cover = from.cover;
+        moveSuccs(from, ok);
+        br.term = true;
+        br.targets = new MBlock[] { thr, ok };
+        from.link(ok);
+        from.link(thr);
+        cur = thr;
+        int exc = valueVreg(Kind.A);
+        callInstr(HCALL, exc, args, helper, 0, pos);
+        throwValue(exc, pos);
+        cur = ok;
     }
 
     /** Baseline's boundsCheck: null, then an index not below the length (unsigned, so a negative one too) throws

@@ -6042,17 +6042,42 @@ public final class Loader
      */
     private static long gcMapOf(int[] words, int codeLen)
     {
+        return gcMapOf(words, codeLen, null, null);
+    }
+
+    /**
+     * O5-1: the same, with the body's implicit null checks after the map words -- {@code iw.length} pairs (the
+     * access's word, the throw block's word), their count, then {@link VM#IMPLICIT_MARK} as the array's last
+     * element -- so the table lives and dies with the body's map ({@link VM#implicitNullAt} reads it).
+     */
+    private static long gcMapOf(int[] words, int codeLen, int[] iw, int[] it)
+    {
         int n = words.length - codeLen;
         if (n <= 0)
         {
             return 0L;
         }
-        Address m = Heap.allocArrayOld(n, 4).plus(ObjectModel.ARRAY_BASE_OFFSET);
+        int ni = iw == null ? 0 : iw.length;
+        int extra = ni > 0 ? 2 * ni + 2 : 0;
+        Address m = Heap.allocArrayOld(n + extra, 4).plus(ObjectModel.ARRAY_BASE_OFFSET);
         int k = 0;
         while (k < n)
         {
             m.plus(k * 4L).store(words[codeLen + k]);
             k += 1;
+        }
+        if (ni > 0)
+        {
+            int j = 0;
+            while (j < ni)
+            {
+                m.plus((n + 2 * j) * 4L).store(iw[j]);
+                m.plus((n + 2 * j + 1) * 4L).store(it[j]);
+                j += 1;
+            }
+            m.plus((n + 2 * ni) * 4L).store(ni);
+            m.plus((n + 2 * ni + 1) * 4L).store(VM.IMPLICIT_MARK);
+            OptJit.implicitChecks += ni;
         }
         return m.toLong();
     }
@@ -6114,7 +6139,8 @@ public final class Loader
         }
         if (r.frameSize > 0)                            // let VM.unwind pop this JIT'd frame
         {
-            VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize, gcMapOf(words, codeLen));
+            VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize,
+                           gcMapOf(words, codeLen, r.implicitW, r.implicitT));
         }
         int h = 0;                                      // register try/catch ranges: a throw in another JIT'd
         while (h < r.handlerCount)                      // method can unwind into this method's catch (cross-method)

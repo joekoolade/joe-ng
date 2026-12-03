@@ -394,6 +394,7 @@ public final class VM
         long stub = (raw + (long) ObjectModel.HEADER_SIZE + 0xFL) & ~0xFL;
         Address stubAt = Address.fromLong(stub);              // 32-bit instruction-word stores below
         int w = 0;
+        long resumeBranch = 0L;
         stubAt.plus(w * 4L).store(A64Enc.subImm(31, 31, 256));
         w += 1;
         int r = 0;
@@ -475,6 +476,7 @@ public final class VM
     public static final int  SEC_STACK_HI = 0x0380;              // per-core stack base 0x0380_0000 + core*1MiB
     public static final long PT_BASE = 0x0301_0000L;           // page tables: 1 L1 + 4 L2 tables (20 KiB, fixed)
     public static final long PT_BOOT = PT_BASE + 0x5000L;        // QEMU virt: a secondary's boot L1 + one L2 copy (8 KiB)
+    public static final long PT_NULL_L3 = PT_BASE + 0x7000L;     // O5-1: the L3 table of VA [0, 2 MiB): page 0 is null's
     static final long LOCK_ADDR  = 0x0302_0000L;          // shared HW-spinlock word (cacheable RAM)
     static final long PC_VBAR    = 0x0303_0000L;          // secondaries' shared IRQ vector table (2 KiB aligned)
 
@@ -1967,6 +1969,7 @@ public final class VM
         long stub = (raw + (long) ObjectModel.HEADER_SIZE + 0xFL) & ~0xFL;   // 16-byte-aligned code start
         Address stubAt = Address.fromLong(stub);              // 32-bit instruction-word stores below
         int w = 0;
+        long resumeBranch = 0L;
         stubAt.plus(w * 4L).store(A64Enc.subImm(31, 31, (int) SCHED_FRAME)); w += 1;   // sub sp, #272
         int r = 0;
         while (r <= 30)                                    // save x0..x30
@@ -1983,13 +1986,15 @@ public final class VM
             stubAt.plus(w * 4L).store(A64Enc.mrs(9, A64Enc.ESR_EL1)); w += 1;
             stubAt.plus(w * 4L).store(A64Enc.lsrImm(9, 9, 26));       w += 1; // x9 = ESR.EC
             stubAt.plus(w * 4L).store(A64Enc.cmpImm(9, 0x15));        w += 1; // SVC from AArch64?
-            stubAt.plus(w * 4L).store(A64Enc.bcond(0, 3));           w += 1;  // b.eq +3: SVC -> skip the 2-insn fault path
+            stubAt.plus(w * 4L).store(A64Enc.bcond(0, 4));           w += 1;  // b.eq +4: SVC -> skip the 3-insn fault path
             // else (a real fault): hand it to throwFromFault(faultingSp) -> a Java exception at the faulting PC.
             // The stub already did `sub sp, #SCHED_FRAME` + saved the regs, so undo that to recover the faulting SP.
             long faultAt = stub + w * 4L;
             Address.fromLong(faultAt).store(A64Enc.addImm(0, 31, (int) SCHED_FRAME));   w += 1;   // x0 = faulting SP
             long blFault = stub + w * 4L;
             Address.fromLong(blFault).store(A64Enc.bl((int) ((throwFromFaultAddr - blFault) / 4L))); w += 1;   // throwFromFault(sp)
+            resumeBranch = stub + w * 4L;                 // O5-1: it returns only to resume (ELR rewritten): b restore
+            w += 1;
         }
         stubAt.plus(w * 4L).store(A64Enc.movFromSp(0));            w += 1;    // mov x0, sp (curSp)
         long blAddr = stub + w * 4L;
@@ -2013,6 +2018,10 @@ public final class VM
         stubAt.plus(w * 4L).store(A64Enc.addRegLsl(10, 10, 9, 3)); w += 1;    // x10 = &coreLeaving[core]
         stubAt.plus(w * 4L).store(A64Enc.dmbIsh());                w += 1;
         stubAt.plus(w * 4L).store(A64Enc.strx(31, 10, 0));         w += 1;    // coreLeaving[core] = 0 (xzr)
+        if (resumeBranch != 0L)
+        {
+            Address.fromLong(resumeBranch).store(A64Enc.b((int) ((stub + w * 4L - resumeBranch) / 4L)));
+        }
         stubAt.plus(w * 4L).store(A64Enc.ldrx(9, 31, 248));       w += 1;
         stubAt.plus(w * 4L).store(A64Enc.msr(A64Enc.ELR_EL1, 9)); w += 1;    // restore ELR_EL1
         stubAt.plus(w * 4L).store(A64Enc.ldrx(9, 31, 256));       w += 1;
@@ -2830,6 +2839,16 @@ public final class VM
             OptJit.background = false;                    // O4-6: optbg=0, recompile on the caller's thread
             Uart.write(Magic.bytes("optbg off\n"));
         }
+        DataReference on = Heap.allocData(16);
+        int onn = manifestValue(conf, flen, Magic.bytes("optnull"), on.toAddress(), 8);
+        if (onn > 0 && on.loadUnsignedByte() == 0x30)
+        {
+            Uart.write(Magic.bytes("optnull off\n"));      // O5-1: optnull=0, page 0 stays mapped, checks explicit
+        }
+        else if (VMScheduler.unmapNullPage())
+        {
+            compiler.opt.A64Select.nullPage = true;       // O5-1: past the secondaries' release, so page 0 can go
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {
@@ -3007,6 +3026,20 @@ public final class VM
     {
         long esr = Magic.readESR_EL1();
         Address elr = Address.fromLong(Magic.readELR_EL1());
+        if (((esr >> 26) & 0x3FL) == 0x25L && Magic.readFAR_EL1() < (long) compiler.opt.A64Select.NULL_PAGE)
+        {
+            long cont = implicitNullAt(elr.toLong());
+            if (cont != 0L)
+            {
+                // O5-1: an optimizing body's access through null, its check left to the fault. Resume in the check's
+                // throw block with every register as the fault left it (the vector stub restores them, ELR now the
+                // block), which allocates and throws the NullPointerException at a call site with a map and bci --
+                // HotSpot's implicit exception table. Nothing here allocates or takes a lock.
+                Address.fromLong(sp - SCHED_FRAME + 248L).store(cont);
+                implicitNullTraps += 1;
+                return;
+            }
+        }
         stashFaultRegs(Address.fromLong(sp), elr);
         if (faultDepth != 0)                                            // a fault DURING the unwind of a prior fault:
         {                                                              // turning THIS one into an exception + unwinding
@@ -3078,6 +3111,57 @@ public final class VM
         }
         Magic.enableIrq();                                             // resumed via branch, not ERET: re-unmask IRQs
         VMUnwind.unwind(ObjectReference.fromLong(exc), elr, Address.fromLong(sp));   // throw at the faulting instruction (never returns)
+    }
+
+    /** O5-1: the last element of a JIT map array that carries an implicit null-check table ({@code Loader.gcMapOf}). */
+    static final int IMPLICIT_MARK = 0x4E554C4C;
+
+    /** O5-1: faults resumed in an optimizing body's throw block (each a NullPointerException thrown there). */
+    static long implicitNullTraps;
+
+    /**
+     * O5-1: the throw block a fault at {@code pc} resumes in, when {@code pc} is an access an optimizing body left a
+     * null check to; else 0. The body is the JIT frame-table entry covering {@code pc}, and its table rides after
+     * its reference map. A Baseline body, an image body, and a body with no such access answer 0, and the fault
+     * goes on as before.
+     */
+    static long implicitNullAt(long pc)
+    {
+        long i = jitIndex(pc);
+        if (i < 0L)
+        {
+            return 0L;
+        }
+        long start = jitLocalTable.plus(i * 24L).loadLong();
+        long m = jitLocalTable.plus(i * 24L + 16L).loadLong();
+        if (m <= 0L)
+        {
+            return 0L;
+        }
+        Address map = Address.fromLong(m);
+        long len = Address.fromLong(m - (long) ObjectModel.ARRAY_BASE_OFFSET + (long) ObjectModel.ARRAY_LENGTH_OFFSET)
+                       .loadLong() & 0xFFFF_FFFFL;
+        if (len < 4L || map.plus((len - 1L) * 4L).loadInt() != IMPLICIT_MARK)
+        {
+            return 0L;
+        }
+        long n = map.plus((len - 2L) * 4L).loadInt();
+        if (n <= 0L || 2L * n + 2L > len)
+        {
+            return 0L;
+        }
+        long w = (pc - start) >> 2;
+        Address t = map.plus((len - 2L - 2L * n) * 4L);
+        long k = 0L;
+        while (k < n)
+        {
+            if (t.plus(k * 8L).loadInt() == w)
+            {
+                return start + 4L * (long) t.plus(k * 8L + 4L).loadInt();
+            }
+            k += 1L;
+        }
+        return 0L;
     }
 
     static long throwFromFaultAddr;    // VM.throwFromFault(J)V — hardware fault -> Java exception (address trap -> NPE)

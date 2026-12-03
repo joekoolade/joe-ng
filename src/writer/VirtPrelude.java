@@ -123,6 +123,34 @@ final class VirtPrelude
         w.set(toNone, A64Enc.bcond(HS, none - toNone));
         w.set(toStore2, A64Enc.b(store - toStore2));
 
+        // O5-1: the first 2 MiB as 512 pages (VM.PT_NULL_L3), as VMScheduler.nullBlockPages builds them: the same RAM,
+        // attributes 0x703 (page | AF | SH=inner | AttrIdx 0), the contiguous hint from page 16. Built here, before
+        // the MMU is on, because the block holds the image's start and a live block -> table change needs a break.
+        constant(w, 12, VM.PT_NULL_L3);
+        w.add(A64Enc.addReg(12, 12, X_OFF));                          // x12 = the L3 table (physical)
+        w.add(A64Enc.movReg(7, X_OFF));                               // page 0's pa: va 0 + offset
+        constant(w, 17, RAM_ATTR | 2L);                               // x17: x14 keeps the block attributes below
+        w.add(A64Enc.orrReg(7, 7, 17));
+        w.add(A64Enc.movReg(9, 12));
+        w.add(A64Enc.addImm(13, 12, 16 * 8));                         // end of pages 0..15
+        w.add(A64Enc.addImmLsl12(15, 12, 1));                         // end of the table
+        constant(w, 16, 1L << 52);                                    // the contiguous hint
+        int pagesLow = w.size();
+        w.add(A64Enc.strx(7, 9, 0));
+        w.add(A64Enc.addImm(9, 9, 8));
+        w.add(A64Enc.addImmLsl12(7, 7, 1));                           // next 4 KiB
+        w.add(A64Enc.cmpReg(9, 13));
+        w.add(A64Enc.bcond(NE, pagesLow - w.size()));
+        w.add(A64Enc.orrReg(7, 7, 16));
+        int pagesHigh = w.size();
+        w.add(A64Enc.strx(7, 9, 0));
+        w.add(A64Enc.addImm(9, 9, 8));
+        w.add(A64Enc.addImmLsl12(7, 7, 1));
+        w.add(A64Enc.cmpReg(9, 15));
+        w.add(A64Enc.bcond(NE, pagesHigh - w.size()));
+        w.add(A64Enc.addImm(7, 12, 3));
+        w.add(A64Enc.strx(7, 6, 0));                                  // L2_0[0] -> the L3 table
+
         // The temporary identity entry: the 2 MiB block this routine runs in maps to itself.
         w.add(A64Enc.lsrImm(7, X_HERE, 21));
         w.add(A64Enc.lslImm(8, 7, 3));

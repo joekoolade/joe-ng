@@ -263,6 +263,10 @@ final class OptJit
             VM.printDec(queueFull);
             Uart.write(Magic.bytes(" waitmax="));
             VM.printDec((int) (bgWaitMax * 1000L / Magic.readCNTFRQ_EL0()));
+            Uart.write(Magic.bytes(" null="));
+            VM.printDec(implicitChecks);
+            Uart.write(Magic.bytes(" traps="));
+            VM.printDec((int) VM.implicitNullTraps);
         }
         Uart.putc(0x0A);
     }
@@ -413,6 +417,7 @@ final class OptJit
     static int queued;            // hot bodies handed to the compiler task
     static int queueFull;         // ... not: the queue was full, so the caller compiled
     static int bgDone;            // recompiles the compiler task ran
+    static int implicitChecks;    // O5-1: null checks optimizing bodies left to their access (page 0 unmapped)
     static long bgWaitTicks;      // CNTPCT from queued to the compile's end, summed
     static long bgWaitMax;        // ... the longest
 

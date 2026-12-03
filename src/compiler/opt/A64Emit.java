@@ -54,6 +54,14 @@ public final class A64Emit
     public int[] patchBranch = new int[4];
     public int[] patchDep = new int[4];
     public int nPatch;
+    /** O5-1: implicit null checks -- the word of an access whose fault means "null", and the word of the throw block
+     *  the fault resumes in (resolved with the branches). */
+    public int[] implicitWord = new int[4];
+    public int[] implicitTarget = new int[4];
+    private int[] implicitBlock = new int[4];
+    public int nImplicit;
+    private MBlock implicitPending;                    // the throw block of a check left to the next access, or null
+    private int implicitReg;                           // ... and the register it tests
     private int[] blockWord;
     private int[] fixWord;
     private int[] fixBlock;
@@ -525,7 +533,13 @@ public final class A64Emit
                 }
                 liveOutSlots = after[i];
                 int w0 = cb.wordCount();
+                MBlock implicitOf = implicitPending;
+                implicitPending = null;
                 one(x, next);
+                if (implicitOf != null)
+                {
+                    implicitAt(w0, implicitOf);
+                }
                 if (x.bci >= 0 && cb.wordCount() > w0 && (nPcBci == 0 || pcBci[2 * nPcBci - 1] != x.bci))
                 {
                     if (2 * nPcBci == pcBci.length)
@@ -544,6 +558,10 @@ public final class A64Emit
         }
         int end = cb.wordCount();
         patch();
+        for (int k = 0; k < nImplicit; k++)
+        {
+            implicitTarget[k] = blockWord[implicitBlock[k]];
+        }
         monotone();
         handlerRanges(end);
         if (failed)
@@ -556,6 +574,51 @@ public final class A64Emit
             emitMap();
         }
         return cb.toWords();
+    }
+
+    /**
+     * O5-1: whether null check {@code x} can be left to the access that comes next: the code that goes on is the next
+     * block, it starts with a load or store through the checked register at an offset inside the unmapped page, and
+     * nothing (a move, a reload) comes between. Its fault then leaves every register as the check would have.
+     */
+    private boolean implicitFits(MInstr x, MBlock next)
+    {
+        if (next == null || x.targets[1] != next || next.n == 0)
+        {
+            return false;
+        }
+        MInstr m = next.code[0];
+        int op = m.op;
+        boolean mem = op == A64Select.LDRX || op == A64Select.STRX || (op >= A64Select.LDRSB && op <= A64Select.LDRSW)
+                      || op == A64Select.LDRB || op == A64Select.STRB || op == A64Select.STRH || op == A64Select.STRW;
+        return mem && m.uses != null && m.uses.length > 0 && r(m.uses[0]) == r(x.uses[0]) && m.imm >= 0L
+               && m.imm < (long) (A64Select.NULL_PAGE - 8);
+    }
+
+    /**
+     * O5-1: the access a null check was left to was emitted at word {@code w}: record it with throw block
+     * {@code thr}. Its first word must be the load or store through the checked register, unsigned offset inside the
+     * unmapped page -- what the fault handler's address test assumes; anything else fails the compile.
+     */
+    private void implicitAt(int w, MBlock thr)
+    {
+        int word = cb.wordCount() > w ? cb.get(w) : 0;
+        boolean ls = (word & 0x3F000000) == 0x39000000;             // load/store register, unsigned immediate, GPR
+        long off = ((long) ((word >>> 10) & 0xFFF)) << (word >>> 30);
+        if (!ls || ((word >>> 5) & 31) != implicitReg || off >= A64Select.NULL_PAGE)
+        {
+            failed = true;
+            return;
+        }
+        if (nImplicit == implicitWord.length)
+        {
+            implicitWord = grow(implicitWord, nImplicit * 2);
+            implicitTarget = grow(implicitTarget, nImplicit * 2);
+            implicitBlock = grow(implicitBlock, nImplicit * 2);
+        }
+        implicitWord[nImplicit] = w;
+        implicitBlock[nImplicit] = thr.id;
+        nImplicit += 1;
     }
 
     /** Extend the last inline range when this one continues it, or open a new one. */
@@ -962,6 +1025,11 @@ public final class A64Emit
             nPatch += 1;
             fixup(A64Enc.b(0), x.targets[0]);            // resolved with the rest, then kept aside for a NOP (patch)
             jumpTo(x.targets[1], next);
+        }
+        else if (op == A64Select.CBZ && x.aux == A64Select.IMPLICIT_NULL && implicitFits(x, next))
+        {
+            implicitPending = x.targets[0];             // O5-1: the access that follows is the check
+            implicitReg = a;
         }
         else if (op == A64Select.CBZ || op == A64Select.CBNZ)
         {

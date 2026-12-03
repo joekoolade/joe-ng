@@ -488,6 +488,11 @@ public final class A64Enc
     {
         return 0xD508_871F;
     }
+    /** {@code TLBI VMALLE1IS} — invalidate all EL1 stage-1 TLB entries on every core of the Inner Shareable domain. */
+    public static int tlbiVmalle1is()
+    {
+        return 0xD508_831F;
+    }
     /** {@code LDAXR Wt, [Xn]} — load-acquire exclusive (32-bit); starts a spinlock acquire. */
     public static int ldaxrw(int rt, int rn)
     {

@@ -37,6 +37,8 @@ final class CompileResult
     final compiler.MapInputs mapInputs;   // LazyMaps: the deferred reference map's inputs, or null
     final int[] pcBci;        // the optimizing tier's (word, bci) pairs in code order, or null (Baseline: bcToWord)
     final compiler.opt.OptCompiler.InlineRanges inline;   // O4-3a: what the optimizing tier inlined, or null
+    final int[] implicitW;    // O5-1: implicit null checks -- an access's word ...
+    final int[] implicitT;    // ... and the throw block's a fault there resumes in (empty for Baseline)
 
     CompileResult(Baseline b, int[] words, int[] catchCp)
     {
@@ -62,6 +64,8 @@ final class CompileResult
         this.mapInputs = b.mapInputs();
         this.pcBci = null;
         this.inline = null;
+        this.implicitW = new int[0];
+        this.implicitT = new int[0];
     }
 
     /** O4-1b: an optimizing-tier body ({@link OptJit}). Its map is always built (never deferred: LazyMaps rebuilds a
@@ -90,5 +94,13 @@ final class CompileResult
         this.mapInputs = null;
         this.pcBci = oc.pcBci();
         this.inline = oc.inline() != null && oc.inline().nSites > 0 ? oc.inline() : null;
+        int ni = oc.implicitCount();
+        this.implicitW = new int[ni];
+        this.implicitT = new int[ni];
+        for (int k = 0; k < ni; k++)
+        {
+            this.implicitW[k] = oc.implicitWord(k);
+            this.implicitT[k] = oc.implicitTarget(k);
+        }
     }
 }
