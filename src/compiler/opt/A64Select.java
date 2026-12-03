@@ -120,6 +120,9 @@ public final class A64Select
     public static final int CSSAVE = 70;
     public static final int VTARGET = 71;    // O4-1a: defs[0] = the vtable slot imm of uses[0]'s TIB (the code word)
     public static final int ITARGET = 72;    // ... the itable slot imm of interface cp aux for uses[0], 0 if absent
+    public static final int PATCHPT = 74;    // O4-5 term: a patch point -- a NOP falling into targets[1] (the inlined
+                                             //   arm); aux = the dependency it stands for. Invalidating the
+                                             //   dependency rewrites the NOP as B targets[0] (the dispatch arm)
     public static final int CALLR = 73;      // a dispatch through the target in the LAST use (0: resolve late, as
                                              //   Baseline's null slot -- virtualSite + VIRTUAL_RESOLVE); aux = cp     // emitter-only: store the used callee-saved registers (a save edge, O2-3)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the

@@ -2816,6 +2816,13 @@ public final class VM
             BoardCallees.guarded = false;                 // O4-4b: optguard=0, no guarded inlining from profiles
             Uart.write(Magic.bytes("optguard off\n"));
         }
+        DataReference oc = Heap.allocData(16);
+        int ocn = manifestValue(conf, flen, Magic.bytes("optcha"), oc.toAddress(), 8);
+        if (ocn > 0 && oc.loadUnsignedByte() == 0x30)
+        {
+            BoardCallees.cha = false;                     // O4-5: optcha=0, no inlining from class hierarchy analysis
+            Uart.write(Magic.bytes("optcha off\n"));
+        }
         DataReference v = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("lazylog"), v.toAddress(), 8) > 0 && v.loadUnsignedByte() == 0x31)
         {

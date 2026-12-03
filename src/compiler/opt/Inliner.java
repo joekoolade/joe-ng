@@ -59,8 +59,20 @@ public final class Inliner
                     g = bodies.virtualBody(x.aux);
                     if (g == null && x.op == A64Select.CALLR && !among(guarded, nGuarded, x))
                     {
-                        // O4-4b: the profile's one receiver type, behind a TIB compare; x stays as the other arm
-                        MFunc h = bodies.receiverBody(x.aux, x.bci);
+                        // O4-5: the one method the loaded classes select, behind a patch point; else O4-4b: the
+                        // profile's one receiver type, behind a TIB compare. Either way x stays as the other arm.
+                        long tib = 0L;
+                        int dep = -1;
+                        MFunc h = bodies.chaBody(x.aux);
+                        if (h != null && fits(h, x))
+                        {
+                            dep = bodies.chaDep();
+                        }
+                        else
+                        {
+                            h = bodies.receiverBody(x.aux, x.bci);
+                            tib = bodies.receiverTib();
+                        }
                         if (h != null && fits(h, x))
                         {
                             if (nGuarded == guarded.length)
@@ -74,7 +86,7 @@ public final class Inliner
                             }
                             guarded[nGuarded] = x;
                             nGuarded += 1;
-                            guard(f, blk, i, x, h, bodies.receiverTib());
+                            guard(f, blk, i, x, h, tib, dep);
                             break;                           // blk now ends in the TIB compare
                         }
                     }
@@ -127,7 +139,7 @@ public final class Inliner
      * it in each return block. No deoptimization: the slow arm is the full dispatch, so a type the profile never
      * saw is only slower (HotSpot's guarded inline with a virtual-call fallback rather than an uncommon trap).
      */
-    private static void guard(MFunc f, MBlock blk, int at, MInstr call, MFunc g, long tib)
+    private static void guard(MFunc f, MBlock blk, int at, MInstr call, MFunc g, long tib, int dep)
     {
         MBlock join = tail(f, blk, at + 1);
         MBlock fast = f.newBlockAfter(blk);
@@ -135,6 +147,28 @@ public final class Inliner
         MBlock slow = f.newBlockAfter(join);
         slow.cover = blk.cover;
         blk.n = at;
+        if (dep >= 0)
+        {
+            // O4-5: no test at all while the dependency holds -- a NOP into fast, B slow once it is broken
+            MInstr pp = new MInstr(A64Select.PATCHPT, new int[0], new int[0]);
+            pp.aux = dep;
+            pp.term = true;
+            pp.targets = new MBlock[] { slow, fast };
+            at(pp, call);
+            blk.add(pp);
+        }
+        else
+        {
+            guardTest(f, blk, call, slow, fast, tib);
+        }
+        blk.link(slow);
+        blk.link(fast);
+        arms(f, blk, call, g, join, fast, slow);
+    }
+
+    /** O4-4b: end blk in a compare of the receiver's TIB with {@code tib}: not equal, slow; equal, fast. */
+    private static void guardTest(MFunc f, MBlock blk, MInstr call, MBlock slow, MBlock fast, long tib)
+    {
         int have = f.newVreg(RegFile.INT);
         MInstr lt = new MInstr(A64Select.LDRX, new int[] { have }, new int[] { call.uses[0] });
         lt.imm = objectmodel.ObjectModel.TIB_OFFSET;
@@ -151,8 +185,11 @@ public final class Inliner
         br.targets = new MBlock[] { slow, fast };
         at(br, call);
         blk.add(br);
-        blk.link(slow);
-        blk.link(fast);
+    }
+
+    /** The two arms: slow is the original dispatch, fast a twin of it spliced with {@code g}; both go on to join. */
+    private static void arms(MFunc f, MBlock blk, MInstr call, MFunc g, MBlock join, MBlock fast, MBlock slow)
+    {
         slow.add(call);
         MInstr js = MInstr.jump(join);
         at(js, call);

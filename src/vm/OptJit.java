@@ -175,6 +175,7 @@ final class OptJit
         {
             compiled += 1;
             words += oc.words().length;
+            lastCompile = oc;                       // O4-5: its patch points, once the body is installed
         }
         return new CompileResult(oc, ec);
     }
@@ -212,6 +213,20 @@ final class OptJit
         VM.printDec(BoardCallees.guardNoClass);
         Uart.write(Magic.bytes(" gdeclined="));
         VM.printDec(BoardCallees.guardDeclined);
+        Uart.write(Magic.bytes(" cha="));
+        VM.printDec(BoardCallees.chaInlined);
+        Uart.write(Magic.bytes(" choverridden="));
+        VM.printDec(BoardCallees.chaOverridden);
+        Uart.write(Magic.bytes(" chdeclined="));
+        VM.printDec(BoardCallees.chaDeclined);
+        Uart.write(Magic.bytes(" patchpts="));
+        VM.printDec(ChaDeps.installed);
+        Uart.write(Magic.bytes(" broken="));
+        VM.printDec(ChaDeps.invalidated);
+        Uart.write(Magic.bytes(" chq="));
+        VM.printDec(ChaDeps.queries);
+        Uart.write(Magic.bytes(" chus="));
+        VM.printDec((int) (ChaDeps.checkTicks * 1000000L / Magic.readCNTFRQ_EL0()));
         Uart.write(Magic.bytes(" prof="));
         VM.printDec(ReceiverProfile.rows());
         Uart.write(Magic.bytes(" read="));
@@ -364,6 +379,9 @@ final class OptJit
         recompileTicks += Magic.readCNTPCT_EL0() - t0;
     }
 
+    /** O4-5: the optimizing compile the current recompile made; null when it made none (or reused a body). */
+    private static compiler.opt.OptCompiler lastCompile;
+
     private static void recompileLocked(Address c)
     {
         long body = c.plus(24L).loadLong();
@@ -381,6 +399,8 @@ final class OptJit
         else
         {
             ReceiverProfile.reading = c.toLong();       // O4-4b: the profile the guarded inlines read
+            ChaDeps.clearPending();                     // O4-5: the dependencies this compile's inlines rest on
+            lastCompile = null;
             try
             {
                 opt = compileFor(c, code);
@@ -395,6 +415,11 @@ final class OptJit
             c.plus(24L).store(0L);                      // never again: the count is below zero and stays there
             notRecompiled += 1;
             return;
+        }
+        if (lastCompile != null)
+        {
+            ChaDeps.commit(lastCompile, opt);           // O4-5: the body is pinned now, so its patch points stay code
+            lastCompile = null;
         }
         c.plus(24L).store(opt | 1L);
         recompiled += 1;
