@@ -14,6 +14,7 @@
 #   --net  give the machine a network: a virtio-net card on QEMU user networking (DHCP hands out 10.0.2.15; the
 #          host's loopback is 10.0.2.2; DNS at 10.0.2.3) and net=1 in /etc/init, so the VM brings it up before
 #          MAIN runs (board.virt.VirtioNet). Needs MAIN.
+#   VIRT_INIT_EXTRA (environment): more /etc/init lines with MAIN, '\n'-separated (e.g. 'optbg=0').
 #   --fwd HOST:GUEST  forward the host's TCP port HOST to the guest's GUEST (implies --net), e.g. --fwd 8080:80
 #          for demo/WebServerDemo, then http://localhost:8080/ on the Mac.
 # Quit QEMU with Ctrl-A X.
@@ -55,6 +56,9 @@ if [ $# -gt 0 ]; then
     fi
     if [ "$NET" = 1 ]; then
         printf 'net=1\n' >> "$INIT"
+    fi
+    if [ -n "${VIRT_INIT_EXTRA:-}" ]; then
+        printf '%b\n' "$VIRT_INIT_EXTRA" >> "$INIT"       # extra /etc/init lines, e.g. VIRT_INIT_EXTRA='optbg=0'
     fi
     INIT_ARGS=(--init "$INIT")
 fi

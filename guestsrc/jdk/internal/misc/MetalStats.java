@@ -274,6 +274,10 @@ public final class MetalStats
         "... patch points installed",
         "... patch points broken by a class that overrides (now a dispatch)",
         "... time in hierarchy checks: compile-time queries and class registrations (us)",
+        "recompiles run by the background compiler task",
+        "... hot bodies the caller compiled instead (the queue was full)",
+        "... ms from queued to installed, summed",
+        "... the longest wait (ms)",
     };
 
     public static final String[] NET_NAMES = {

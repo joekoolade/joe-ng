@@ -407,6 +407,10 @@ public final class VMStats
         i = put(arr, len, i, (long) ChaDeps.installed);                    // ... patch points installed
         i = put(arr, len, i, (long) ChaDeps.invalidated);                  // ... broken by a class that overrides
         i = put(arr, len, i, ticksToUs(ChaDeps.checkTicks));               // ... us checking registered classes
+        i = put(arr, len, i, (long) OptJit.bgDone);                        // O4-6: recompiles by the compiler task
+        i = put(arr, len, i, (long) OptJit.queueFull);                     // ... the caller compiled: queue full
+        i = put(arr, len, i, ticksToUs(OptJit.bgWaitTicks) / 1000L);       // ... ms from queued to done, summed
+        i = put(arr, len, i, ticksToUs(OptJit.bgWaitMax) / 1000L);         // ... the longest, ms
         return (long) i;
     }
 
