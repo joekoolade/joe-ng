@@ -689,6 +689,7 @@ final class OptTier
             // O3-2a: a callee from another class resolves through ITS pool, recording into the caller's relocations
             compiler.Symbols csyms = same ? callerSyms : BaselineCompiler.writerSymbols(ccf, resolver, callerSyms);
             compiler.opt.A64Select sel = new compiler.opt.A64Select(oc.graph(), csyms, false);
+            sel.noStackCheck = true;                         // an inlined body: the caller's prologue checks
             compiler.opt.MFunc g;
             try
             {

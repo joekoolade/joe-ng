@@ -1107,6 +1107,25 @@ public final class A64Emit
             }
             cb.emit(A64Enc.ret());
         }
+        else if (op == A64Select.SOEXIT)
+        {
+            // the stack check's exit: undo the prologue as a return would, then leave for SOE_ENTRY, which throws
+            // from the caller's call site (Baseline's tail; no call, so no site and no map)
+            if (curSaved)
+            {
+                saveCalleeSaved(false);
+            }
+            if (saveLR)
+            {
+                cb.emit(A64Enc.ldrx(30, 31, 0));
+            }
+            if (frameSize > 0)
+            {
+                cb.emit(A64Enc.addImm(31, 31, frameSize));
+            }
+            syms.helperInto(cb, SCRATCH, Symbols.SOE_ENTRY);
+            cb.emit(A64Enc.br(SCRATCH));
+        }
         else
         {
             failed = true;

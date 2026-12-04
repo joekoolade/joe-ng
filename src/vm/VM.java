@@ -270,6 +270,7 @@ public final class VM
         }
         bootEntered = 1L;                  // already at EL1: the board's start-up routine dropped there
         Magic.writeCPACR_EL1(0x300000L);   // CPACR_EL1.FPEN = 0b11 (no FP trap)
+        Magic.writeTPIDR_EL1(0L);          // no stack limit for the boot flow (StackGuard); its reset value is UNKNOWN
         Magic.isb();
         Magic.writeSP(0x80000L);           // stack below the image (needed before any call)
         // The MMU goes on FIRST, before any compiled code that could store a reference (S7-4d'''). The write
@@ -563,6 +564,7 @@ public final class VM
     // The task table (parallel arrays, index = task id). Task 0 is the boot flow; VMScheduler.spawn() adds more.
     static long[] taskSp;                   // saved context frame (SP) — the task's whole context
     static long[] taskStackBase;            // its heap stack's object base (a GC root keeps the stack alive)
+    static long[] taskStackLimit;           // its TPIDR_EL1 while switched out: armed, floor, or 0 (StackGuard)
     // 1 = the task's saved context was taken at a safepoint (the svc in VMScheduler.taskYield), so a precise stack
     // walk can start from its saved x30; 0 = preempted by an interrupt mid-method (frames/GC arc S5, StackRoots).
     static int[]  taskSafe;
@@ -983,6 +985,7 @@ public final class VM
     {
         taskSp = new long[MAX_TASKS];
         taskStackBase = new long[MAX_TASKS];
+        taskStackLimit = new long[MAX_TASKS];
         StackRoots.init();                                  // the precise root walk's tables, before any collection needs them
         VMGc.initCensus();                                  // S6 heap census counters (gcheap=1)
         taskSafe = new int[MAX_TASKS];
@@ -1540,6 +1543,31 @@ public final class VM
     static long newArith()
     {
         return RuntimeEntrypoints.newArith();
+    }
+
+    /**
+     * A JIT prologue found sp below this task's stack limit ({@link #stackOverflowEntry}): lower the limit to the
+     * floor ({@link StackGuard#overflow}, which halts if it already was) and make the error the check throws.
+     */
+    static long newSoe()
+    {
+        StackGuard.overflow();
+        return RuntimeEntrypoints.newExc(Magic.bytes("java/lang/StackOverflowError"));
+    }
+
+    /**
+     * {@link compiler.Symbols#SOE_ENTRY}: where a Baseline method's stack-check tail BRANCHES after popping its own
+     * frame -- so this runs as if its caller had called it, x30 the caller's return address and the stack the
+     * caller's. Throws StackOverflowError from that call site. The method being entered never existed as a frame,
+     * so its fast path needs no out-of-line call and no map (HotSpot also reports an entry overflow in the caller).
+     */
+    static void stackOverflowEntry()
+    {
+        Address lr = Address.fromLong(Magic.readLR());          // first: the caller's return address
+        Address callerSp = Address.fromLong(Magic.readSP() + frameSizeAt(Address.fromLong(soeEntryAddr)));
+        ObjectReference e = ObjectReference.fromLong(newSoe());
+        VMUnwind.captureTrace(e, lr.minus(4L), callerSp);
+        VMUnwind.unwind(e, lr.minus(4L), callerSp);
     }
 
     /**
@@ -2164,6 +2192,7 @@ public final class VM
         if (newUnresolvedAddr == 0L) { long u = newUnresolved(-1L); } // `new` the loader cannot resolve early
         if (ctorRefInit0 == 0L) { ctorRefInit(-1L); }                 // a constructor reference's <clinit> (JVMS 5.5)
         if (newArithAddr == 0L) { long u = newArith(); }
+        if (soeEntryAddr == 0L) { stackOverflowEntry(); }               // never reached: keeps the tail target
         if (stopPollAddr == 0L) { long u = stopPoll(); }
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
         if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
@@ -4759,6 +4788,7 @@ public final class VM
     static long newNpeAddr;            // VM.newNpe()J    — a java/lang/NullPointerException
     static long newAioobeAddr;         // VM.newAioobe()J — a java/lang/ArrayIndexOutOfBoundsException
     static long newAioobeIndexAddr;    // VM.newAioobeIndex(JJ)J — ... with stock's index/length message
+    static long soeEntryAddr;          // VM.stackOverflowEntry()V — a Baseline stack-check tail's target
     static long newArithAddr;          // VM.newArith()J  — a java/lang/ArithmeticException (divide by zero)
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)

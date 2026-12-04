@@ -112,9 +112,9 @@ public final class VMScheduler implements Uninterruptible
     /** Build a task-1 initial context frame on a fresh stack, entering {@link #pcTask1}(id). Primary-only. */
     static long pcMakeTask(int id)
     {
-        ObjectReference stkRef = Heap.alloc(0x8000).toObjectReference();
+        ObjectReference stkRef = Heap.alloc((int) TASK_STACK).toObjectReference();
         long stk = stkRef.toLong();                  // a raw copy; stkRef keeps the block alive
-        long top = (stk + 0x8000L) & ~0xFL;                // 16-byte aligned; grows down
+        long top = (stk + TASK_STACK) & ~0xFL;             // 16-byte aligned; grows down
         Address frame = Address.fromLong(top - SCHED_FRAME);
         int r = 0;
         while (r <= 30)
@@ -331,6 +331,8 @@ public final class VMScheduler implements Uninterruptible
         taskCount = id + 1;
         taskSp[id] = 0L;                                   // filled by the first switch out of this flow
         taskStackBase[id] = 0L;                            // a fixed per-core stack, not a heap object
+        taskStackLimit[id] = 0L;                           // ... and never checked (StackGuard)
+        Magic.writeTPIDR_EL1(0L);                          // this core's register: its reset value is UNKNOWN
         taskState[id] = TASK_RUNNING;                      // this flow IS the task, and it is running now
         taskCore[id] = core;                               // pinned: only this core may resume this stack
         taskIdle[id] = 1;                                  // never picked as work -- only as this core's fallback
@@ -856,6 +858,7 @@ public final class VMScheduler implements Uninterruptible
         long daif = schedLock();
         int cur = coreTask[core];
         taskSp[cur] = curSp;                                // save the interrupted/yielding task
+        taskStackLimit[cur] = Magic.readTPIDR_EL1();        // ... and its stack limit (StackGuard)
         if (taskState[cur] == TASK_RUNNING)
         {
             taskState[cur] = TASK_READY;                   // release our claim: any core may take it next
@@ -909,6 +912,7 @@ public final class VMScheduler implements Uninterruptible
                 taskState[best] = TASK_RUNNING;            // claimed by THIS core until it yields back
                 markLeaving(core, cur, best);
                 coreTask[core] = best;
+                Magic.writeTPIDR_EL1(StackGuard.switchIn(best));
                 schedUnlock(daif);
                 return taskSp[best];
             }
@@ -928,6 +932,7 @@ public final class VMScheduler implements Uninterruptible
         }
         markLeaving(core, cur, fall);
         coreTask[core] = fall;
+        Magic.writeTPIDR_EL1(StackGuard.switchIn(fall));
         schedUnlock(daif);
         return taskSp[fall];                               // (fall == cur => taskSp[cur] == curSp: resume it)
     }
@@ -2075,7 +2080,8 @@ public final class VMScheduler implements Uninterruptible
             stk = allocStack();
             taskStackBase[id] = stk;                       // object base: keeps the stack GC-reachable
         }
-        long top = (stk + 0x8000L) & ~0xFL;                // 16-byte aligned top; stack grows down
+        taskStackLimit[id] = StackGuard.armedFor(stk);     // a JIT prologue below it throws StackOverflowError
+        long top = (stk + TASK_STACK) & ~0xFL;             // 16-byte aligned top; stack grows down
         Address frame = Address.fromLong(top - SCHED_FRAME);   // synthetic initial context frame
         int r = 0;
         while (r <= 30)
@@ -2111,11 +2117,19 @@ public final class VMScheduler implements Uninterruptible
      * conservatively from the saved SP up with {@code gcroots=0} -- never the dead area below the SP, which is
      * what the old untyped block's conservative trace scanned. The stack grows down to the length word.
      */
+    /**
+     * Bytes of a spawned task's stack: a heap block, its top 16-byte aligned, growing down toward its own header.
+     * Was 32 KB, and NOTHING checks the limit: AWFY Havlak's recursive DFS through /run grew past it and overwrote its
+     * stack block's header and the heap below (task 6's stack at 0x10BD6000 on virt, found by gcverify=1's bitmap
+     * walk; on the Pi every crash looked different). Every site that needs a stack's top reads this.
+     */
+    static final long TASK_STACK = 0x40000L;
+
     private static long allocStack()
     {
-        long stk = Heap.alloc(0x8000).toLong();
+        long stk = Heap.alloc((int) TASK_STACK).toLong();
         Address.fromLong(stk).plus((long) ObjectModel.TIB_OFFSET).store(1L);   // element size 1: never scanned
-        Address.fromLong(stk).plus((long) ObjectModel.ARRAY_LENGTH_OFFSET).store(0x8000L - (long) ObjectModel.ARRAY_BASE_OFFSET);
+        Address.fromLong(stk).plus((long) ObjectModel.ARRAY_LENGTH_OFFSET).store(TASK_STACK - (long) ObjectModel.ARRAY_BASE_OFFSET);
         return stk;
     }
 

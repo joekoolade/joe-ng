@@ -152,7 +152,7 @@ final class StackRoots implements Uninterruptible
             if (taskStackBase != null && taskStackBase[t] != 0L)
             {
                 long stk = taskStackBase[t];               // a saved SP outside its own stack: scan the whole block
-                conservative(stk + 24L, stk + 0x8000L);
+                conservative(stk + 24L, stk + VMScheduler.TASK_STACK);
                 consTails += 1L;
             }
             return;
@@ -200,7 +200,7 @@ final class StackRoots implements Uninterruptible
         }
         if (taskStackBase != null && taskStackBase[t] != 0L)
         {
-            return (taskStackBase[t] + 0x8000L) & ~0xFL;
+            return (taskStackBase[t] + VMScheduler.TASK_STACK) & ~0xFL;
         }
         if (taskIdle != null && taskIdle[t] != 0 && taskCore != null && taskCore[t] >= 1)
         {

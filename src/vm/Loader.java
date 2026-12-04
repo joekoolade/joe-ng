@@ -626,6 +626,7 @@ public final class Loader
         pullClass(Magic.bytes("java/lang/NegativeArraySizeException"));
         pullClass(Magic.bytes("java/lang/ArrayStoreException"));           // aastore covariant type mismatch
         pullClass(Magic.bytes("java/lang/InternalError"));                 // any other unexpected hardware trap
+        pullClass(Magic.bytes("java/lang/StackOverflowError"));            // a prologue's stack-limit check (StackGuard)
         // The REFLECTION failures, for the same reason and with the same consequence. The VM throws these
         // itself (Class.forName, getDeclaredMethod, getDeclaredField), so a program that never NAMES the class
         // leaves it unloaded and the thrown object gets a TIB of 0 -- no Type, so getClass() answers null and

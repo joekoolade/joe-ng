@@ -1,0 +1,7 @@
+overflow 1 caught: true
+overflow 2 caught: true
+overflow 3 caught: true
+each overflow went deep: true
+heap intact after: true
+bounded recursion of 500 fine: true
+main goes on: true

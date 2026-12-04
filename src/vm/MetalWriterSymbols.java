@@ -372,6 +372,8 @@ final class MetalWriterSymbols implements Symbols
         if (utf8Is(n, Magic.bytes("readESR_EL1"))) { return Intrinsics.READ_ESR_EL1; }
         if (utf8Is(n, Magic.bytes("readELR_EL1"))) { return Intrinsics.READ_ELR_EL1; }
         if (utf8Is(n, Magic.bytes("readFAR_EL1"))) { return Intrinsics.READ_FAR_EL1; }
+        if (utf8Is(n, Magic.bytes("readTPIDR_EL1"))) { return Intrinsics.READ_TPIDR_EL1; }
+        if (utf8Is(n, Magic.bytes("writeTPIDR_EL1"))) { return Intrinsics.WRITE_TPIDR_EL1; }
         if (utf8Is(n, Magic.bytes("readCurrentEL"))) { return Intrinsics.READ_CURRENT_EL; }
         if (utf8Is(n, Magic.bytes("readMPIDR"))) { return Intrinsics.READ_MPIDR; }
         if (utf8Is(n, Magic.bytes("mpidr"))) { return Intrinsics.READ_MPIDR; }
