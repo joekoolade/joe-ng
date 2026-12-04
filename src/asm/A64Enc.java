@@ -742,6 +742,16 @@ public final class A64Enc
     public static int fdivd(int d, int n, int m) { return 0x1E60_1800 | (m << 16) | (n << 5) | d; }
     public static int fnegs(int d, int n) { return 0x1E21_4000 | (n << 5) | d; }
     public static int fnegd(int d, int n) { return 0x1E61_4000 | (n << 5) | d; }
+    /** {@code FSQRT Sd, Sn} -- IEEE 754 square root, correctly rounded (ARM ARM C7.2: FP data-processing, 1 source). */
+    public static int fsqrts(int d, int n)
+    {
+        return 0x1E21_C000 | (n << 5) | d;
+    }
+    /** {@code FSQRT Dd, Dn} -- as {@link #fsqrts}, double precision (ftype 01). */
+    public static int fsqrtd(int d, int n)
+    {
+        return 0x1E61_C000 | (n << 5) | d;
+    }
 
     public static int scvtfSW(int sd, int wn) { return 0x1E22_0000 | (wn << 5) | sd; }   // i2f
     public static int scvtfDW(int dd, int wn) { return 0x1E62_0000 | (wn << 5) | dd; }   // i2d

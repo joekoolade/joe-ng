@@ -128,6 +128,7 @@ public final class A64Select
     public static final int TRAP = 75;       // O5-2 term: deoptimize -- BL the trap stub; uses = the bytecode state's
                                              //   values, read wherever they are (MInstr.state says which is which)
     public static final int SOEXIT = 76;     // term: the stack check's exit -- pop the frame, branch to SOE_ENTRY
+    public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0] (bits; FSQRT through v0)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -1564,6 +1565,11 @@ public final class A64Select
         if (x.aux2 == 0xB8 && syms.mathIntrinsicId(cp) >= 0)
         {
             int mh = syms.mathIntrinsicId(cp);
+            if (mh == compiler.Intrinsics.FSQRT)
+            {
+                emit(FSQRT, d, new int[] { v(x.in[0]) }, x);      // Math/StrictMath.sqrt(D)D, as Baseline
+                return;
+            }
             emit(mh == compiler.Intrinsics.SMULH ? SMULH : UMULH, d, new int[] { v(x.in[0]), v(x.in[1]) }, x);
             return;
         }
@@ -1848,7 +1854,7 @@ public final class A64Select
         }
         return op == MInstr.MOVE || op == LIMM || (op >= ADD && op <= ADDLSL) || op == LDRSB || op == LDRH
                || op == LDRSH || op == LDRSW || op == LDRB || op == CSET || op == UBNOT || op == SMULH
-               || op == UMULH || op == FPOP || op == HLOAD;
+               || op == UMULH || op == FPOP || op == FSQRT || op == HLOAD;
     }
 
     /** The no-operand instructions FENCE carries, as Baseline's lowerIntrinsic emits them (-1: not one). */

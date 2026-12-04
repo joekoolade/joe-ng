@@ -45,3 +45,7 @@ jar --create --file benchmarks/awfy.jar --main-class AwfyAll -C classes .
 | NBody      |    12,575 |        134 |   94x |
 
 Geometric mean ~7.8x. NBody (double arithmetic on fields) is the outlier.
+
+NBody's cost was `Math.sqrt`: JDK 26 computes it in software (`FdLibm.Sqrt`, a bit loop) and nothing lowered it.
+It is one `FSQRT` since 2026-12-04 (STATUS.md): NBody 12.2 s -> 1.24 s on virt, about 9x HotSpot, and on the Pi
+52.6 s -> 9.0 s (AWFY geomean -12%).

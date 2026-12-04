@@ -257,6 +257,14 @@ public final class A64Emu
         {
             fv[rd] = fv[rn] ^ Long.MIN_VALUE;
         }
+        else if (is(w, A64Enc.fsqrtd(0, 0), RDN))
+        {
+            fv[rd] = db(Math.sqrt(dv(fv[rn])));
+        }
+        else if (is(w, A64Enc.fsqrts(0, 0), RDN))
+        {
+            fv[rd] = sb((float) Math.sqrt(sv(fv[rn])));
+        }
         else if (is(w, A64Enc.fnegs(0, 0), RDN))
         {
             fv[rd] = (fv[rn] ^ 0x8000_0000L) & 0xFFFFFFFFL;

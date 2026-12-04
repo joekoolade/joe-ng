@@ -2135,6 +2135,17 @@ public final class Baseline
         // a missed active use that matters: Math is initialized at launch, and its <clinit> touches nothing but
         // Math's own statics, which these two methods never read.
         int mh = symbols.mathIntrinsicId(cpIndex);
+        // Math/StrictMath.sqrt(D)D: FSQRT is the IEEE correctly rounded root both are specified as, so it is
+        // bit-identical to stock's FdLibm.Sqrt loop (~54 rounds of long arithmetic). Found reading AWFY NBody.
+        // StrictMath has no <clinit>, and sqrt reads none of Math's statics, so no init guard is skipped that matters.
+        if (mh == Intrinsics.FSQRT)
+        {
+            int r = opSlot(sp - 1);
+            cb.emit(A64Enc.fmovXtoD(0, r));
+            cb.emit(A64Enc.fsqrtd(0, 0));
+            cb.emit(A64Enc.fmovDtoX(r, 0));
+            return;
+        }
         if (mh >= 0)
         {
             int y = popReg();
