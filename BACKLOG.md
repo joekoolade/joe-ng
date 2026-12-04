@@ -201,7 +201,9 @@ Constraints that hold across all phases:
 - **Opt-tier candidates after O4-5 (2026-12-02; background compilation and implicit null checks (O5-1) taken
   first).** In value order: (1) **Implicit receiver checks** -- O5-1 leaves an invoke's receiver check explicit
   (the block after it does not start with a load through the receiver, so `implicitFits` declines it). (2)
-  **Deopt leftovers** -- D1 and D2 are in (O5-2). Open: resume bodies and bodies made not entrant are pinned for
+  **Deopt leftovers** -- D1, D2 and D3 (OSR) are in (O5-2). OSR open: which loops the Pi replaces (6 per boot,
+  unnamed) and why FrameBench wanders with `optosr=0`; OSR only at a header with an empty stack (Baseline counts only
+  there); a method the tier declines (an invokedynamic, a monitor, synchronized) has no OSR body. Open: resume bodies and bodies made not entrant are pinned for
   ever (one resume body per trap site hit); monitors/unboxed state are declined; the no-speculation list is a linear
   scan; a receiver profile is not reset when its body is made not entrant (the list stands in for it). **One unexplained `cha=0`** -- DeoptGuardProbe's first
   run inlined none of its CHA sites (guarded=4, cha=0); four later runs of the same source give cha=2, and the minimal

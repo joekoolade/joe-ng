@@ -96,7 +96,11 @@ public final class Op
     public static final int RETURN = 41;
     public static final int THROW = 42;
 
-    public static final int COUNT = 43;
+    /** O5-2 D3: a value an OSR body's prologue fetches from the task's deopt holder (Baseline.DEOPT_OP): aux = the
+     *  holder index (bit 15: a reference), kind = its kind. A helper call; not a terminator (see isTerminator). */
+    public static final int DEOPT_VALUE = 43;
+
+    public static final int COUNT = 44;
 
     private static final String[] NAMES = {
         "const", "null", "param", "ldc", "phi", "catch", "loadlocal", "storelocal",
@@ -104,7 +108,7 @@ public final class Op
         "getfield", "putfield", "getstatic", "putstatic", "aload", "astore", "arraylength",
         "new", "newarray", "anewarray", "multianewarray", "checkcast", "instanceof",
         "monitorenter", "monitorexit", "invoke",
-        "goto", "if", "switch", "return", "throw",
+        "goto", "if", "switch", "return", "throw", "deoptvalue",
     };
 
     private Op()
@@ -118,7 +122,7 @@ public final class Op
 
     public static boolean isTerminator(int op)
     {
-        return op >= GOTO;
+        return op >= GOTO && op <= THROW;
     }
 
     /** Whether the instruction can throw (and so carries a framestate). Integer DIV/REM are decided by kind. */
@@ -135,6 +139,7 @@ public final class Op
     public static boolean pinned(int op)
     {
         return op == STORE_LOCAL || op == PUTFIELD || op == PUTSTATIC || op == ASTORE || op == MONITORENTER
-               || op == MONITOREXIT || op == INVOKE || op == CATCH || op == PARAM || isTerminator(op);
+               || op == MONITOREXIT || op == INVOKE || op == CATCH || op == PARAM || op == DEOPT_VALUE
+               || isTerminator(op);
     }
 }

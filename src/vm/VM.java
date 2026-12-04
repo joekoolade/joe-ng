@@ -2168,6 +2168,7 @@ public final class VM
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
         if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
         if (deoptValueAddr == 0L) { long u = Deopt.value(-1); }         // a deopt prologue's value (O5-2)
+        if (osrBackEdgeAddr == 0L) { long u = Osr.backEdge(0L, 0L, -1); }  // a loop header's count at zero (O5-2 D3)
         if (deoptTrapJavaAddr == 0L) { long u = Deopt.trap(0L); }       // never reached: keeps the trap's Java side
         if (runStopAddr == 0L) { long u = VMNatives.runStop(ObjectReference.nullReference(), ObjectReference.nullReference()); }                // MetalRunExit.stop0
         if (runDefiningAddr == 0L) { long u = VMNatives.runDefining(0L); }            // MetalRunExit.defining0
@@ -2874,6 +2875,12 @@ public final class VM
         {
             Deopt.guards = false;                         // O5-2 D2: opttrap=0, speculation keeps its dispatch arm
             Uart.write(Magic.bytes("opttrap off\n"));
+        }
+        DataReference oo = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("optosr"), oo.toAddress(), 8) > 0 && oo.loadUnsignedByte() == 0x30)
+        {
+            Osr.on = false;                               // O5-2 D3: optosr=0, loop headers only count
+            Uart.write(Magic.bytes("optosr off\n"));
         }
         DataReference onop = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("optnop"), onop.toAddress(), 8) > 0)
@@ -4757,6 +4764,7 @@ public final class VM
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)
     static long optHotAddr;            // OptJit.hot(J)V — a Baseline body's hotness counter reached zero (O4-2)
     static long deoptValueAddr;        // Deopt.value(I)J — a deopt resume body's captured value (O5-2)
+    static long osrBackEdgeAddr;       // Osr.backEdge(JJI)J — a loop header's hotness count at zero (O5-2 D3)
     static long deoptTrapJavaAddr;     // Deopt.trap(J)J — the trap stub's call (O5-2)
     static long runStopAddr;           // VMNatives.runStop(Lmagic/ObjectReference;Lmagic/ObjectReference;)J — MetalRunExit.stop0(Thread, Throwable)
     static long runDefiningAddr;       // VMNatives.runDefining(J)J — MetalRunExit.defining0(boolean)

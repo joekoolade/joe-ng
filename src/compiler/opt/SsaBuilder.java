@@ -733,10 +733,34 @@ public final class SsaBuilder
             x.aux = u2(pc + 1);
             push(x);
         }
+        else if (op == compiler.Baseline.DEOPT_OP)
+        {
+            // O5-2 D3: an OSR prologue's fetch of a captured value (kind byte, u2 holder index)
+            int dk = u1(pc + 1);
+            int k = dk == compiler.Baseline.DEOPT_I ? Kind.I : dk == compiler.Baseline.DEOPT_J ? Kind.J
+                    : dk == compiler.Baseline.DEOPT_F ? Kind.F : dk == compiler.Baseline.DEOPT_D ? Kind.D : Kind.A;
+            Instr x = emit(Op.DEOPT_VALUE, k, new Instr[0]);
+            x.aux = u2(pc + 2);
+            push(x);
+        }
         else
         {
             fail(R_OPCODE);
         }
+    }
+
+    /**
+     * O5-2 D3: the entry state of the block starting at {@code bci} -- one value per local (a phi, a value, the
+     * {@link #HI} marker or {@link #UNDEF}), kinds resolved -- or null when no block starts there.
+     */
+    public Instr[] entryLocalsAt(int bci)
+    {
+        if (cfg == null || bci < 0 || bci >= cfg.blockAt.length || cfg.blockAt[bci] == null
+            || cfg.blockAt[bci].startBci != bci)
+        {
+            return null;
+        }
+        return entryLoc[cfg.blockAt[bci].id];
     }
 
     /** xload: {@code t} is 0..4 for i, l, f, d, a. */

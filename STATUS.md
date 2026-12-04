@@ -4,6 +4,37 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O5-2 D3: ON-STACK REPLACEMENT (2026-12-03).** A Baseline activation running a hot loop goes on in optimized code
+  from the loop header (HotSpot's OSR; the OSR method built as Jikes RVM builds its specialized one -- PLAN.md "D3").
+  The OSR BODY is an optimizing compile of `prologue ++ the method's code`, the prologue D1's (`impdep1 kind k` per
+  live local, then `goto_w` the header): the front end parses the pseudo-op as the new `Op.DEOPT_VALUE`, selected
+  as a `Deopt.value` helper call (floats are bits in x-registers in this tier, so one call serves every kind). The
+  locals' kinds come from the tier's own entry state for the header block (`OptCompiler.osrKinds`). Baseline's
+  loop-header count calls `Osr.backEdge` (helper 72: x1 = local 0, x2 = the header bci) and, given a body, zeroes
+  x0..x7, reloads its LR, pops its frame and branches: Baseline frames other than the entry use no callee-saved
+  registers, so the OSR body is entered exactly as if called by the Baseline frame's caller. `OptJit.hot` re-arms
+  the counter once a body is queued or compiled, so only activations already running in Baseline reach zero again
+  -- the trigger for a long-running loop. Per (method, header) one compile, cached (declines too) and pinned; the
+  result's line table, inline call bcis and trap-record bcis are shifted back past the prologue
+  (`CompileResult(o, shift)`), the body is an alias of the method's counter cell (its traps resume, its failed guards
+  are the method's), CHA dependencies commit as a recompile's, and D2's invalidation and a broken dependency drop it
+  (`Osr.forget`). Declined: synchronized methods, monitors, unboxed locals. `optosr=0` turns it off; `/threads` adds
+  three rows.
+  - New `OsrProbe` (regress list): six once-called methods that live in one loop each -- every kind live at the header
+    (int, long, float, double, reference, array), nested loops, a handler inside the loop, an instance method's
+    `this`, a header with an unset local, and a virtual call whose receiver changes type late (the OSR body's guard
+    traps it back to Baseline). All six OSR, all results equal the host's. Its first version printed the results with
+    string concatenation inside the loop method: an invokedynamic, which the tier declines, so that method had no
+    OSR at all (`kept=1`); moved out.
+  - virt, 33 opt probes under `opthot=100`: 33/33 with OSR (8 entered); 33/33 with `optdeopt=5` (11 entered, 485,585
+    deopts); 33/33 `optosr=0`. `make test` 0 failures (its deep-stack-handler check refused a try/finally around the
+    15-argument compile call in Loader -- dropped; `Osr.compile`'s finally clears the shift).
+  - **Pi, two rounds of three boots per arm, FrameBench pass 2:** D3 (33fefc8905668c96) 384.9 / 393.6 / 384.8 and
+    386.0 / 384.8 / 391.2 ms, 6 OSR bodies entered per boot, 0 declined, every checksum right, the web server up
+    throughout; `optosr=0` (437a47a0674903b2) 415.5 / 416.8 / 413.5 and 389.2 / 400.5 / 409.1, every kernel moving
+    together. D3 is tight at the fast end; with OSR off the totals wander -- WHICH six loops are replaced on the Pi
+    (FrameBench's, or long-lived server threads') was not measured, so the gap is recorded, not explained. D3 is live.
+
 - **O5-2 D2 FOLLOW-UP: THE SHA256 "COST" IS BOOT-TO-BOOT NOISE; THE CHA "GAP" IS REFUTED (2026-12-03).** Two claims in
   the D2 card below were wrong, and both are corrected by measurement.
   - **sha256.** New `optnop=0|1` (default: the NOP exactly when guard traps are on) separates the entry NOP from the

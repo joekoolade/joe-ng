@@ -114,6 +114,69 @@ final class CompileResult
         this.deoptW = oc.deoptWords();
     }
 
+    /**
+     * O5-2 D3: an optimizing body compiled over {@code shift} bytes of OSR prologue in front of the method's code,
+     * read back in the method's own bcis -- its line table and code-order pairs (the prologue's pairs read bci 0),
+     * its inline sites' call bcis, and its trap records' bcis, so a trap in it resumes in the method's bytecode.
+     */
+    CompileResult(CompileResult o, int shift)
+    {
+        this.words = o.words;
+        this.frameSize = o.frameSize;
+        this.gcMapWord = o.gcMapWord;
+        this.handlerCount = o.handlerCount;
+        this.hStartW = o.hStartW;
+        this.hEndW = o.hEndW;
+        this.handlerW = o.handlerW;
+        this.catchCp = o.catchCp;
+        this.bcToWord = shifted(o.bcToWord, shift);
+        this.mapInputs = o.mapInputs;
+        int[] pb = o.pcBci;
+        if (pb != null)
+        {
+            int[] q = new int[pb.length];
+            int k = 0;
+            while (k + 1 < pb.length)
+            {
+                q[k] = pb[k];
+                q[k + 1] = pb[k + 1] >= shift ? pb[k + 1] - shift : 0;
+                k += 2;
+            }
+            pb = q;
+        }
+        this.pcBci = pb;
+        compiler.opt.OptCompiler.InlineRanges in = o.inline;
+        if (in != null)
+        {
+            int s = 0;
+            while (s < in.nSites)
+            {
+                if (in.siteParent[s] < 0 && in.siteCallBci[s] >= shift)
+                {
+                    in.siteCallBci[s] -= shift;         // a call in the method's own code (callee sites keep theirs)
+                }
+                s += 1;
+            }
+        }
+        this.inline = in;
+        this.implicitW = o.implicitW;
+        this.implicitT = o.implicitT;
+        int[] dw = new int[o.deoptW.length];
+        int k = 0;
+        while (k < dw.length)
+        {
+            dw[k] = o.deoptW[k];
+            k += 1;
+        }
+        k = 0;
+        while (k + 7 <= dw.length)
+        {
+            dw[k + 1] -= shift;
+            k += 7 + dw[k + 2] + dw[k + 3];
+        }
+        this.deoptW = dw;
+    }
+
     /** {@code bcToWord} for the bytecode after the first {@code shift} bytes, indexed from 0. */
     private static int[] shifted(int[] bcToWord, int shift)
     {

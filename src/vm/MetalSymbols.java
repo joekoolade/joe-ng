@@ -814,6 +814,10 @@ class MetalSymbols implements Symbols
         {
             return VM.optHotAddr;
         }
+        if (helper == Symbols.OPT_OSR)
+        {
+            return VM.osrBackEdgeAddr;
+        }
         if (helper == Symbols.YIELDPOINT)
         {
             return VM.yieldpointAddr;
@@ -894,6 +898,11 @@ class MetalSymbols implements Symbols
     public long deoptCountdownCell()
     {
         return Deopt.period > 0 ? Deopt.cell : 0L;
+    }
+
+    public boolean osrOn()
+    {
+        return Osr.on && VM.osrBackEdgeAddr != 0L;
     }
 
     public boolean deoptGuards()

@@ -88,10 +88,14 @@ final class BoardCallees implements CalleeBodies
     private final long callerCode;
     private final Symbols syms;
 
+    /** O5-2 D3: an OSR body's prologue length -- its bcis less this are the method's own. */
+    private final int bciShift;
+
     BoardCallees(long callerCode, Symbols syms)
     {
         this.callerCode = callerCode;
         this.syms = syms;
+        this.bciShift = OptJit.osrShift;
     }
 
     public MFunc leafBody(int cp, boolean hasReceiver)
@@ -111,7 +115,7 @@ final class BoardCallees implements CalleeBodies
 
     public boolean speculate(int bci)
     {
-        return Deopt.speculate(callerCode, bci);         // O5-2 D2: not where a guard kept trapping
+        return Deopt.speculate(callerCode, bci - bciShift);         // O5-2 D2: not where a guard kept trapping
     }
 
     /**
@@ -129,7 +133,7 @@ final class BoardCallees implements CalleeBodies
         {
             return null;
         }
-        long tib = ReceiverProfile.monoTib(bci);
+        long tib = ReceiverProfile.monoTib(bci - bciShift);
         if (tib == 0L)
         {
             return null;
