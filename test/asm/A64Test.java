@@ -174,6 +174,9 @@ public final class A64Test
         T.eqWord("UMULH x0,x1,x2", 0x9BC27C20, A64.umulh(0, 1, 2));
         T.eqWord("SMULH x3,x17,x30", 0x9B5E7E23, A64.smulh(3, 17, 30));
         T.eqWord("UMULH x30,x29,x0", 0x9BC07FBE, A64.umulh(30, 29, 0));
+        T.eqWord("FSQRT d0,d1", 0x1E61C020, A64Enc.fsqrtd(0, 1));          // llvm-mc: [0x20,0xc0,0x61,0x1e]
+        T.eqWord("FSQRT s2,s3", 0x1E21C062, A64Enc.fsqrts(2, 3));          // llvm-mc: [0x62,0xc0,0x21,0x1e]
+        T.eqWord("FSQRT d31,d30", 0x1E61C3DF, A64Enc.fsqrtd(31, 30));
         T.eqWord("MSUB x0,x1,x2,x3", 0x9B028C20, A64.msub(0, 1, 2, 3));
         T.eqWord("LSL x0,x1,x2", 0x9AC22020, A64.lslv(0, 1, 2));
         T.eqWord("LSR x0,x1,x2", 0x9AC22420, A64.lsrv(0, 1, 2));

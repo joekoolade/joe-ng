@@ -294,6 +294,13 @@ final class MetalWriterSymbols implements Symbols
     public int mathIntrinsicId(int methodCp)
     {
         // As compiler.WriterSymbols, so the metal writer lowers these exactly as the seed does.
+        int owner = ClassReader.refClassNameOff(classBytes, cpOff, methodCp);
+        if ((utf8Is(owner, Magic.bytes("java/lang/Math")) || utf8Is(owner, Magic.bytes("java/lang/StrictMath")))
+                && utf8Is(ClassReader.refNameOff(classBytes, cpOff, methodCp), Magic.bytes("sqrt"))
+                && utf8Is(ClassReader.refDescOff(classBytes, cpOff, methodCp), Magic.bytes("(D)D")))
+        {
+            return Intrinsics.FSQRT;
+        }
         if (!utf8Is(ClassReader.refClassNameOff(classBytes, cpOff, methodCp), Magic.bytes("java/lang/Math"))
                 || !utf8Is(ClassReader.refDescOff(classBytes, cpOff, methodCp), Magic.bytes("(JJ)J")))
         {

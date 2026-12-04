@@ -4,6 +4,22 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **Math.sqrt IS ONE FSQRT: AWFY NBody 52.6 -> 9.0 s ON THE PI (2026-12-04).** NBody was AWFY's outlier (94x
+  HotSpot on virt; every other benchmark 3-14x). Nothing in either compiler knew `sqrt`, and JDK 26's `Math.sqrt`
+  is `StrictMath.sqrt` -> `FdLibm.Sqrt.compute`, a ~54-round bit loop over longs -- once per body pair, 2.5M times per
+  iteration. Both are specified as the IEEE 754 correctly rounded root, which is exactly what `FSQRT` computes, so
+  `Math.sqrt(D)D` and `StrictMath.sqrt(D)D` are now `Intrinsics.FSQRT` beside `multiplyHigh`
+  (`Symbols.mathIntrinsicId`, in all three symbol tables): Baseline and the opt tier (`A64Select.FSQRT`, pure) emit
+  `fmov d0, x; fsqrt d0, d0; fmov x, d0` and no call or init guard (StrictMath has no `<clinit>`; sqrt reads none of
+  Math's statics). `A64Enc.fsqrts`/`fsqrtd` are bit-tested against llvm-mc; `A64Emu` models them.
+  - virt NBody, 10 iterations, same session: 12.19 s -> 1.24 s (9.8x). Pi (build `6bde42c1`), fastest of two AWFY
+    runs vs today's `main` (two runs): NBody 52,609 -> 9,048 ms (-82.8%), CD -5.3% (it calls `Math.sqrt` too); the
+    other twelve within the day's run-to-run spread; geomean -12.1%; 14/14 both runs, no result failure.
+  - New probe `SqrtProbe` prints result BITS (never decimals): NaN, +-0, negatives, infinities, subnormals, +-1 ulp
+    around perfect squares, an 80,000-value seeded sweep, sqrt deep in an expression, run hot enough to be
+    recompiled. virt, Baseline and `--opt all`: SqrtProbe, MulHigh, RandomFp, SbFp, RecordFp 5/5 each. `make test`
+    0 failures, OptDiff 0 mismatches.
+
 - **STACK OVERFLOW IS AN EXCEPTION NOW: A LIMIT CHECK IN EVERY JIT PROLOGUE (2026-12-04).** The open half of
   "HAVLAK" below. Each core's `TPIDR_EL1` holds the running task's stack limit (`vm/StackGuard`): ARMED is the stack
   block's base + 64 KB, saved and restored per task in `VMScheduler.pickNext`, 0 (unchecked) on the fixed boot and

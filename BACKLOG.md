@@ -213,6 +213,13 @@ Constraints that hold across all phases:
   (3) The registry (`rgTab.buf`), TIB slots and baked BLs still name the Baseline entry and pay its B; only the lazy
   holders are redirected. (4) A recompiled method keeps its Baseline body's code alive; nothing frees either.
 
+- **`optjit=1` freezes unprofiled code: AWFY 3.3% SLOWER with `OPT=all` + `optjit=1` (2026-12-04).** Pi, two runs
+  each, vs the default (Baseline first, hot recompile): Json -15.7% (its JDK code is opt in the image), but Richards
+  +35.9%, Towers +21.0%, List +15.0%, NBody +7.4% -- the same in every iteration, so not warm-up. The board's
+  counters: 13 hot recompiles (default: 326), 0 receiver-guarded and 0 CHA inlines (default: 11 and 64). A body the
+  opt tier compiles FIRST has no profile, and many classes are not loaded yet, so virtual calls stay calls; it is
+  never counted, so never recompiled with the profile. Candidate: give first-compiled opt bodies a counter so they
+  recompile when hot (HotSpot's tier 3 -> 4). Then re-measure whether fully-on should be the default.
 - **Opt-tier candidates after O4-5 (2026-12-02; background compilation and implicit null checks (O5-1) taken
   first).** In value order: (1) **Implicit receiver checks** -- O5-1 leaves an invoke's receiver check explicit
   (the block after it does not start with a load through the receiver, so `implicitFits` declines it). (2)

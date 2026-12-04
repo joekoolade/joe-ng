@@ -120,6 +120,7 @@ public final class Intrinsics
     // java/lang/Math methods lowered to a single instruction (not magic/Magic: see Symbols.mathIntrinsicId).
     public static final int SMULH = 84;              // Math.multiplyHigh(JJ)J         -> SMULH
     public static final int UMULH = 85;              // Math.unsignedMultiplyHigh(JJ)J -> UMULH
+    public static final int FSQRT = 86;              // Math.sqrt(D)D, StrictMath.sqrt(D)D -> FSQRT Dd
 
     // The unboxed types (magic.Address/Word/Offset/Extent), classified by compiler.Unboxed. Loads and stores without
     // an Offset reuse LOAD8/LOAD32/LOAD64/STORE8/STORE32/STORE64 above; attempt reuses CAS64; fromObject/toObject

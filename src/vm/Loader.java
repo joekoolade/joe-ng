@@ -9753,6 +9753,14 @@ public final class Loader
     /** {@link compiler.Symbols#mathIntrinsicId} in the current compile context. */
     static int mathIntrinsicId(int idx)
     {
+        int owner = ClassReader.refClassNameOff(gView.bytes, gView.cp, idx);
+        if ((Utf8.utf8IsAtBase(gView.base.toAddress(), owner, Magic.bytes("java/lang/Math"))
+                || Utf8.utf8IsAtBase(gView.base.toAddress(), owner, Magic.bytes("java/lang/StrictMath")))
+                && Utf8.utf8IsAtBase(gView.base.toAddress(), ClassReader.refNameOff(gView.bytes, gView.cp, idx), Magic.bytes("sqrt"))
+                && Utf8.utf8IsAtBase(gView.base.toAddress(), ClassReader.refDescOff(gView.bytes, gView.cp, idx), Magic.bytes("(D)D")))
+        {
+            return compiler.Intrinsics.FSQRT;
+        }
         if (!Utf8.utf8IsAtBase(gView.base.toAddress(), ClassReader.refClassNameOff(gView.bytes, gView.cp, idx), Magic.bytes("java/lang/Math"))
                 || !Utf8.utf8IsAtBase(gView.base.toAddress(), ClassReader.refDescOff(gView.bytes, gView.cp, idx), Magic.bytes("(JJ)J")))
         {

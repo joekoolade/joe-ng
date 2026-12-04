@@ -678,6 +678,9 @@ public interface Symbols
      * exactly {@code java/lang/Math.multiplyHigh(JJ)J} / {@code unsignedMultiplyHigh(JJ)J}, else -1. Each is
      * DEFINED as the high 64 bits of the signed / unsigned 128-bit product, which is the A64 instruction's
      * whole contract, so the call is lowered to it rather than to stock's ~20-operation Java body.
+     * {@link Intrinsics#FSQRT} if it is {@code java/lang/Math.sqrt(D)D} or {@code java/lang/StrictMath.sqrt(D)D}:
+     * both are specified as the IEEE 754 correctly rounded square root, which is exactly what {@code FSQRT}
+     * computes, so the result is bit-identical to stock's software {@code FdLibm.Sqrt} (a ~54-round bit loop).
      */
     int mathIntrinsicId(int methodCp);
 

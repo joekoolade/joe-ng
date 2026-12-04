@@ -806,6 +806,12 @@ public final class A64Emit
             int[] k = { A64Enc.dsb(), A64Enc.isb(), A64Enc.wfe(), A64Enc.sev(), A64Enc.icIallu(), A64Enc.tlbiVmalle1() };
             cb.emit(k[x.aux]);
         }
+        else if (op == A64Select.FSQRT)
+        {
+            cb.emit(A64Enc.fmovXtoD(0, a));
+            cb.emit(A64Enc.fsqrtd(0, 0));
+            cb.emit(A64Enc.fmovDtoX(d, 0));
+        }
         else if (op == A64Select.FPOP)
         {
             fpop(x.aux, d, a, b);
