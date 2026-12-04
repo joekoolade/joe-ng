@@ -101,6 +101,7 @@ final class Nursery implements Uninterruptible
     static long copiedObjects;
     static long pinnedTotal;
     static long promotionFailures;
+    static long copiedAtMinor;                                   // copiedBytes when this minor phase began
     static long remembered;                                      // logged objects scanned, last minor phase
     static long rememberedMax;
     static long survivedLast;                                    // bytes copied by the last minor phase
@@ -302,6 +303,7 @@ final class Nursery implements Uninterruptible
         workSp = WORK;
         pinN = 0;
         long copied0 = copiedBytes;
+        copiedAtMinor = copied0;
         Heap.noCollect = 1;
         // 1. PIN: every word only a guess names, before anything moves.
         StackRoots.minor = 1;
@@ -426,6 +428,43 @@ final class Nursery implements Uninterruptible
             VM.printDec((int) ((Heap.arenaLimit(core).toLong() - Heap.arenaBase(core).toLong()) >> 10));
             board.Uart.write(Magic.bytes(" allocSinceGcKB="));
             VM.printDec((int) (Heap.allocSinceGc >> 10));
+            board.Uart.write(Magic.bytes(" sizedFreeKB="));               // the arena's swept space: exact-size lists
+            VM.printDec((int) (Address.fromLong(Heap.SIZE_BYTES + core * 8L).loadLong() >> 10));
+            long general = 0L;                                             // ... and the general first-fit list
+            long blocks = 0L;
+            long largest = 0L;
+            Address f = Address.fromLong(Heap.FREE_CELL + core * 8L).loadAddress();
+            while (!f.isZero() && blocks < 10_000_000L)
+            {
+                long fs = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+                general = general + fs;
+                if (fs > largest)
+                {
+                    largest = fs;
+                }
+                blocks = blocks + 1L;
+                f = f.loadAddress();
+            }
+            board.Uart.write(Magic.bytes(" generalFreeKB="));
+            VM.printDec((int) (general >> 10));
+            board.Uart.write(Magic.bytes(" generalBlocks="));
+            VM.printDec((int) blocks);
+            board.Uart.write(Magic.bytes(" largestFree="));
+            VM.printDec((int) largest);
+            board.Uart.write(Magic.bytes(" lastFullLiveKB="));
+            VM.printDec((int) (VMGc.liveBytes >> 10));
+            board.Uart.write(Magic.bytes(" copiedThisMinorKB="));
+            VM.printDec((int) ((copiedBytes - copiedAtMinor) >> 10));
+            board.Uart.write(Magic.bytes(" survivedLastKB="));
+            VM.printDec((int) (survivedLast >> 10));
+            board.Uart.write(Magic.bytes(" arenas1to3 liveKB="));
+            VM.printDec((int) (VMGc.arenaLive >> 10));
+            board.Uart.write(Magic.bytes(" freedKB="));
+            VM.printDec((int) (VMGc.arenaFreed >> 10));
+            board.Uart.write(Magic.bytes(" trimmedKB="));
+            VM.printDec((int) (VMGc.arenaTrimmed >> 10));
+            board.Uart.write(Magic.bytes(" promoOtherArena="));
+            VM.printDec((int) Heap.promoOtherArena);
             board.Uart.putc(0x0A);
             halt(Magic.bytes("nursery: pin list full"));
         }
