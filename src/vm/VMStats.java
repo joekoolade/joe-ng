@@ -420,6 +420,9 @@ public final class VMStats
         i = put(arr, len, i, Deopt.classTraps);                            // ... taken at a profile guard
         i = put(arr, len, i, Deopt.chaTraps);                              // ... taken at a broken CHA patch point
         i = put(arr, len, i, (long) OptJit.notEntrant);                    // ... bodies made not entrant
+        i = put(arr, len, i, (long) Osr.compiled);                         // O5-2 D3: OSR bodies compiled
+        i = put(arr, len, i, (long) Osr.entered);                          // ... Baseline loops moved into one
+        i = put(arr, len, i, (long) Osr.declined);                         // ... loop headers the tier declined
         return (long) i;
     }
 

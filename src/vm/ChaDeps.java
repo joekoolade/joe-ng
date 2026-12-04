@@ -220,6 +220,7 @@ final class ChaDeps
             // O5-2 D2: the patch now leads to a trap, so the body is made not entrant (HotSpot invalidates the
             // dependent nmethod); a frame already in it deoptimizes there, and the recompile sees the new class
             OptJit.invalidate(dBody[i]);
+            Osr.forget(dBody[i]);                       // D3: an OSR body is dropped from the cache
         }
     }
 

@@ -287,6 +287,9 @@ public final class MetalStats
         "... traps taken at a profile guard (another receiver type)",
         "... traps taken at a broken CHA patch point",
         "... optimized bodies made not entrant (recompiled when hot again)",
+        "OSR bodies compiled (a running Baseline loop's optimized continuation)",
+        "... Baseline activations moved into one at a loop header",
+        "... loop headers the optimizing tier declined",
     };
 
     public static final String[] NET_NAMES = {

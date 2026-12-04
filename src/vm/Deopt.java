@@ -348,6 +348,7 @@ final class Deopt
                 noSpeculation(code, r.plus(4L).loadInt());
             }
             OptJit.invalidate(opt);
+            Osr.forget(opt);                            // D3: an OSR body is recompiled at the next long loop
         }
         finally
         {
@@ -421,9 +422,34 @@ final class Deopt
      */
     static byte[] prologue(Address r)
     {
-        int bci = r.plus(4L).loadInt();
         int nl = r.plus(8L).loadInt();
         int ns = r.plus(12L).loadInt();
+        byte[] kinds = new byte[nl + ns];
+        int j = 0;
+        while (j < nl + ns)
+        {
+            kinds[j] = (byte) (r.plus(28L + j * 4L).loadInt() & 15);
+            j += 1;
+        }
+        return prologueOf(r.plus(4L).loadInt(), nl, kinds);
+    }
+
+    /** This task's holder: the values the next resume or OSR prologue fetches ({@link #value}). */
+    static void hold(Object[] refs, long[] prims)
+    {
+        int t = VM.curTask();
+        refsOf[t] = refs;
+        primsOf[t] = prims;
+    }
+
+    /**
+     * The prologue for a frame at {@code bci} whose first {@code nl} of {@code kinds} are its locals and the rest its
+     * operand stack (a D1 resume, or a D3 OSR entry with an empty stack); values numbered as {@link #trap} and
+     * {@link Osr} capture them -- references and the rest separately, in slot order.
+     */
+    static byte[] prologueOf(int bci, int nl, byte[] kinds)
+    {
+        int ns = kinds.length - nl;
         byte[] b = new byte[(nl + ns) * 8 + 16];
         int p = 0;
         int ri = 0;
@@ -431,7 +457,7 @@ final class Deopt
         int j = 0;
         while (j < nl + ns)
         {
-            int kind = r.plus(28L + j * 4L).loadInt() & 15;
+            int kind = kinds[j];
             if (kind != 0)
             {
                 int k;

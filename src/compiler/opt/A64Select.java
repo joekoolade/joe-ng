@@ -1237,6 +1237,16 @@ public final class A64Select
             MInstr m = emit(LIMM, d, null, x);
             m.imm = op == Op.NULL ? 0L : x.aux;
         }
+        else if (op == Op.DEOPT_VALUE)
+        {
+            // O5-2 D3: an OSR prologue's captured value, from the task's deopt holder (Deopt.value); a float's bits
+            // come back zero-extended and an int's sign-extended, which is how this tier holds them
+            int k = temp();
+            MInstr li = emit(LIMM, k, null, x);
+            li.imm = x.aux;
+            callInstr(HCALL, d, new int[] { k }, Symbols.DEOPT_VALUE, 0, x);
+            nonLeaf = true;
+        }
         else if ((op == Op.ADD || op == Op.SUB || op == Op.MUL || op == Op.DIV || op == Op.NEG)
                  && (x.kind == Kind.F || x.kind == Kind.D))
         {

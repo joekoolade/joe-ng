@@ -56,6 +56,57 @@ public final class OptCompiler
     private int reasonBci;
     private String error;
 
+    private SsaBuilder builder;
+
+    /**
+     * O5-2 D3: after {@link #compile} accepted the method, the deopt kind ({@code compiler.Baseline.DEOPT_*}, 0 = no
+     * value) of each local entering the block at {@code bci} -- what an OSR prologue for that loop header must store.
+     * Null when no block starts there or a local holds an unboxed kind a Baseline frame cannot hand over.
+     */
+    public byte[] osrKinds(int bci)
+    {
+        Instr[] l = builder == null ? null : builder.entryLocalsAt(bci);
+        if (l == null)
+        {
+            return null;
+        }
+        byte[] out = new byte[l.length];
+        for (int j = 0; j < l.length; j++)
+        {
+            Instr v = Instr.resolve(l[j]);
+            if (v == null || v.removed)
+            {
+                continue;
+            }
+            int k = v.kind;
+            if (k == Kind.I)
+            {
+                out[j] = compiler.Baseline.DEOPT_I;
+            }
+            else if (k == Kind.J)
+            {
+                out[j] = compiler.Baseline.DEOPT_J;
+            }
+            else if (k == Kind.F)
+            {
+                out[j] = compiler.Baseline.DEOPT_F;
+            }
+            else if (k == Kind.D)
+            {
+                out[j] = compiler.Baseline.DEOPT_D;
+            }
+            else if (k == Kind.A)
+            {
+                out[j] = compiler.Baseline.DEOPT_A;
+            }
+            else if (k == Kind.W || k == Kind.O || k == Kind.R)
+            {
+                return null;
+            }
+        }
+        return out;
+    }
+
     public int compile(byte[] cls, int[] cpOff, int[] cpTag, byte[] code, int descOff, boolean isStatic,
                        boolean isSynchronized, int maxLocals, int[] exStart, int[] exEnd, int[] exHandler,
                        int[] exCatch, int exCount)
@@ -63,6 +114,7 @@ public final class OptCompiler
         SsaBuilder b = new SsaBuilder(cls, cpOff, cpTag, code, descOff, isStatic, isSynchronized, maxLocals,
                                       exStart, exEnd, exHandler, exCatch, exCount);
         graph = b.build();
+        builder = b;
         if (graph == null)
         {
             reason = b.reason();

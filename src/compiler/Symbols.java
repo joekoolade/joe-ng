@@ -146,6 +146,9 @@ public interface Symbols
     int DEOPT_VALUE = 70;       // vm/Deopt.value(I)J
     // O5-2: an optimizing-tier trap's BL target -- the generated stub that saves x0..x30 and calls Deopt.trap.
     int DEOPT_TRAP = 71;        // VM.deoptTrapAddr (generated at boot, not a Java method)
+    // O5-2 D3: a loop header's hotness count reached zero (Baseline.emitHotCount): x0 = the cell, x1 = the frame's
+    // local 0, x2 = the header bci. Answers an OSR body to continue in, or 0 (stay in Baseline).
+    int OPT_OSR = 72;           // vm/Osr.backEdge(JJI)J
 
     /**
      * The yieldpoint request word (frames/GC arc S3): one byte per core, nonzero while that core is asked to
@@ -505,6 +508,12 @@ public interface Symbols
     default long deoptCountdownCell()
     {
         return 0L;
+    }
+
+    /** O5-2 D3: a loop header's count calls {@link #OPT_OSR} (on-stack replacement) instead of {@link #OPT_HOT}. */
+    default boolean osrOn()
+    {
+        return false;
     }
 
     /** O5-2 D2: a speculation's failing arm (a profile guard's miss, a broken CHA patch point) deoptimizes instead of

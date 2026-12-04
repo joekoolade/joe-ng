@@ -89,6 +89,10 @@ final class OptJit
     /** O4-3a: inline same-class callees ({@link BoardCallees}); {@code optinline=0} turns it off for an A/B. */
     static boolean inline = true;
 
+    /** O5-2 D3: while an OSR body compiles, the length of its prologue -- the bci shift between the compiled code and
+     *  the method's own, which the receiver profile and the no-speculation list are keyed by. */
+    static int osrShift;
+
     /** After a relocatable {@link #compile}: something read the base that no fixup covers. */
     static boolean lastBaseRead;
 
@@ -278,6 +282,14 @@ final class OptJit
             VM.printDec((int) Deopt.traps);
             Uart.write(Magic.bytes(" resumes="));
             VM.printDec((int) Deopt.resumeCompiles);
+            Uart.write(Magic.bytes(" osr="));
+            VM.printDec(Osr.compiled);
+            Uart.write(Magic.bytes(" osrdeclined="));
+            VM.printDec(Osr.declined);
+            Uart.write(Magic.bytes(" osrentered="));
+            VM.printDec(Osr.entered);
+            Uart.write(Magic.bytes(" osrdropped="));
+            VM.printDec(Osr.dropped);
             Uart.write(Magic.bytes(" traparms="));
             VM.printDec(compiler.opt.Inliner.trapArms);
             Uart.write(Magic.bytes(" ctraps="));
@@ -406,6 +418,7 @@ final class OptJit
         }
         if (background && enqueue(cell))
         {
+            rearm(cell);
             return;                                     // the compiler task takes it; this activation stays Baseline
         }
         long t0 = Magic.readCNTPCT_EL0();
@@ -419,6 +432,21 @@ final class OptJit
             VM.loaderUnlock();
         }
         recompileTicks += Magic.readCNTPCT_EL0() - t0;
+        rearm(cell);
+    }
+
+    /**
+     * O5-2 D3: count again from the threshold once the body is queued or compiled (not when it was given up). Calls
+     * take the patched entry from then on, so only Baseline activations already running count down -- a second zero
+     * at a loop header is a long-running loop, and {@link Osr} replaces it.
+     */
+    private static void rearm(long cell)
+    {
+        Address c = Address.fromLong(cell);
+        if (Osr.on && c.plus(24L).loadLong() != 0L)
+        {
+            c.store(hotThreshold);
+        }
     }
 
     // ---- O4-6: background compilation ----------------------------------------------------------------------------
@@ -754,6 +782,20 @@ final class OptJit
         }
         notEntrant += 1;
         return true;
+    }
+
+    /** O5-2 D3: the OSR body {@code osr} is the method of {@code cell}'s: its trap resumes and failed guards find it. */
+    static void alias(long osr, long cell)
+    {
+        dead(osr, cell);
+    }
+
+    /** O5-2 D3: the optimizing compile the last recompile or OSR compile made (its patch points), and forget it. */
+    static OptCompiler takeLastCompile()
+    {
+        OptCompiler oc = lastCompile;
+        lastCompile = null;
+        return oc;
     }
 
     private static void dead(long opt, long cell)

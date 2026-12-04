@@ -5288,7 +5288,7 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
   - **O5-1 DONE: implicit null checks** (`VMScheduler.unmapNullPage`, `A64Emit.implicitAt`, `VM.implicitNullAt`):
     page 0 unmapped after SMP start, a null check fused into the access it guards, and a fault at a recorded PC
     resumed in the body's out-of-line NPE block; `optnull=0` keeps them explicit. Pi FrameBench pass 2 -6%.
-  - **O5-2 deoptimization (decided 2026-12-03; D1 DONE: mechanism + `optdeopt=N`; D2 DONE: speculation traps + not entrant; both Pi-validated).** HotSpot's uncommon trap, resumed in Baseline the
+  - **O5-2 deoptimization (decided 2026-12-03; D1 DONE: mechanism + `optdeopt=N`; D2 DONE: speculation traps + not entrant; both Pi-validated; D3 DONE: OSR, Pi-validated).** HotSpot's uncommon trap, resumed in Baseline the
     way Jikes RVM's OSR resumes in its baseline compiler.
     - **Trap.** A `TRAP` MInstr ends a cold block: `bl` to the VM's trap stub, with the bytecode state as uses that
       may sit in ANY register or spill slot (the stub saves all of x0..x30 first, so a trap costs the allocator only
@@ -5324,6 +5324,28 @@ also with `--opt all` (virt list, raspi4b suite) and a Pi boot.
       (method, bci) on the no-speculation list (`CalleeBodies.speculate`) and invalidates; a broken CHA patch point
       invalidates at once (`ChaDeps.breakAt`). After 8 invalidations a method stays Baseline. `opttrap=0` keeps the
       O4 dispatch arms.
+    - **D3: OSR (decided and built 2026-12-03).** HotSpot's on-stack replacement, built the way Jikes RVM's OSR builds its
+      specialized method: an optimizing compile of `prologue ++ original code`, the prologue D1's (fetch each value
+      with `impdep1 kind k`, store the locals, `goto_w` the loop header). D1 run the other way.
+      - **Trigger.** Baseline's loop-header count calls a new helper (`Osr.backEdge(cell, locals, bci)`, x1 = the
+        frame's local area, x2 = the header bci; the stack is empty there by construction). `OptJit.hot` RE-ARMS the
+        counter once a body is queued or compiled, so after the method is compiled only Baseline activations that
+        were already running -- every new call takes the patched entry -- count down again: a second crossing is a
+        long-running loop, HotSpot's back-edge overflow. Not compiled yet: queue it, as today. Compiled: OSR.
+      - **Compile.** Per (method, header bci), once, cached and pinned. The locals' kinds at the header come from
+        the optimizing front end's own entry state for that block (the phis' inferred kinds); a slot with no value
+        there is left unstored. Declined (cached as a miss): synchronized, monitors, an unboxed kind, a front-end
+        reject. The exception table is shifted by the prologue's length; the result's bci tables (line table, inline
+        sites' call bcis, trap records' bcis) are shifted back, so a trap in an OSR body resumes in the method's
+        own bytecode. Profiles, no-speculation sites and CHA dependencies are read and committed as for a recompile.
+      - **Transfer.** The helper copies the live locals into the task's holder (after the compile: the frame's
+        reference slots are typed at the helper call) and answers the body; Baseline's slow path then zeroes x0..x7,
+        reloads its LR, pops its frame and branches to it. Baseline frames use no callee-saved registers (every
+        local lives in the frame), so x19..x28 are still the caller's: the OSR body is entered exactly as if the
+        Baseline frame's caller had called it, and returns there.
+      - **Trap interplay.** An OSR body is an alias of its method's counter cell (`OptJit` dead-body list), so its
+        traps resume and its failed guards reach the no-speculation list; a body made not entrant or a broken
+        dependency drops it from the OSR cache, so the next long loop compiles a new one.
   - **Later (BACKLOG.md "Opt-tier candidates after O4-5"): OSR for long-running loops (D3 above).**
 - **O1-6: the rest of the bytecode set** (switches, floats, magic intrinsics, invokedynamic, the unboxed
   types) until `--opt all` rejects nothing reachable in the image but what is recorded, and the image boots and

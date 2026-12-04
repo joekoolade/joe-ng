@@ -4547,6 +4547,69 @@ public final class Loader
     /** O5-2: set while {@link #compileDeopt} runs -- the bytecode compileMethod puts in front of the method's. */
     private static byte[] deoptPrologue;
 
+    /** O5-2 D3: set while {@link #compileOsr} runs -- the loop header the OSR body enters at. */
+    private static int osrBci = -1;
+    /** O5-2 D3: the last OSR compile's local kinds at its header (Baseline.DEOPT_*), which {@link Osr} captures by. */
+    static byte[] osrKinds;
+
+    /**
+     * O5-2 D3: compile an OSR BODY of the method whose Code attribute is at {@code code}, in the class context the
+     * caller restored: the optimizing tier over a prologue that fetches each local live at the loop header
+     * {@code bci} (kinds from the tier's own front end) and jumps there, followed by the method's own bytecode. A
+     * recompile in every other respect -- no Baseline fallback, registered for stack traces only. The entry, or 0.
+     */
+    static long compileOsr(long code, int descOff, int isStatic, int bci)
+    {
+        osrKinds = null;
+        if (!singleCompile)
+        {
+            return 0L;
+        }
+        checkCompileLockHeld(1);
+        allocMethodTables();
+        ClassInitializer.resetInitGuardMemo();
+        addMethod(code, ClassBytes.codeLength(code), ClassBytes.maxLocals(code), descOff, isStatic, 0);
+        boolean reuseWas = compileReuseTib;
+        boolean compilingWas = lzCompiling;
+        boolean retriedWas = lzRetried;
+        compileReuseTib = true;
+        int rcMark = Relocator.rcCount;
+        int rsMark = Relocator.rsCount;
+        lzCompiling = true;
+        lzPullN = 0;
+        lzRetried = false;
+        optRecompile = true;
+        osrBci = bci;
+        boolean ok;
+        try
+        {
+            ok = compileOnce();
+        }
+        finally
+        {
+            osrBci = -1;
+            optRecompile = false;
+            lzCompiling = compilingWas;
+            lzRetried = retriedWas;
+            compileReuseTib = reuseWas;
+        }
+        if (ok && lzPullN > 0)
+        {
+            Relocator.truncateRelocs(rcMark);
+            Relocator.rsCount = rsMark;
+            lzPullN = 0;
+            ok = false;
+        }
+        if (!ok)
+        {
+            return 0L;
+        }
+        publishEmitted();
+        Relocator.patchRelocsFrom(rcMark, rsMark);
+        LazyCompiler.registerOptBody();
+        return mBuf.get(0);
+    }
+
     // When set, compile() reuses the caller's already-allocated gBuild.tib (two-phase clinit) instead of rebuilding it.
     //
     // Every setter RESTORES the value it found rather than clearing it, because compiles nest: lazyCompileLocked's
@@ -5895,6 +5958,12 @@ public final class Loader
         {
             return compileDeoptBody(i, es, ee, eh, ec, n, base, real, relocatable);
         }
+        if (osrBci >= 0)
+        {
+            CompileResult o = compileOsrBody(i, es, ee, eh, ec, n, base, real, relocatable);
+            lastBaseRead = o == null || OptJit.lastBaseRead;   // null: no Baseline fallback, compileOnce backs out
+            return o;
+        }
         if (OptJit.on != 0 || optRecompile)
         {
             // O4-1b: the optimizing tier first (optjit=1). Both passes of a two-pass compile ask it, so they agree.
@@ -5976,6 +6045,73 @@ public final class Loader
         int[] words = b.compileBody(code, mDescOff[i], mStatic[i] != 0, false, mLocals[i], base, false);
         lastBaseRead = relocatable && b.baseRead();
         return new CompileResult(b, words, ec, shift);
+    }
+
+    /**
+     * O5-2 D3: {@link #compileMethod} for an OSR body: the local kinds at the header from a front-end pass over the
+     * method's own code, the prologue (Deopt.prologueOf) in front, the exception table shifted past it, and the
+     * result's bcis shifted back. Null when the tier declines: no block at the header, an unboxed local, a monitor.
+     */
+    private static CompileResult compileOsrBody(int i, int[] es, int[] ee, int[] eh, int[] ec, int n, long base,
+                                                boolean real, boolean relocatable)
+    {
+        byte[] own = extractCode(i);
+        int pc = 0;
+        while (pc < own.length)
+        {
+            int op = own[pc] & 0xFF;
+            if (op == 0xC2 || op == 0xC3)
+            {
+                return null;                            // a monitor the Baseline frame may hold: not handed over
+            }
+            pc += Baseline.opLen(op, own, pc);
+        }
+        compiler.opt.OptCompiler front = new compiler.opt.OptCompiler();
+        int r = front.compile(gView.bytes, gView.cp, gView.cpTag, own, mDescOff[i], mStatic[i] != 0, false, mLocals[i],
+                              es, ee, eh, ec, n);
+        byte[] kinds = r == compiler.opt.OptCompiler.ACCEPTED ? front.osrKinds(osrBci) : null;
+        if (kinds == null)
+        {
+            return null;
+        }
+        byte[] pro = Deopt.prologueOf(osrBci, kinds.length, kinds);
+        int shift = pro.length;
+        byte[] code = new byte[shift + own.length];
+        int k = 0;
+        while (k < shift)
+        {
+            code[k] = pro[k];
+            k += 1;
+        }
+        k = 0;
+        while (k < own.length)
+        {
+            code[shift + k] = own[k];
+            k += 1;
+        }
+        int[] s2 = new int[n];
+        int[] e2 = new int[n];
+        int[] h2 = new int[n];
+        k = 0;
+        while (k < n)
+        {
+            s2[k] = es[k] + shift;
+            e2[k] = ee[k] + shift;
+            h2[k] = eh[k] + shift;
+            k += 1;
+        }
+        // No handler here (a deep-stack call in a handler-bearing Loader method is refused by make test): OptJit.compile
+        // catches its own failures, and Osr.compile's finally clears the shift if anything escapes.
+        OptJit.osrShift = shift;
+        CompileResult o = OptJit.compile(mCode[i], code, mDescOff[i], mStatic[i] != 0, false, mLocals[i], s2, e2, h2,
+                                         ec, n, METAL_SYMBOLS, base, relocatable, real);
+        OptJit.osrShift = 0;
+        if (o == null)
+        {
+            return null;
+        }
+        osrKinds = kinds;
+        return new CompileResult(o, shift);
     }
 
     /**

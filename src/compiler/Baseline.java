@@ -67,6 +67,7 @@ public final class Baseline
     private boolean csCheck;      // this method does NOT own x21 and is being checked
     private int csId;             // the id printed at compile time and again if the check fires
     private int overflowBase;     // frame offset of local slot LOC_MAX
+    private int osrBci = -1;      // O5-2 D3: the loop header emitHotCount is counting, while it does
     private int regLocals;        // locals held in x19..: min(maxLocals, LOC_MAX) for the entry, 0 for every other method
     private int locMax;           // slots below this live in x19..: LOC_MAX for the entry method, 0 otherwise
     private int overflowLocals;   // locals held in the frame (maxLocals - LOC_MAX)
@@ -3449,7 +3450,33 @@ public final class Baseline
             }
         }
         cb.emit(A64Enc.movReg(0, 16));                          // x0 = the cell
-        emitCall(cb, 0, false, false, SYM_HELPER, Symbols.OPT_HOT);
+        if (!prologue && saveLR && osrBci >= 0 && symbols.osrOn() && !isSync)
+        {
+            // O5-2 D3: a loop header -- the stack is empty here -- may leave for an OSR body: x1 = local 0, x2 = the
+            // header bci. Given one, pop this frame and enter it as this frame's caller would have: no argument (its
+            // prologue fetches the locals), the LR this frame saved, and x19..x28 untouched (no Baseline frame but
+            // the entry's uses them), so the OSR body returns straight to the caller.
+            cb.emit(A64Enc.addImm(1, 31, localMem(0)));
+            cb.emitAll(A64Enc.loadImm64(2, (long) osrBci));
+            emitCall(cb, 0, false, false, SYM_HELPER, Symbols.OPT_OSR);
+            int stay = cb.emit(A64Enc.cbz(0, 0));
+            cb.emit(A64Enc.movReg(16, 0));
+            for (int r = 0; r < 8; r++)
+            {
+                cb.emit(A64Enc.movReg(r, 31));
+            }
+            cb.emit(A64Enc.ldrx(30, 31, 0));
+            if (frameSize > 0)
+            {
+                addConst(cb, 31, frameSize);
+            }
+            cb.emit(A64Enc.br(16));
+            cb.set(stay, A64Enc.cbz(0, cb.wordCount() - stay));
+        }
+        else
+        {
+            emitCall(cb, 0, false, false, SYM_HELPER, Symbols.OPT_HOT);
+        }
         if (prologue)
         {
             cb.emit(A64Enc.ldrx(30, 31, 0));
@@ -5977,7 +6004,9 @@ public final class Baseline
                 }
                 if (hotCell != 0L)
                 {
+                    osrBci = pos;
                     emitHotCount(cb, false);       // O4-2: a back edge
+                    osrBci = -1;
                 }
             }
             int op = code[pos] & 0xFF;
