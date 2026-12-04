@@ -203,11 +203,11 @@ Constraints that hold across all phases:
   (the block after it does not start with a load through the receiver, so `implicitFits` declines it). (2)
   **Deopt leftovers** -- D1 and D2 are in (O5-2). Open: resume bodies and bodies made not entrant are pinned for
   ever (one resume body per trap site hit); monitors/unboxed state are declined; the no-speculation list is a linear
-  scan; a receiver profile is not reset when its body is made not entrant (the list stands in for it). **Speculative
-  selection skips an uninitialized superclass** -- `BoardCallees.selectFrom` breaks its superclass walk at a class
-  whose state is below `ST_INITIALIZED`, so a method inherited from a class never instantiated itself (only through
-  a subclass) is declined for CHA and guarded inlining (found writing DeoptGuardProbe: `cha=0` until `new Base()`);
-  JVMS 5.5 initializes the superclass first, so check whether the state is set there. (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
+  scan; a receiver profile is not reset when its body is made not entrant (the list stands in for it). **One unexplained `cha=0`** -- DeoptGuardProbe's first
+  run inlined none of its CHA sites (guarded=4, cha=0); four later runs of the same source give cha=2, and the minimal
+  ChaInheritProbe inlines an inherited method fine. Not reproduced; `chnoclass=`/`chnoentry=` in the optjit report now
+  name chaBody's two silent early returns if it recurs. (First recorded here as "selectFrom skips an uninitialized
+  superclass" -- wrong: a class with no `<clinit>` is ST_INITIALIZED at load.) (3) **OSR** -- enter opt code at a loop header from a running Baseline frame
   (long-running `main` loops). (4) **CHA query scan** -- `ChaDeps.overriddenBelow` scans every
   registered class (3.4 ms per Pi FrameBench boot); a per-class subclass list removes it. (5) **Cross-core patch
   visibility** -- a patch point (O4-5) or entry patch (O4-2b) reaches another core at its next context

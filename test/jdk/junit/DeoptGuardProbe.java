@@ -162,7 +162,7 @@ public final class DeoptGuardProbe
 
         // CHA: warm on Mid (inherits Base.f), then load Over -- from outside the hot loop and from inside it.
         Mid mid = new Mid();
-        long c = new Base().f(1);                            // Base is initialized itself, not only as Mid's super
+        long c = 0L;
         for (int i = 0; i < 60000; i++)
         {
             c += cha(mid, i & 31, i, 0.5);
