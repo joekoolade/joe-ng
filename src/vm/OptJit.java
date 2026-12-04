@@ -132,7 +132,7 @@ final class OptJit
             {
                 oc.inliner = inline ? new BoardCallees(codeAddr, syms) : null;   // O4-3a: same-class callees
                 oc.relocatable = relocatable;
-                oc.entryNop = syms.deoptGuards();     // O5-2 D2: so the body can be made not entrant
+                oc.entryNop = Deopt.entryNop();     // O5-2 D2: so the body can be made not entrant
                 oc.memoryBudget = MEMORY_BUDGET;
                 r = oc.generateA64(syms, false, base, code.length);
             }
@@ -220,6 +220,10 @@ final class OptJit
         VM.printDec(BoardCallees.chaOverridden);
         Uart.write(Magic.bytes(" chdeclined="));
         VM.printDec(BoardCallees.chaDeclined);
+        Uart.write(Magic.bytes(" chnoclass="));
+        VM.printDec(BoardCallees.chaNoClass);
+        Uart.write(Magic.bytes(" chnoentry="));
+        VM.printDec(BoardCallees.chaNoEntry);
         Uart.write(Magic.bytes(" patchpts="));
         VM.printDec(ChaDeps.installed);
         Uart.write(Magic.bytes(" broken="));

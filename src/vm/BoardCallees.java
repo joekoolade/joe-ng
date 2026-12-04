@@ -72,6 +72,8 @@ final class BoardCallees implements CalleeBodies
     static int chaInlined;        // O4-5: dispatches given an inlined arm behind a patch point
     static int chaOverridden;     // ... declined: a loaded subclass overrides the method (or might: no vtable entry)
     static int chaDeclined;       // ... declined: no override, but the method may not be inlined
+    static int chaNoClass;        // ... not asked: the named class is not registered
+    static int chaNoEntry;        // ... not asked: no vtable registry entry for the method in the named class
 
     /** {@link #selectFrom}'s last answer's declaring class blob; 0 = none. */
     private long selectedBase;
@@ -169,16 +171,22 @@ final class BoardCallees implements CalleeBodies
         Address callerBase = Loader.gView.base.toAddress();
         int namedOff = Loader.refClassNameOff(cp);
         int c = ClassRegistry.classRegByNameAt(callerBase, namedOff);
-        if (c < 0 || ClassRegistry.clTab[c].isIface || ClassRegistry.superRegOf(c) < 0)
+        if (c < 0)
         {
-            return null;                                // unknown, an interface, or Object (no superclass)
+            chaNoClass += 1;
+            return null;                                // the named class is not registered
+        }
+        if (ClassRegistry.clTab[c].isIface || ClassRegistry.superRegOf(c) < 0)
+        {
+            return null;                                // an interface, or Object (no superclass)
         }
         RVMClass named = ClassRegistry.clTab[c];
         int e = VtableLayout.vtEntryOf(named.base.toAddress(), named.nameOff, callerBase, Loader.mrefNameOff(cp),
                                        callerBase, Loader.mrefDescOff(cp));
         if (e < 0)
         {
-            return null;
+            chaNoEntry += 1;
+            return null;                                // the named class's vtable registry has no entry for it
         }
         int slot = VtableLayout.vtSlot[e];
         long decl = VtableLayout.vtNameBase.get(e).toLong();

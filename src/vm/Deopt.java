@@ -66,6 +66,20 @@ final class Deopt
     /** {@code opttrap=0}: a speculation's failing arm keeps its dispatch (O4-4b/O4-5) instead of trapping. */
     static boolean guards = true;
 
+    /** {@code optnop=0|1}: whether optimizing bodies start with the NOP that makes them not-entrant-able; -1 (the
+     *  default) = exactly when guard traps are on. A switch to measure the NOP alone (its 4-byte shift of every body). */
+    static int entryNop = -1;
+
+    /** Whether the next optimizing body starts with the entry NOP. */
+    static boolean entryNop()
+    {
+        if (entryNop >= 0)
+        {
+            return entryNop == 1;
+        }
+        return guards && stub != 0L;
+    }
+
     /**
      * Traps at one profile-guard site before its body is made not entrant and the site compiled without the guard:
      * HotSpot's {@code PerBytecodeTrapLimit} (4). A receiver type the profile never saw costs a few resumes, not the

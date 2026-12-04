@@ -2875,6 +2875,14 @@ public final class VM
             Deopt.guards = false;                         // O5-2 D2: opttrap=0, speculation keeps its dispatch arm
             Uart.write(Magic.bytes("opttrap off\n"));
         }
+        DataReference onop = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("optnop"), onop.toAddress(), 8) > 0)
+        {
+            Deopt.entryNop = onop.loadUnsignedByte() == 0x31 ? 1 : 0;   // O5-2 D2: the entry NOP alone, to measure it
+            Uart.write(Magic.bytes("optnop "));
+            printDec(Deopt.entryNop);
+            Uart.putc(0x0A);
+        }
         Deopt.init(deoptN);                               // O5-2: the trap stub; optdeopt=N traps every Nth call
         if (deoptN > 0)
         {

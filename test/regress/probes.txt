@@ -75,6 +75,7 @@ ChaInlineProbe
 ImplicitNullProbe
 DeoptProbe
 DeoptGuardProbe
+ChaInheritProbe
 InvokeGapProbe
 ThrowableStockProbe
 ConstantDescOrderProbe

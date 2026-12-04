@@ -4,6 +4,23 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **O5-2 D2 FOLLOW-UP: THE SHA256 "COST" IS BOOT-TO-BOOT NOISE; THE CHA "GAP" IS REFUTED (2026-12-03).** Two claims in
+  the D2 card below were wrong, and both are corrected by measurement.
+  - **sha256.** New `optnop=0|1` (default: the NOP exactly when guard traps are on) separates the entry NOP from the
+    traps. Pi FrameBench pass 2, three boots per arm in one session -- NOP only (`opttrap=0 optnop=1`) 388.8 / 386.0
+    / 390.1 ms; traps without the NOP (`optnop=0`) 382.3 / 394.4 / 384.1; `opttrap=0` 388.0 / 388.1 / 395.9; D2 as
+    merged 385.1 / 390.4 / 389.5. The CONTROL is bimodal too: sha256 121.5 / 126.5 / 131.2 ms and fib(32) 57.3 /
+    50.3 / 49.3 under `opttrap=0`. The D2 card's control was two boots that happened to land on the same mode
+    (121.9 twice). D2 is neutral; the 408-413 ms boots did not recur in 9 more D2-image boots (387.5-391.5).
+  - **CHA.** The "uninitialized superclass" cause recorded for DeoptGuardProbe's cha=0 was an inference, not a
+    measurement, and the code refutes it (a class with no `<clinit>` is initialized at load). The same source run
+    four more times gives cha=2 every time, and the new minimal `ChaInheritProbe` (regress list) inlines an
+    inherited method behind a patch point. The one cha=0 run is unexplained; `chnoclass=`/`chnoentry=` (optjit
+    report) now count chaBody's two early returns that counted nothing. DeoptGuardProbe is back to the inherited
+    shape (no `new Base()`).
+  - virt: DeoptGuardProbe, ChaInheritProbe, ChaInlineProbe, GuardInlineProbe, DeoptProbe 5/5 under `opthot=100`;
+    `make test` 0 failures. The Pi runs the D2 default (73ae34f9eaf7a490).
+
 - **O5-2 D2: FAILED SPECULATION DEOPTIMIZES; BODIES MADE NOT ENTRANT (2026-12-03).** A profile guard's (O4-4b) and a
   CHA patch point's (O4-5) failing arm is now a TRAP instead of the full dispatch -- HotSpot's uncommon trap. A checked
   dispatch carries its invoke's state (`MInstr.callState`, taken before the receiver check, as D1's countdown); the
@@ -22,14 +39,15 @@ Newest entries are at the top.
   - virt, 31 opt probes under `opthot=100`: 31/31 with D2 (186 trap arms, 26 guard traps + 1 CHA trap, 11 bodies made
     not entrant, 6 no-speculation sites); 31/31 with D2 + `optdeopt=5` (279,857 deopts); 31/31 `opttrap=0` (control).
     `make test` 0 failures, overlaycheck OK.
-  - **Found on the way, not D2's:** `BoardCallees.selectFrom` declines a method inherited from a superclass that was
+  - **[Refuted in the follow-up card above.]** **Found on the way, not D2's:** `BoardCallees.selectFrom` declines a method inherited from a superclass that was
     never instantiated itself (its state stays below initialized), so DeoptGuardProbe's CHA phase inlined nothing
     until it did `new Base()`. In BACKLOG.
   - **Pi, same session, FrameBench pass 2:** D2 (59c180df62bdfb99) 386.6 / 412.9 / 408.6 / 391.3 ms over four boots;
     `opttrap=0` (8b719bdbe17a935b) 391.4 / 391.0. 8 trap arms, none taken; every checksum right. fib(32) is faster
     with D2 (53.4-56.3 vs 57.3-58.0: no dispatch arm in the guarded path), but sha256 is bimodal under D2 -- 122.7,
     135.1, 135.4, 127.6 against 121.9 twice -- though it has no trap sites; the entry NOP shifts every optimizing body
-    by 4 bytes, so loop alignment is the suspect. NOT YET EXPLAINED. D2 is live on the Pi.
+    by 4 bytes, so loop alignment is the suspect. NOT YET EXPLAINED. D2 is live on the Pi. [Corrected in the
+    follow-up card above: the control is bimodal too; D2 is neutral.]
 
 - **O5-2 D1: DEOPTIMIZATION -- THE MECHANISM, UNDER `optdeopt=N` (2026-12-03).** An optimizing body can now trap
   and go on as Baseline code from the trap's bytecode (PLAN.md "O5-2 deoptimization"): HotSpot's uncommon trap,
