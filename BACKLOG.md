@@ -28,8 +28,9 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Collector
 
-- **CAUSE FOUND 2026-12-04 (STATUS.md "HAVLAK"): a 32 KB task stack overflowing into the heap; stacks are 256 KB now.
-  The open half is the missing stack-limit check / StackOverflowError.** Original report:
+- **CLOSED 2026-12-04 (STATUS.md "HAVLAK", "STACK OVERFLOW IS AN EXCEPTION NOW"): a 32 KB task stack overflowing
+  into the heap; stacks are 256 KB and every JIT prologue checks the limit and throws StackOverflowError.** Original
+  report:
   **AWFY Havlak crashes on the Pi, intermittently (2026-12-04, PRE-EXISTING).** Running `benchmarks/awfy.jar`
   through the web server's `/run`, Havlak (run after DeltaBlue, Richards, CD -- with or without Json) died on 3 of
   4 Pi boots, each time differently: a WILD BRANCH to pc 0 (`esr=0x86000007 elr=0`) during a first-call compile

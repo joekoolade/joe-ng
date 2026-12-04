@@ -3496,6 +3496,76 @@ public final class Baseline
         cb.set(over, A64Enc.cbnz(17, cb.wordCount() - over));
     }
 
+    /**
+     * The stack-limit check (vm.StackGuard): {@code sp} below this core's {@code TPIDR_EL1} -- the running task's
+     * limit, 0 for an unchecked stack -- branches to the cold tail ({@link #emitStackCheckTail}), which throws
+     * {@code StackOverflowError} from the caller's call site. After the frame is built, not before: the limit sits a
+     * red zone above the stack's base, so a frame that crosses it is still in the task's own stack. Three
+     * instructions and a branch that falls through; on-metal only, like the null and bounds checks (the writer's
+     * code stays check-free). AWFY Havlak's recursion through /run overflowed a 32 KB stack into the heap with
+     * nothing checking (STATUS.md "HAVLAK").
+     */
+    private void emitStackCheck(CodeBuffer cb, int codeBytes)
+    {
+        cb.emit(A64Enc.mrs(16, A64Enc.TPIDR_EL1));
+        cb.emit(A64Enc.cmpSpReg(16));                           // the extended form reads SP: no mov
+        stackChecksEmitted += 1;
+        stackCheckFar = codeBytes > FAR_BRANCH_BYTECODE;        // the farBranches test (decided before it is set)
+        if (stackCheckFar)
+        {
+            // A b.lo reaches +-1 MiB and the tail is after the whole body: sun/text/resources/cldr/
+            // FormatData_en.getContents() compiles past that, and the encoder's range check threw
+            // IllegalArgumentException out of its lazy compile, killing WebServerDemo's main. The long form,
+            // as condBranch's: the inverted test over a B (+-128 MiB) to the tail.
+            cb.emit(A64Enc.bcond(A64Enc.HS, 2));
+            stackCheckBranch = cb.emit(A64Enc.b(0));
+            return;
+        }
+        stackCheckBranch = cb.emit(A64Enc.bcond(A64Enc.LO, 0)); // below the limit: the tail, after the body
+    }
+
+    /** The stack check's branch to the tail is the long form: a {@code B} behind {@code b.hs}, not a {@code b.lo}. */
+    private boolean stackCheckFar;
+
+    /** The branch of this method's stack check to its tail, or -1: {@link #emitStackCheckTail} patches it. */
+    private int stackCheckBranch = -1;
+
+    /**
+     * The stack check's cold tail, after the last bytecode's code: undo the prologue -- x30, the saved register
+     * locals, the frame -- and BRANCH to {@link Symbols#SOE_ENTRY}, which then runs as if this method's caller had
+     * called it and throws from that call site. No call here, so no call site and no map: a call in the tail would
+     * have taken the last bytecode's map, wrong at entry. The fast path is three instructions and a branch that
+     * falls through; an inline throw block cost a TAKEN branch per call and was the measured cost (Pi, AWFY).
+     */
+    private void emitStackCheckTail(CodeBuffer cb)
+    {
+        if (stackCheckBranch < 0)
+        {
+            return;
+        }
+        int disp = cb.wordCount() - stackCheckBranch;
+        if (!branchReaches(stackCheckFar ? FIX_B : FIX_BCOND, disp))
+        {
+            symbols.fail(Symbols.FAIL_BRANCH_RANGE, 0, disp);       // never an encoder throw (see the fixups)
+        }
+        cb.set(stackCheckBranch, stackCheckFar ? A64Enc.b(disp) : A64Enc.bcond(A64Enc.LO, disp));
+        cb.emit(A64Enc.ldrx(30, 31, 0));
+        for (int i = 0; i < regLocals; i++)
+        {
+            frameLoad(cb, LOC_BASE + i, localSaveBase + i * 8);
+        }
+        if (frameSize > 0)
+        {
+            addConst(cb, 31, frameSize);
+        }
+        symbols.helperInto(cb, 16, Symbols.SOE_ENTRY);
+        cb.emit(A64Enc.br(16));
+        stackCheckBranch = -1;
+    }
+
+    /** Stack-limit checks emitted, over every method this JVM or VM has compiled. */
+    public static long stackChecksEmitted;
+
     private void emitYieldPoll(CodeBuffer cb, boolean prologue)
     {
         cb.emitAll(A64Enc.loadImm64(16, symbols.yieldCellAddr()));
@@ -4636,6 +4706,14 @@ public final class Baseline
         else if (id == Intrinsics.READ_FAR_EL1)
         {
             cb.emit(A64Enc.mrs(pushReg(), A64Enc.FAR_EL1));
+        }
+        else if (id == Intrinsics.READ_TPIDR_EL1)
+        {
+            cb.emit(A64Enc.mrs(pushReg(), A64Enc.TPIDR_EL1));
+        }
+        else if (id == Intrinsics.WRITE_TPIDR_EL1)
+        {
+            cb.emit(A64Enc.msr(A64Enc.TPIDR_EL1, popReg()));
         }
         else if (id == Intrinsics.READ_CNTFRQ_EL0)
         {
@@ -5910,6 +5988,11 @@ public final class Baseline
         {
             emitPrologue(cb, descOff, isStatic);
         }
+        stackCheckBranch = -1;               // per method: an abandoned compile must not leave its index behind
+        if (!isEntry && saveLR && symbols.implicitChecks() && !uninterruptible())
+        {
+            emitStackCheck(cb, code.length); // before the monitor: a synchronized method never throws holding it
+        }
         emitSyncEnter(cb, isStatic);         // ACC_SYNCHRONIZED: after the prologue (slot 0 = this), before bci 0
         if (yieldPolls && saveLR)
         {
@@ -6029,6 +6112,7 @@ public final class Baseline
             }
             cb.set(f.wordIndex, encodeBranch(f, target - f.wordIndex));
         }
+        emitStackCheckTail(cb);                    // cold, map-free: after every bytecode's code
         int codeWords = cb.wordCount();
         hStartW = new int[exCount];
         hEndW = new int[exCount];

@@ -387,6 +387,16 @@ public final class Magic
     {
         throw intrinsic();
     }
+    /** {@code MRS TPIDR_EL1} — this core's software thread register: the running task's stack limit (vm.StackGuard). */
+    public static long readTPIDR_EL1()
+    {
+        throw intrinsic();
+    }
+    /** {@code MSR TPIDR_EL1, v} — set the running task's stack limit; a JIT prologue below it throws StackOverflowError. */
+    public static void writeTPIDR_EL1(long v)
+    {
+        throw intrinsic();
+    }
     /** {@code MRS ESR_EL1} — the syndrome of the current exception (EC in bits 31:26). */
     public static long readESR_EL1()
     {

@@ -178,5 +178,7 @@ public final class Intrinsics
     public static final int LOG_REF = 150;           // magic.logRef(holder, value): the write barrier, object log
     public static final int LOG_SLOT = 151;          // magic.logSlot(slot, value): the write barrier, slot log
     public static final int COPY_WORDS = 148;        // magic.copyWords(dst, src, bytes): ldp/stp loop, bytes % 8 == 0
+    public static final int READ_TPIDR_EL1 = 152;    // MRS TPIDR_EL1: this core's running task's stack limit
+    public static final int WRITE_TPIDR_EL1 = 153;   // MSR TPIDR_EL1 (vm.StackGuard, on every task switch)
     public static final int CALL3 = 147;             // magic.call3(addr, a, b, c): x0..x2 <- a..c, blr addr, x0 result
 }

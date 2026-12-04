@@ -541,6 +541,7 @@ final class BoardCallees implements CalleeBodies
             }
             A64Select sel = new A64Select(oc.graph(), syms, false);
             sel.noTraps = true;                         // O5-2: an inlined body never deoptimizes
+            sel.noStackCheck = true;                    // ... nor checks the stack: the caller's prologue did
             g = sel.select();
             if (g == null)
             {

@@ -149,6 +149,9 @@ public interface Symbols
     // O5-2 D3: a loop header's hotness count reached zero (Baseline.emitHotCount): x0 = the cell, x1 = the frame's
     // local 0, x2 = the header bci. Answers an OSR body to continue in, or 0 (stay in Baseline).
     int OPT_OSR = 72;           // vm/Osr.backEdge(JJI)J
+    /** Where a prologue's stack check (sp below the task's TPIDR_EL1 limit) branches once it has popped its frame:
+     *  vm/VM.stackOverflowEntry()V, which throws java/lang/StackOverflowError from the caller's call site. */
+    int SOE_ENTRY = 73;         // vm/VM.stackOverflowEntry()V
 
     /**
      * The yieldpoint request word (frames/GC arc S3): one byte per core, nonzero while that core is asked to

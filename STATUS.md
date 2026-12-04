@@ -4,6 +4,38 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **STACK OVERFLOW IS AN EXCEPTION NOW: A LIMIT CHECK IN EVERY JIT PROLOGUE (2026-12-04).** The open half of
+  "HAVLAK" below. Each core's `TPIDR_EL1` holds the running task's stack limit (`vm/StackGuard`): ARMED is the stack
+  block's base + 64 KB, saved and restored per task in `VMScheduler.pickNext`, 0 (unchecked) on the fixed boot and
+  idle stacks. Every framed, interruptible method the on-metal JIT compiles checks after building its frame --
+  `mrs x16, TPIDR_EL1; cmp sp, x16; b.lo tail` in Baseline, MRS/SPVAL/BCMP in the opt tier -- and below the limit
+  leaves through a COLD exit after the body that pops the frame and branches to `VM.stackOverflowEntry`
+  (`Symbols.SOE_ENTRY`), which throws `StackOverflowError` from the CALLER's call site (HotSpot reports an entry
+  overflow there too). `StackGuard.overflow` drops the limit to base + 8 KB so the throw's own prologues pass; an
+  overflow inside that red zone halts with a report. `VMUnwind` re-arms it at a handler once sp is clear of the red
+  zone, as does a switch-in. New intrinsics `Magic.readTPIDR_EL1`/`writeTPIDR_EL1`; `A64Enc.cmpSpReg` (bit-tested).
+  - **THE COST WAS THE OPT TIER'S, AND IT WAS REGISTER ALLOCATION.** The first form cost Towers +17%, Richards
+    +14%, NBody +13% on the Pi. Removing the MRS changed nothing, and moving Baseline's throw path to a cold tail
+    changed nothing; turning off ONLY the opt tier's check brought every benchmark back. The opt check was a
+    `guard()` whose throw block -- a NEW_SOE helper CALL -- was laid out between block 0 and the body, so every
+    parameter's live interval crossed a call position and was moved out of x0..x7 in every opt prologue. Now the
+    exit is a call-free terminator (`A64Select.SOEXIT`, laid out last, lowered like RET but ending in
+    `br SOE_ENTRY`); a body built for INLINING takes no check (`noStackCheck`: its exit would pop the caller's
+    frame). Pi AWFY minimums vs increment 1 (256 KB stacks, no check), two runs: Richards +0.1, NBody -2.8,
+    Havlak -0.9, CD +0.4, Json +0.1, Bounce -3.8, Towers +2.7, DeltaBlue +4.0, Permute +6.0 -- the last three inside
+    increment 1's OWN run-to-run spread (Permute 3574..3862 ms, Towers 11678..12128, DeltaBlue 7280..7510).
+  - **A b.lo REACHES +-1 MiB, AND THE TAIL IS AFTER THE WHOLE BODY.** The first tail build died on the Pi with
+    `Exception in thread "main" java/lang/IllegalArgumentException` and no backtrace: the encoder's range check,
+    thrown out of the lazy compile of `sun/text/resources/cldr/FormatData_en.getContents()` (over 1 MiB of code),
+    killing WebServerDemo's main. Bisected on virt: one `brk` word at the end failed, the same tail inline passed.
+    A body over `FAR_BRANCH_BYTECODE` now uses the long form (`b.hs +2; b tail`, as `condBranch` does), and an
+    out-of-range displacement fails the compile by name (`FAIL_BRANCH_RANGE`), never in the encoder.
+  - New probe `StackOverflowProbe` (a spawned thread overflows three times, catching each; the heap checks out
+    after; a 500-deep recursion does not throw). virt, Baseline and `--opt all`: StackOverflow, StackWalker,
+    DeepTrace, Trace, SpawnRace, LongBranch 6/6 each; WebServerDemo serves. `make test` 0 failures, OptDiff 0
+    mismatches both modes. Pi (build `1364aeac`): WebServerDemo up, AWFY 14/14 twice with Havlak, the probe through
+    `/run` matches its expected output.
+
 - **HAVLAK: A 32 KB TASK STACK OVERFLOWED INTO THE HEAP; gcverify REPAIRED (2026-12-04).** The intermittent Pi crash
   in AWFY Havlak (BACKLOG, 2026-12-04: a wild branch to pc 0, zeroed x19..x29, an NPE in `Heap.zeroPayload`, a
   FALSE BLOCK BASE in the large region -- different every boot) is a TASK STACK OVERFLOW. Spawned tasks had 32 KB

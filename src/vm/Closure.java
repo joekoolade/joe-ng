@@ -1111,6 +1111,7 @@ final class Closure
         grew = flagInstByName(Magic.bytes("java/lang/ArithmeticException")) || grew;
         grew = flagInstByName(Magic.bytes("java/lang/ClassCastException")) || grew;
         grew = flagInstByName(Magic.bytes("java/lang/NegativeArraySizeException")) || grew;
+        grew = flagInstByName(Magic.bytes("java/lang/StackOverflowError")) || grew;
         // System.out/err are stock PrintStreams built by MetalStdStreams.newStream, which compiles ON DEMAND in
         // seedSystemStreams -- after the batch, so RTA never walks its `new`. Flag the class so its virtuals are
         // marked and its vtable fills in the batch that loads it.

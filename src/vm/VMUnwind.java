@@ -388,6 +388,7 @@ final class VMUnwind
                 faultDepth = 0;                                            // fault resolved by a handler: a later fault
                                                                            //   (incl. one inside the handler) is FRESH,
                                                                            //   not a nested unwind fault
+                StackGuard.rearm(sp.toLong());                             // a StackOverflowError caught clear of the red zone
                 Magic.resume(h, sp.toLong(), excWord, 1L, regs.toLong());  // x19..x28 as the handler's frame needs
             }
             long fs = frameSizeAt(pc);

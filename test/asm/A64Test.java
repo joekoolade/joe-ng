@@ -95,6 +95,10 @@ public final class A64Test
         T.eqWord("MSR CNTV_CTL_EL0,x0",  0xD51BE320, asm.A64Enc.msr(asm.A64Enc.CNTV_CTL_EL0, 0));
         T.eqWord("MRS x0,CNTV_CTL_EL0",  0xD53BE320, asm.A64Enc.mrs(0, asm.A64Enc.CNTV_CTL_EL0));
         T.eqWord("MSR CNTV_TVAL_EL0,x0", 0xD51BE300, asm.A64Enc.msr(asm.A64Enc.CNTV_TVAL_EL0, 0));
+        // TPIDR_EL1, S3_0_C13_C0_4: the running task's stack limit (vm.StackGuard) -- llvm-mc's encodings
+        T.eqWord("MRS x16,TPIDR_EL1",    0xD538D090, asm.A64Enc.mrs(16, asm.A64Enc.TPIDR_EL1));
+        T.eqWord("MSR TPIDR_EL1,x3",     0xD518D083, asm.A64Enc.msr(asm.A64Enc.TPIDR_EL1, 3));
+        T.eqWord("CMP SP,x16",           0xEB3063FF, asm.A64Enc.cmpSpReg(16));   // SUBS XZR, SP, X16, UXTX
 
         // ---- barriers ------------------------------------------------------
         T.eqWord("DSB SY", 0xD5033F9F, A64.dsb());

@@ -41,7 +41,7 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
      * null is a hard build-time failure (see helperKey) instead of an index that silently names the wrong
      * method -- the old form was a 6-element literal, so ANY id above 5 was an ArrayIndexOutOfBounds.
      */
-    private static final String[] HELPER_KEY = new String[72];
+    private static final String[] HELPER_KEY = new String[74];
     static
     {
         HELPER_KEY[Symbols.HEAP_ALLOC]       = "vm/Heap.alloc(I)Lmagic/Address;";
@@ -74,6 +74,7 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
         HELPER_KEY[Symbols.CALLER_CLASS]     = "vm/VMNatives.classAtPc(J)J";
         // REACHED: every baked yieldpoint's slow path (Baseline.emitYieldPoll).
         HELPER_KEY[Symbols.YIELDPOINT]       = "vm/VMScheduler.yieldpoint()V";
+        HELPER_KEY[Symbols.SOE_ENTRY]        = "vm/VM.stackOverflowEntry()V";  // a stack check's exit
         // The metal JIT's implicit checks (O4-1a): reached only in writer.OptDiff's checks mode (TEST_CHECKS),
         // which compiles both tiers as the board does; a real build never asks for them.
         HELPER_KEY[Symbols.NEW_NPE]          = "vm/VM.newNpe()J";
@@ -631,6 +632,8 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
         case "readESR_EL1()J" -> Intrinsics.READ_ESR_EL1;
         case "readELR_EL1()J" -> Intrinsics.READ_ELR_EL1;
         case "readFAR_EL1()J" -> Intrinsics.READ_FAR_EL1;
+        case "readTPIDR_EL1()J" -> Intrinsics.READ_TPIDR_EL1;
+        case "writeTPIDR_EL1(J)V" -> Intrinsics.WRITE_TPIDR_EL1;
         case "gc()V" -> Intrinsics.GC;
         case "call0(J)J" -> Intrinsics.CALL0;
         case "call2(JJJ)J" -> Intrinsics.CALL2;

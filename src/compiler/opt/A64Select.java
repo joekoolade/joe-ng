@@ -127,6 +127,7 @@ public final class A64Select
                                              //   Baseline's null slot -- virtualSite + VIRTUAL_RESOLVE); aux = cp     // emitter-only: store the used callee-saved registers (a save edge, O2-3)
     public static final int TRAP = 75;       // O5-2 term: deoptimize -- BL the trap stub; uses = the bytecode state's
                                              //   values, read wherever they are (MInstr.state says which is which)
+    public static final int SOEXIT = 76;     // term: the stack check's exit -- pop the frame, branch to SOE_ENTRY
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -189,6 +190,9 @@ public final class A64Select
     /** O5-2: set for a body selected to be INLINED: no traps, since a trap there would resume the callee's bytecode
      *  in the caller's frame (the single-frame rule: an inlined body never deoptimizes). */
     public boolean noTraps;
+    /** A body selected to be INLINED takes no stack check: its exit would pop the CALLER's frame mid-body, and the
+     *  caller's own prologue has checked. */
+    public boolean noStackCheck;
     /** O5-2: the traps this selection made, and how many it dropped (a state value with no code of its own). */
     private MInstr[] traps = new MInstr[4];
     private MBlock[] trapBlocks = new MBlock[4];
@@ -275,6 +279,10 @@ public final class A64Select
             if (b == 0)
             {
                 params(blk);
+                if (checks && nonLeaf && !uninterruptible && !noStackCheck)
+                {
+                    stackCheck();                            // Baseline's emitStackCheck, before the monitor
+                }
                 if (polls && nonLeaf)
                 {
                     yieldPoint(-1);                          // the prologue yieldpoint, as Baseline's
@@ -1900,6 +1908,10 @@ public final class A64Select
         {
             return asm.A64Enc.FAR_EL1;
         }
+        if (id == compiler.Intrinsics.READ_TPIDR_EL1)
+        {
+            return asm.A64Enc.TPIDR_EL1;
+        }
         if (id == compiler.Intrinsics.READ_DAIF)
         {
             return asm.A64Enc.DAIF;
@@ -1922,6 +1934,10 @@ public final class A64Select
         if (id == compiler.Intrinsics.WRITE_CNTP_CTL_EL0)
         {
             return compiler.Target.timerControl();
+        }
+        if (id == compiler.Intrinsics.WRITE_TPIDR_EL1)
+        {
+            return asm.A64Enc.TPIDR_EL1;
         }
         if (id == compiler.Intrinsics.WRITE_MAIR_EL1)
         {
@@ -2281,6 +2297,43 @@ public final class A64Select
             return true;
         }
         return false;
+    }
+
+    /**
+     * Baseline's emitStackCheck (vm.StackGuard): sp below this core's TPIDR_EL1 -- the running task's stack limit --
+     * throws StackOverflowError. At bci -1, so {@link #throwValue} finds no handler of this method (none covers the
+     * entry, as Baseline's throw block searches none): the error goes to the callers, with Baseline's helpers.
+     */
+    /**
+     * Baseline's emitStackCheck: {@code sp} below this core's limit leaves through a COLD block at the end of the
+     * layout ({@link #SOEXIT}) that pops the frame and branches to {@link Symbols#SOE_ENTRY} -- the error is thrown
+     * from the caller's call site, as Baseline's tail does. No call anywhere: the first form was {@link #guard} with
+     * a NEW_SOE helper call laid out between block 0 and the body, so every parameter's interval crossed a call and
+     * left x0..x7 in every opt prologue -- Towers +17%, Richards +14%, NBody +13% on the Pi (AWFY), all of it gone
+     * with the check off.
+     */
+    private void stackCheck()
+    {
+        int lim = temp();
+        MInstr m = emit(MRS, lim, null, -1);
+        m.aux = asm.A64Enc.TPIDR_EL1;
+        int spv = temp();
+        emit(SPVAL, spv, null, -1);
+        MInstr br = emit(BCMP, -1, new int[] { spv, lim }, -1);
+        br.aux = asm.A64Enc.LO;                              // sp below the limit (unsigned): the exit
+        MBlock from = cur;
+        MBlock ok = subBlock(from);
+        MBlock exit = f.newBlock();
+        exit.cover = from.cover;
+        moveSuccs(from, ok);
+        br.term = true;
+        br.targets = new MBlock[] { exit, ok };
+        from.link(ok);
+        from.link(exit);
+        cur = exit;
+        MInstr x = emit(SOEXIT, -1, null, -1);
+        x.term = true;
+        cur = ok;
     }
 
     private void yieldPoint(int bci)

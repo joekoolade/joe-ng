@@ -818,6 +818,10 @@ class MetalSymbols implements Symbols
         {
             return VM.osrBackEdgeAddr;
         }
+        if (helper == Symbols.SOE_ENTRY)
+        {
+            return VM.soeEntryAddr;
+        }
         if (helper == Symbols.YIELDPOINT)
         {
             return VM.yieldpointAddr;
