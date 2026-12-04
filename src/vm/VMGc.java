@@ -162,8 +162,16 @@ final class VMGc implements Uninterruptible
         scanSrc = 0L;
         if (Nursery.on != 0)
         {
+            long failedBefore = Nursery.promotionFailures;
             Nursery.collect(scanFrom, stackTop);      // S7-4a: every collection evacuates the nurseries first
-            if (Nursery.minorOnly != 0 && Nursery.on == 1)
+            // A minor phase only ever ADDS to the mature heap, and its copies never fire the volume trigger (the
+            // world is stopped), so a run whose own allocations all land in the nursery reached a mature full
+            // collection only when the arena ran out -- and then every copy of the next minor failed and the pin
+            // list overflowed (AWFY Json: bumpKB=131072 of 131072, allocSinceGc 94 MB against a 16 MB trigger).
+            // A minor that promoted past the trigger, or whose copies found no space, continues as a full one:
+            // HotSpot's young collection falling back to a full GC when the old generation cannot absorb more.
+            boolean promotedFull = Heap.volumeTrigger() || Nursery.promotionFailures != failedBefore;
+            if (Nursery.minorOnly != 0 && Nursery.on == 1 && !promotedFull)
             {
                 probes = fullProbes;                  // lastProbes/roots/heap/nomap describe the last full trace;
                 nomap = fullNomap;                    //   left zeroed, `heap=` printed probes - rootProbes < 0

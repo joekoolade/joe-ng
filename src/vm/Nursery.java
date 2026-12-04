@@ -416,6 +416,16 @@ final class Nursery implements Uninterruptible
             VM.printDec((int) minors);
             board.Uart.write(Magic.bytes(" fulls="));
             VM.printDec((int) fulls);
+            int core = (int) (Magic.readMPIDR() & 3L);                     // the collecting core: copies go to ITS arena
+            board.Uart.write(Magic.bytes(" core="));
+            VM.printDec(core);
+            board.Uart.write(Magic.bytes(" bumpKB="));
+            VM.printDec((int) ((Address.fromLong(Heap.PTR_CELL + core * 8L).loadLong()
+                    - Heap.arenaBase(core).toLong()) >> 10));
+            board.Uart.write(Magic.bytes(" limitKB="));
+            VM.printDec((int) ((Heap.arenaLimit(core).toLong() - Heap.arenaBase(core).toLong()) >> 10));
+            board.Uart.write(Magic.bytes(" allocSinceGcKB="));
+            VM.printDec((int) (Heap.allocSinceGc >> 10));
             board.Uart.putc(0x0A);
             halt(Magic.bytes("nursery: pin list full"));
         }
