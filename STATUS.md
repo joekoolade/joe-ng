@@ -4,6 +4,21 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **AWFY: A MINOR PHASE THAT FILLS THE MATURE HEAP CONTINUES AS A FULL COLLECTION (2026-12-03).** The Are We Fast
+  Yet suite (`benchmarks/`) halted in Json, after DeltaBlue and Richards, with `nursery: pin list full` (4096 pins,
+  then every other core `GC: core stuck parked >10s` -- not a hang, core 0 had halted). Json alone passed; the
+  sequence reproduced 2 of 2. The halt now prints the collecting core's arena, and it MEASURED `core=0
+  bumpKB=131072 limitKB=131072 allocSinceGcKB=96747`: core 0's arena bumped to its limit by promotions, 94 MB
+  promoted against the 16 MB volume trigger. A program whose allocations all land in the nursery only ever grows
+  the mature heap through copies, and copies run with the world stopped, so the trigger was never asked; the first
+  full collection was due when the arena ran out, and then every copy of that minor failed. `VMGc` now continues a
+  minor phase as a full one when `Heap.volumeTrigger()` holds (promotions count in `allocSinceGc`) or any copy of
+  that minor failed -- HotSpot's young collection falling back to a full GC.
+  - virt HVF: all 14 AWFY benchmarks complete, no incorrect results (table in `benchmarks/README.md`; geomean ~7.8x
+    HotSpot on the baseline tier, NBody 94x). `make test` 0 failures, overlaycheck OK; ArenaChurn, NurseryFill,
+    ArrayAllocDepth, DefaultFrame, WideFrame probes 5/5. NOT measured: the churn demo's `gc: collections=` figure
+    (this can move it), raspi4b, the Pi.
+
 - **O5-2 D3: ON-STACK REPLACEMENT (2026-12-03).** A Baseline activation running a hot loop goes on in optimized code
   from the loop header (HotSpot's OSR; the OSR method built as Jikes RVM builds its specialized one -- PLAN.md "D3").
   The OSR BODY is an optimizing compile of `prologue ++ the method's code`, the prologue D1's (`impdep1 kind k` per

@@ -296,8 +296,9 @@ public final class Heap implements Uninterruptible
     public static long servedSinceGc;
     private static final long GC_TRIGGER_BYTES = 16L * 1024L * 1024L;
 
-    /** True if enough has been allocated since the last collection to be worth collecting on volume. */
-    private static boolean volumeTrigger()
+    /** True if enough has been allocated since the last collection to be worth collecting on volume. Promotions
+     *  count too ({@link #allocInGc} bumps {@link #allocSinceGc}), so a minor phase asks this before it ends. */
+    static boolean volumeTrigger()
     {
         if (noVolumeTrigger != 0)
         {
