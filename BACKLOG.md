@@ -28,6 +28,18 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Collector
 
+- **AWFY Havlak crashes on the Pi, intermittently (2026-12-04, OPEN, PRE-EXISTING).** Running `benchmarks/awfy.jar`
+  through the web server's `/run`, Havlak (run after DeltaBlue, Richards, CD -- with or without Json) died on 3 of
+  4 Pi boots, each time differently: a WILD BRANCH to pc 0 (`esr=0x86000007 elr=0`) during a first-call compile
+  with `LazyMaps.drain` on the stack (loader lock then held by the dead task, the server silent); a wild branch to
+  pc 0 inside `println` with **x19..x29 and fp all ZERO** (the #380 context-corruption signature), whose NESTED
+  FAULT report then printed thousands of garbage name bytes (minicom died: the reporter needs a length cap); and an
+  NPE in `Heap.zeroPayload` (an allocation zeroing a bad block). NEITHER AWFY GC fix is the cause -- a control
+  table: main `0eea8c67` (#689 only) crashed; `6f6dcdfb` (cross-arena spill, #689 escalation OFF) crashed;
+  `6c290f36` (both) 1 crash, 1 pass. Before #689 the control cannot reach Havlak (`pin list full` in DeltaBlue).
+  Havlak ALONE passed on the Pi 1/1; virt never reproduced it (HVF alone 3/3, HVF and TCG full sequence 1/1 each).
+  Suspects: heap/free-list corruption (the zeroPayload NPE) or the SMP switch race (zeroed callee-saved regs).
+
 - **FALSE BLOCK BASE from a data-reference slot, twice (2026-12-02, 2026-12-03).** An EXACT mark of a compiled
   frame's data-reference slot (`StackRoots.markTyped`, type 3, block = word - 16) named a large-region address whose
   status word fits no block: `0x0E063818` (an O4-4b `optguard=0` trial boot, which never came up) and `0x0E05A818`

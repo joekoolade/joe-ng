@@ -17,6 +17,9 @@ Newest entries are at the top.
   lists, this minor's copies, the secondaries' live/freed/trimmed and the spill count.
   - virt HVF `/run` of `benchmarks/awfy.jar`: 14/14 twice (was 0/3 past Json). `make test` 0 failures, overlaycheck
     OK; ArenaChurn, NurseryFill, ArrayAllocDepth, DefaultFrame, WideFrame 5/5.
+  - Pi (build `6c290f36`): Json 10/10 on 2 of 2 boots where it had halted; one full 14/14 sequence (285 s, table in
+    `benchmarks/README.md` terms: ~3-9x virt). An intermittent, PRE-EXISTING Havlak crash surfaced once the halts
+    stopped masking it -- controls and detail in BACKLOG.md "AWFY Havlak crashes on the Pi".
 
 - **AWFY: A MINOR PHASE THAT FILLS THE MATURE HEAP CONTINUES AS A FULL COLLECTION (2026-12-03).** The Are We Fast
   Yet suite (`benchmarks/`) halted in Json, after DeltaBlue and Richards, with `nursery: pin list full` (4096 pins,
