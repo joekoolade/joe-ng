@@ -1560,10 +1560,34 @@ public final class Heap implements Uninterruptible
     static Address allocInGc(int size)
     {
         copyNoZero = 1;
-        Address got = allocInGcInner(size);
+        int own = (int) (Magic.readMPIDR() & 3L);
+        Address got = allocInGcInner(size, own);
+        int c = 0;
+        while (got.isZero() && c < 4)
+        {
+            // THE COLLECTING CORE'S ARENA IS FULL: copy into another core's. A minor phase copies every nursery's
+            // survivors into the arena of whichever core collects, and cores 1-3 never collect on volume -- only when
+            // their arena runs out -- so a nursery that fills on a core sitting at that edge used to fail EVERY copy,
+            // pinning each one until the 4096-entry pin list overflowed (AWFY Json via /run, Pi and virt: core 3's
+            // arena full with 6.7 MB live in all three secondaries). The world is stopped, so the other cores' free
+            // lists are safe to take from, and a secondary arena's block starts are rebuilt by walking at the next
+            // collection, so a block may live in any arena -- one old generation, as in HotSpot, whoever promotes.
+            if (c != own)
+            {
+                got = allocInGcInner(size, c);
+                if (!got.isZero())
+                {
+                    promoOtherArena = promoOtherArena + 1L;
+                }
+            }
+            c += 1;
+        }
         copyNoZero = 0;
         return got;
     }
+
+    /** Copies a minor phase put in another core's arena because the collecting core's was full (/gc). */
+    static long promoOtherArena;
 
     /**
      * 1 while {@link #allocInGc} runs: {@link #zeroPayload} skips the payload, because the caller ({@code
@@ -1572,14 +1596,14 @@ public final class Heap implements Uninterruptible
      */
     static int copyNoZero;
 
-    private static Address allocInGcInner(int size)
+    private static Address allocInGcInner(int size, int core)
     {
         int aligned = (size + 7) & -8;
         if (aligned < ObjectModel.HEADER_SIZE)
         {
             aligned = ObjectModel.HEADER_SIZE;
         }
-        int core = (int) (Magic.readMPIDR() & 3L);
+        boolean own = core == (int) (Magic.readMPIDR() & 3L);
         if (promoteFast == 0)
         {
             // allocLocked's order -- a size class, the general list first-fit, then the bump pointer -- without its
@@ -1626,7 +1650,7 @@ public final class Heap implements Uninterruptible
                 promoBump = promoBump + 1L;
                 return q;
             }
-            return allocLocked(size);                   // the arena is full: zero (noCollect), the copy stays
+            return own ? allocLocked(size) : Address.zero();   // the arena is full: zero (noCollect), the copy stays
         }
         if (aligned <= SMALL_MAX)
         {
@@ -1655,7 +1679,7 @@ public final class Heap implements Uninterruptible
             }
             return p;
         }
-        return allocLocked(size);                       // the arena is full: the free list, or zero
+        return own ? allocLocked(size) : Address.zero();   // the arena is full: the free list, or zero
     }
 
     /**
@@ -1704,7 +1728,7 @@ public final class Heap implements Uninterruptible
                 if (rest >= (long) ObjectModel.HEADER_SIZE)
                 {
                     f.plus(ObjectModel.STATUS_OFFSET).store((long) aligned);       // this block's size
-                    addFree(f.plus(aligned), rest);                        // ... and the rest
+                    addFreeTo(core, f.plus(aligned), rest);                        // ... and the rest
                 }
                 if (core == 0)
                 {
@@ -2200,7 +2224,7 @@ public final class Heap implements Uninterruptible
         if (rest >= (long) ObjectModel.HEADER_SIZE)
         {
             f.plus(ObjectModel.STATUS_OFFSET).store((long) aligned);
-            addFree(f.plus(aligned), rest);
+            addFreeTo(core, f.plus(aligned), rest);
         }
         return f;
     }

@@ -4,6 +4,20 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **AWFY 2: A MINOR PHASE'S COPIES SPILL INTO ANOTHER CORE'S ARENA (2026-12-03).** #689 was not the whole story: on
+  the Pi, AWFY via the web server's `/run` halted in Json again (`pin list full`, core 3), and virt reproduced it
+  3 of 3 through the same path. Measured at the halt: `core=3 bumpKB=64511 limitKB=64512 allocSinceGcKB=15370
+  sizedFreeKB=0 generalFreeKB=0 ... copiedThisMinorKB=381 survivedLastKB=582 arenas1to3 liveKB=6724`. Cores 1-3
+  held 6.7 MB live after the last full collection, and a minor promotes ~0.5 MB -- so the 63 MB arena was filled by
+  core 3's OWN mature allocations from its free lists, which no trigger counts (cores 1-3 never collect on volume,
+  only on running out). A nursery that fills on a core at that edge then failed EVERY copy. `Heap.allocInGc` now
+  tries the other cores' arenas when the collecting core's is full (the world is stopped; secondary block starts are
+  rebuilt by walking), counted in `Heap.promoOtherArena`; `takeSized`/`takeFirstFit` return a split remainder to
+  the list it came from (`addFreeTo(core, ..)`, was the current core's). The halt line prints the arena's free
+  lists, this minor's copies, the secondaries' live/freed/trimmed and the spill count.
+  - virt HVF `/run` of `benchmarks/awfy.jar`: 14/14 twice (was 0/3 past Json). `make test` 0 failures, overlaycheck
+    OK; ArenaChurn, NurseryFill, ArrayAllocDepth, DefaultFrame, WideFrame 5/5.
+
 - **AWFY: A MINOR PHASE THAT FILLS THE MATURE HEAP CONTINUES AS A FULL COLLECTION (2026-12-03).** The Are We Fast
   Yet suite (`benchmarks/`) halted in Json, after DeltaBlue and Richards, with `nursery: pin list full` (4096 pins,
   then every other core `GC: core stuck parked >10s` -- not a hang, core 0 had halted). Json alone passed; the
