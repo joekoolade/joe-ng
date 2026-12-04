@@ -145,7 +145,7 @@ final class VMGc implements Uninterruptible
         {
             if (taskStackBase[me] != 0L)
             {
-                stackTop = (taskStackBase[me] + 0x8000L) & ~0xFL;   // a spawned task: its stack is a heap object
+                stackTop = (taskStackBase[me] + VMScheduler.TASK_STACK) & ~0xFL;   // a spawned task: its stack is a heap object
             }
             else if (taskIdle != null && taskIdle[me] != 0 && taskCore[me] >= 1)
             {
@@ -164,6 +164,11 @@ final class VMGc implements Uninterruptible
         {
             long failedBefore = Nursery.promotionFailures;
             Nursery.collect(scanFrom, stackTop);      // S7-4a: every collection evacuates the nurseries first
+            // The evacuation just carved its copies out of free space: a block-start bitmap built before it does not
+            // know them. gcverify=1 built it at the top of this collection and REFUSED to mark every promoted object
+            // it then met -- the sweep freed them live, and the boot crashed right after launch (Pi and virt, AWFY
+            // Havlak chase 2026-12-04). Rebuild from the heap as it stands now.
+            bitmapBuilt = 0;
             // A minor phase only ever ADDS to the mature heap, and its copies never fire the volume trigger (the
             // world is stopped), so a run whose own allocations all land in the nursery reached a mature full
             // collection only when the arena ran out -- and then every copy of the next minor failed and the pin
@@ -343,7 +348,7 @@ final class VMGc implements Uninterruptible
                 long stk = taskStackBase[t];
                 if (t != me && stk != 0L && taskState[t] != TASK_EMPTY)
                 {
-                    long top = (stk + 0x8000L) & ~0xFL;
+                    long top = (stk + VMScheduler.TASK_STACK) & ~0xFL;
                     long lo = taskSp[t];
                     if (lo < stk + 24L || lo >= top)
                     {
@@ -1443,6 +1448,7 @@ final class VMGc implements Uninterruptible
                 printHex(Address.fromLong(w).loadLong());
                 Uart.write(Magic.bytes(" w-16 base="));
                 printDec(isBlockBase(w - 16L) ? 1 : 0);
+                reportCovering(w);
                 if (exactSrc > 0L)
                 {
                     Uart.write(Magic.bytes(" in block "));
@@ -2159,15 +2165,87 @@ final class VMGc implements Uninterruptible
 
     /** Record the base of every block in {@code [from,to)}. Both regions are walkable the same way: every
      *  block, allocated or free, carries its size in its status word. */
+    /** gcverify's report: the block whose extent contains {@code w}, by walking core 0's small heap from its base
+     *  as the bitmap builder does -- a block that SPANS a live object is two allocations overlapping. */
+    private static void reportCovering(long w)
+    {
+        if (w < Heap.BASE || w >= Heap.LARGE_BASE)
+        {
+            return;
+        }
+        Address o = Address.fromLong(Heap.BASE);
+        Address to = Address.fromLong(Heap.PTR_CELL).loadAddress();
+        Address prev = Address.zero();
+        while (o.LT(to) && o.toLong() <= w)
+        {
+            long size = o.plus(8).loadLong() & -8L;
+            if (size == 0L)
+            {
+                break;
+            }
+            prev = o;
+            o = o.plus(size);
+        }
+        Uart.write(Magic.bytes(" covered by "));
+        printHex(prev.toLong());
+        if (!prev.isZero())
+        {
+            Uart.write(Magic.bytes(" status="));
+            printHex(prev.plus(8).loadLong());
+            Uart.write(Magic.bytes(" header="));
+            printHex(prev.loadLong());
+        }
+    }
+
+    private static int bitmapStopsPrinted;
+
     private static void markBlockBases(Address from, Address to, long bitmap, long origin)
     {
         Address o = from;
+        long p1 = 0L;                                  // the last three blocks walked, for a stop report
+        long p2 = 0L;
+        long p3 = 0L;
         while (o.LT(to))
         {
             long st = o.plus(8).loadLong();
             long size = st & -8L;
             if (size == 0L || o.plus(size).GT(to) || o.plus(size).LE(o))
             {
+                if (bitmapStopsPrinted < 4)
+                {
+                    bitmapStopsPrinted += 1;           // a walk that ends early leaves every block above unknown
+                    Uart.write(Magic.bytes("\nBITMAP WALK STOPPED at "));
+                    printHex(o.toLong());
+                    Uart.write(Magic.bytes(" status="));
+                    printHex(st);
+                    Uart.write(Magic.bytes(" header="));
+                    printHex(o.loadLong());
+                    Uart.write(Magic.bytes(" to="));
+                    printHex(to.toLong());
+                    Uart.write(Magic.bytes(" from="));
+                    printHex(from.toLong());
+                    walkedBlock(p3);
+                    walkedBlock(p2);
+                    walkedBlock(p1);
+                    if (taskStackBase != null)         // is the block the walk died on a task's STACK?
+                    {
+                        int t = 0;
+                        while (t < taskStackBase.length)
+                        {
+                            long sb = taskStackBase[t];
+                            if (sb != 0L && sb >= p1 && sb <= o.toLong())
+                            {
+                                Uart.write(Magic.bytes("\n  task "));
+                                printDec(t);
+                                Uart.write(Magic.bytes("'s STACK block is at "));
+                                printHex(sb);
+                                Uart.write(Magic.bytes(" (its stack grows down toward this header)"));
+                            }
+                            t += 1;
+                        }
+                    }
+                    Uart.putc(0x0A);
+                }
                 o = to;                                // corrupt: stop (matches the sweep's guard)
             }
             else
@@ -2175,8 +2253,34 @@ final class VMGc implements Uninterruptible
                 long idx = (o.toLong() - origin) >> 3;
                 Address w = Address.fromLong(bitmap + ((idx >> 6) << 3));
                 w.store(w.loadLong() | (1L << (int) (idx & 63L)));
+                p3 = p2;
+                p2 = p1;
+                p1 = o.toLong();
                 o = o.plus(size);
             }
+        }
+    }
+
+    /** One line of a BITMAP WALK STOPPED report: a block the walk passed, its header, status and first words. */
+    private static void walkedBlock(long b)
+    {
+        if (b == 0L)
+        {
+            return;
+        }
+        Uart.write(Magic.bytes("\n  after block "));
+        printHex(b);
+        Uart.write(Magic.bytes(" header="));
+        printHex(Address.fromLong(b).loadLong());
+        Uart.write(Magic.bytes(" status="));
+        printHex(Address.fromLong(b).plus(8).loadLong());
+        Uart.write(Magic.bytes(" words:"));
+        long q = 16L;
+        while (q < 64L)
+        {
+            Uart.putc(0x20);
+            printHex(Address.fromLong(b).plus(q).loadLong());
+            q += 8L;
         }
     }
 

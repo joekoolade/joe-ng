@@ -4,6 +4,33 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **HAVLAK: A 32 KB TASK STACK OVERFLOWED INTO THE HEAP; gcverify REPAIRED (2026-12-04).** The intermittent Pi crash
+  in AWFY Havlak (BACKLOG, 2026-12-04: a wild branch to pc 0, zeroed x19..x29, an NPE in `Heap.zeroPayload`, a
+  FALSE BLOCK BASE in the large region -- different every boot) is a TASK STACK OVERFLOW. Spawned tasks had 32 KB
+  stacks, nothing checks the limit, and Havlak's recursive DFS through `/run` (a spawned `main`) grew down through
+  its own stack block's header into the heap below. Run from `/etc/init` the program used the boot stack, which is
+  why the first virt runs never saw it.
+  - **Found with gcverify=1, once it was repaired.** The checker built its block-start bitmap at the top of a
+    collection, BEFORE the nursery evacuation carved its copies out of free space, so every promoted object read as
+    "not a block base" -- and a rejected exact word is NOT MARKED: the sweep freed live objects and the boot
+    crashed right after launch, Pi and virt alike. The instrument had been silently broken since the nursery (S7-4)
+    and its crash looked like the bug being chased. Now the bitmap is invalidated after `Nursery.collect` and rebuilt
+    from the heap as it stands; a clean boot reports nothing.
+  - The bitmap walk used to stop at a bad size word SILENTLY (the sweep stops at the same guard, leaving every
+    block above it unswept and still marked). It now prints `BITMAP WALK STOPPED` with the last three blocks walked
+    and any task whose STACK block is among them. On virt it stopped deterministically at 0x10BD6018 -- unaligned
+    in the page-granular large region -- after `block 0x10BD6000 header=0x00087254 status=0x18`, words a mix of
+    code addresses and nursery refs: a frame. `task 6's STACK block is at 0x10BD6000`.
+  - **Fix (mitigation):** one constant, `VMScheduler.TASK_STACK`, for every site that sized or bounded a task stack
+    (five bare `0x8000`s in VMScheduler, StackRoots, VMGc), now **256 KB**. Measured on virt under gcverify: Havlak
+    through `/run` overflows at 32 KB deterministically and is clean at 64, 128 and 256 KB. 40 tasks max = 10 MB.
+    STILL OPEN (next increments): compiled code never checks the stack limit and nothing throws
+    `StackOverflowError`, so deeper recursion still corrupts silently -- plan: `TPIDR_EL1` = the running task's
+    limit, a prologue check before `sub sp` in Baseline then the opt tier (Jikes RVM's shape; HotSpot gets the same
+    from guard pages).
+  - virt HVF, `gcverify=1`: full AWFY via `/run` 14/14 with ZERO verify reports. `make test` 0 failures,
+    overlaycheck OK; thread/race/GC/stack/clinit probes 23/23 on virt.
+
 - **AWFY 2: A MINOR PHASE'S COPIES SPILL INTO ANOTHER CORE'S ARENA (2026-12-03).** #689 was not the whole story: on
   the Pi, AWFY via the web server's `/run` halted in Json again (`pin list full`, core 3), and virt reproduced it
   3 of 3 through the same path. Measured at the halt: `core=3 bumpKB=64511 limitKB=64512 allocSinceGcKB=15370

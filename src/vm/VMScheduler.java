@@ -112,9 +112,9 @@ public final class VMScheduler implements Uninterruptible
     /** Build a task-1 initial context frame on a fresh stack, entering {@link #pcTask1}(id). Primary-only. */
     static long pcMakeTask(int id)
     {
-        ObjectReference stkRef = Heap.alloc(0x8000).toObjectReference();
+        ObjectReference stkRef = Heap.alloc((int) TASK_STACK).toObjectReference();
         long stk = stkRef.toLong();                  // a raw copy; stkRef keeps the block alive
-        long top = (stk + 0x8000L) & ~0xFL;                // 16-byte aligned; grows down
+        long top = (stk + TASK_STACK) & ~0xFL;             // 16-byte aligned; grows down
         Address frame = Address.fromLong(top - SCHED_FRAME);
         int r = 0;
         while (r <= 30)
@@ -2075,7 +2075,7 @@ public final class VMScheduler implements Uninterruptible
             stk = allocStack();
             taskStackBase[id] = stk;                       // object base: keeps the stack GC-reachable
         }
-        long top = (stk + 0x8000L) & ~0xFL;                // 16-byte aligned top; stack grows down
+        long top = (stk + TASK_STACK) & ~0xFL;             // 16-byte aligned top; stack grows down
         Address frame = Address.fromLong(top - SCHED_FRAME);   // synthetic initial context frame
         int r = 0;
         while (r <= 30)
@@ -2111,11 +2111,19 @@ public final class VMScheduler implements Uninterruptible
      * conservatively from the saved SP up with {@code gcroots=0} -- never the dead area below the SP, which is
      * what the old untyped block's conservative trace scanned. The stack grows down to the length word.
      */
+    /**
+     * Bytes of a spawned task's stack: a heap block, its top 16-byte aligned, growing down toward its own header.
+     * Was 32 KB, and NOTHING checks the limit: AWFY Havlak's recursive DFS through /run grew past it and overwrote its
+     * stack block's header and the heap below (task 6's stack at 0x10BD6000 on virt, found by gcverify=1's bitmap
+     * walk; on the Pi every crash looked different). Every site that needs a stack's top reads this.
+     */
+    static final long TASK_STACK = 0x40000L;
+
     private static long allocStack()
     {
-        long stk = Heap.alloc(0x8000).toLong();
+        long stk = Heap.alloc((int) TASK_STACK).toLong();
         Address.fromLong(stk).plus((long) ObjectModel.TIB_OFFSET).store(1L);   // element size 1: never scanned
-        Address.fromLong(stk).plus((long) ObjectModel.ARRAY_LENGTH_OFFSET).store(0x8000L - (long) ObjectModel.ARRAY_BASE_OFFSET);
+        Address.fromLong(stk).plus((long) ObjectModel.ARRAY_LENGTH_OFFSET).store(TASK_STACK - (long) ObjectModel.ARRAY_BASE_OFFSET);
         return stk;
     }
 
