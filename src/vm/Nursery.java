@@ -335,6 +335,7 @@ final class Nursery implements Uninterruptible
         long t4 = Magic.readCNTPCT_EL0();
         tRemset = tRemset + (t4 - t3);
         drain();
+        Heap.retirePlab();                             // the promotion buffer's rest back to the free list
         if (on == 2)
         {
             staticCheck = true;                        // every static must now name no evacuated block

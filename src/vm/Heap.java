@@ -1559,6 +1559,31 @@ public final class Heap implements Uninterruptible
      */
     static Address allocInGc(int size)
     {
+        // THE PROMOTION BUFFER FIRST, inline: one compare and a bump, no further call (this runs once per copy, and the
+        // VM's own code is Baseline-compiled -- each call level is a frame). Any core's arena may hold a copy.
+        long want = ((long) size + 7L) & -8L;
+        if (want < (long) ObjectModel.HEADER_SIZE)
+        {
+            want = (long) ObjectModel.HEADER_SIZE;
+        }
+        long rest = plabEnd - plabCur - want;
+        if (rest >= 0L && want <= (long) PLAB_MAX_OBJ)
+        {
+            if (rest == 8L)
+            {
+                want = want + 8L;                          // never leave an 8-byte rest
+            }
+            long c = plabCur;
+            plabCur = c + want;
+            Address.fromLong(c + ObjectModel.STATUS_OFFSET).store(want);
+            if (plabCur < plabEnd)
+            {
+                Address.fromLong(plabCur).store(0L);       // the rest: one unnamed block, so a walk crosses it
+                Address.fromLong(plabCur + ObjectModel.STATUS_OFFSET).store(plabEnd - plabCur);
+            }
+            promoPlab = promoPlab + 1L;
+            return Address.fromLong(c);
+        }
         copyNoZero = 1;
         int own = (int) (Magic.readMPIDR() & 3L);
         Address got = allocInGcInner(size, own);
@@ -1628,6 +1653,15 @@ public final class Heap implements Uninterruptible
                     return sized;
                 }
             }
+            if (aligned <= PLAB_MAX_OBJ)
+            {
+                Address pb = plabTake(core, aligned);
+                if (!pb.isZero())
+                {
+                    promoPlab = promoPlab + 1L;
+                    return pb;
+                }
+            }
             Address f = takeFirstFit(core, aligned);
             promoWalked = promoWalked + scanFreeBlocks;
             if (!f.isZero())
@@ -1682,12 +1716,136 @@ public final class Heap implements Uninterruptible
         return own ? allocLocked(size) : Address.zero();   // the arena is full: the free list, or zero
     }
 
+    // ---- the promotion buffer (2026-12-05) ----------------------------------------------------------------------
+    // A minor phase used to find space for each copy in the general free list, one first-fit unlink-split-relink per
+    // object. MEASURED (AWFY Havlak on the Pi, 10 iterations, /gc): 27 M of 30 M copies came from that list, and the
+    // copies' mature allocations summed 5.5 s of a 52 s run. Now a copy of at most PLAB_MAX_OBJ bytes is carved off
+    // a buffer by bumping a pointer -- HotSpot's promotion-local allocation buffer -- inline at the top of
+    // allocInGc, and only the buffer goes through the free list: the first block that holds the copy, whole
+    // (plabTake), so copies still fill its holes in first fit's order.
+    // The minor collector is one core with the world stopped, so there is one buffer and no lock.
+    //   THE HEAP STAYS WALKABLE BY SIZE: every carve writes its block's size, and the untouched rest of the chunk is
+    // kept as one block {TIB 0, size} (nothing names it, so it is garbage to a trace). retirePlab hands that rest
+    // back to the free list when the minor phase's copying ends (Nursery.collect, after the drain), before any
+    // sweep or walk needs it free. A carve never leaves an 8-byte rest: no {TIB, status} header fits it.
+
+    /** Bytes bumped off the arena for a buffer when no free block holds the copy. */
+    static final int PLAB_BYTES = 64 * 1024;
+    /** The largest copy carved from a buffer; larger ones take first fit, as before. */
+    static final int PLAB_MAX_OBJ = 4 * 1024;
+    private static long plabCur;
+    private static long plabEnd;
+    private static int plabCore;
+    /** Copies carved from a promotion buffer, and buffers taken (/gc). */
+    static long promoPlab;
+    static long plabRefills;
+
+    /** {@code aligned} bytes carved from the promotion buffer for core {@code core}'s arena, refilling it when
+     *  short; zero when no chunk can be had (the caller falls back to first fit). */
+    private static Address plabTake(int core, int aligned)
+    {
+        if (plabEnd != 0L && plabCore == core)
+        {
+            Address a = plabCarve(aligned);
+            if (!a.isZero())
+            {
+                return a;
+            }
+        }
+        // A new chunk first, and only then retire the old buffer: when this core's arena is full the copies go to
+        // another core's (allocInGc), and a failed refill here must not throw away that core's live buffer.
+        // The buffer is the first general-list block that holds this copy, taken WHOLE: copies then fill the list in
+        // exactly first fit's order -- its holes, small and large -- only by bumping instead of an unlink, split and
+        // relink per object. Only when no block fits is a PLAB_BYTES chunk bumped off the arena.
+        long bytes = (long) PLAB_BYTES;
+        Address chunk = takeFirstFit(core, aligned, false);   // copyNoZero: not zeroed
+        promoWalked = promoWalked + scanFreeBlocks;
+        if (!chunk.isZero())
+        {
+            bytes = chunk.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;   // the block's own size is its extent
+        }
+        else
+        {
+            Address bp = Address.fromLong(PTR_CELL + core * 8L);
+            Address q = bp.loadAddress();
+            if (q.plus(PLAB_BYTES).GT(arenaLimit(core)))
+            {
+                return Address.zero();
+            }
+            bp.store(q.plus(PLAB_BYTES));
+            allocSinceGc = allocSinceGc + bytes;
+            if (core == 0)
+            {
+                servedSinceGc = servedSinceGc + bytes;
+            }
+            chunk = q;
+        }
+        retirePlab();
+        plabRefills = plabRefills + 1L;
+        plabCore = core;
+        plabCur = chunk.toLong();
+        plabEnd = plabCur + bytes;
+        return plabCarve(aligned);
+    }
+
+    private static Address plabCarve(int aligned)
+    {
+        long c = plabCur;
+        long want = (long) aligned;
+        long rest = plabEnd - c - want;
+        if (rest < 0L)
+        {
+            return Address.zero();
+        }
+        if (rest == 8L)
+        {
+            want = want + 8L;                              // never leave an 8-byte rest
+        }
+        plabCur = c + want;
+        Address p = Address.fromLong(c);
+        p.plus(ObjectModel.STATUS_OFFSET).store(want);
+        if (plabCur < plabEnd)
+        {
+            Address t = Address.fromLong(plabCur);
+            t.store(0L);                                   // the rest: one unnamed block, so a walk crosses it
+            t.plus(ObjectModel.STATUS_OFFSET).store(plabEnd - plabCur);
+        }
+        return p;
+    }
+
+    /** Hand the promotion buffer's unused rest back to its arena's free list (end of a minor phase's copying). */
+    static void retirePlab()
+    {
+        if (plabEnd == 0L)
+        {
+            return;
+        }
+        long rest = plabEnd - plabCur;
+        if (rest > 0L)
+        {
+            addFreeTo(plabCore, Address.fromLong(plabCur), rest);
+            if (plabCore == 0)
+            {
+                servedSinceGc = servedSinceGc - rest;
+            }
+        }
+        plabEnd = 0L;
+        plabCur = 0L;
+    }
+
     /**
      * First fit in core {@code core}'s general free list: unlink the first block of at least {@code aligned} bytes,
      * zero it ({@link #zeroPayload}), split off the remainder, and count it served. Zero when none fits. Leaves the
      * walk's totals in {@code scanFree*} for the bump-cause statistics.
      */
     private static Address takeFirstFit(int core, int aligned)
+    {
+        return takeFirstFit(core, aligned, true);
+    }
+
+    /** {@link #takeFirstFit(int, int)}; with {@code split} false the block is handed out whole, its size word
+     *  without the free flag (a promotion buffer: {@link #plabTake}). */
+    private static Address takeFirstFit(int core, int aligned, boolean split)
     {
         Address freeCell = Address.fromLong(FREE_CELL + core * 8L);
         Address prev = Address.zero();
@@ -1725,7 +1883,11 @@ public final class Heap implements Uninterruptible
                 // must itself be a legal block: at least a {TIB, status} header, so its status word lies
                 // inside its own extent.
                 long rest = fsize - (long) aligned;
-                if (rest >= (long) ObjectModel.HEADER_SIZE)
+                if (!split)
+                {
+                    f.plus(ObjectModel.STATUS_OFFSET).store(fsize);                // whole, and no longer free
+                }
+                else if (rest >= (long) ObjectModel.HEADER_SIZE)
                 {
                     f.plus(ObjectModel.STATUS_OFFSET).store((long) aligned);       // this block's size
                     addFreeTo(core, f.plus(aligned), rest);                        // ... and the rest
