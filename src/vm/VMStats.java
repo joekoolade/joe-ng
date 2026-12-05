@@ -306,6 +306,8 @@ public final class VMStats
         i = put(arr, len, i, Heap.promoSized);                             // S7-4d: ... from an exact-size list
         i = put(arr, len, i, Heap.promoGeneral);                           // ... from the general list
         i = put(arr, len, i, Heap.promoBump);                              // ... by bumping
+        i = put(arr, len, i, Heap.promoPlab);                              // 2026-12-05: ... carved from a promotion buffer
+        i = put(arr, len, i, Heap.plabRefills);                            // ... promotion buffers taken
         i = put(arr, len, i, Heap.promoWalked);                            // ... general-list blocks walked
         i = put(arr, len, i, Heap.promoProbes);                            // ... size classes probed
         i = put(arr, len, i, FrameMaps.lookups);                           // ... frame lookups, all collections

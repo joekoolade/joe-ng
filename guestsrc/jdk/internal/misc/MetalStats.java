@@ -200,6 +200,8 @@ public final class MetalStats
         "... ... copies served from an exact-size list",
         "... ... copies served from the general list",
         "... ... copies served by bumping the arena",
+        "... ... copies carved from a promotion buffer",
+        "... ... promotion buffers taken (a free block whole, or 64 KiB bumped)",
         "... ... general-list blocks walked for copies",
         "... ... size classes probed for copies",
         "frame lookups by stack walks, all collections",

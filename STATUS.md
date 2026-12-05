@@ -4,6 +4,32 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **COPIES PROMOTE BY BUMPING A BUFFER: AWFY Havlak -13% ON THE PI (2026-12-05).** Profiling Havlak (qprof on
+  raspi4b) put ~58% of its benchmark core in `Nursery.forward`, and the Pi's `/gc` page over a solo 10-iteration run
+  showed why: half the run is collection. 3.28 GB allocated young, 1.43 GB of it (44%) survives and is copied to
+  the old generation, 374 minors summing 18.1 s, 29 full collections summing 8.7 s -- and 27.4 M of the 30 M copies
+  found their mature space by a first-fit unlink-split-relink in the general free list, 5.5 s in all. Now a copy of
+  at most `Heap.PLAB_MAX_OBJ` (4 KB) is carved off a PROMOTION BUFFER by bumping a pointer, inline at the top of
+  `Heap.allocInGc` with no further call (the VM's own code is Baseline-compiled: each call level is a frame). A
+  buffer is the first general-list block that holds the copy, taken WHOLE, so copies still fill the list's holes in
+  first fit's order; only when none fits is a 64 KiB chunk bumped off the arena. The heap stays walkable by size --
+  the buffer's untouched rest is always one block {TIB 0, size} -- and `Heap.retirePlab` returns that rest to the
+  free list when the minor's drain ends. `/gc` counts copies carved and buffers taken.
+  - The first form, fixed 64 KiB chunks behind the exact-size probe, gained only 2%: every copy still went through
+    three call levels and `takeSized` first, and failed refills walked the list 40 M blocks. Measured, not assumed:
+    the `/gc` counters named both.
+  - Pi, Havlak solo, 10 iterations, vs `main`: 52.4 -> 47.6 s; copies' mature allocations 5.5 -> 1.2 s; minor phases
+    18.1 -> 12.8 s; first-fit copies 27.4 M -> 325, buffer copies 29.8 M from 6,673 buffers; full collections 29 ->
+    30. AWFY (build `4256de8e`), fastest of two vs the store-check build: Havlak 52.4 -> 45.6 s (-13.0%), the other
+    thirteen inside their own two-run spread (Json read +5.4% on minimums, but the store build's runs were
+    43.4/46.5 s and these 45.8/46.6 s; virt Json unchanged, 5.46/5.52 vs 5.51/5.56 s); 14/14 both runs. virt
+    Havlak 6.80/6.85 -> 6.28/6.44 s.
+  - The survival rate itself is the next cost: an 8 MiB nursery is shorter-lived than Havlak's per-iteration
+    structures (BACKLOG: a larger nursery, survivor aging).
+  - `make test` 0 failures; on virt NurseryFill, ArenaChurn, Collections, Stream, ChmRace, SpawnRace, BigMath,
+    StoreCheck, InstanceOf, Pattern, JavaTime, DecimalFormat, Treeify, SortPrim, StackOverflow 15/15 in each of
+    default, `gcnursery=2` (verify) and `gcverify=1`.
+
 - **THE aastore STORE CHECK IS INLINE: AWFY Towers -46.7%, Storage -21.8%, GEOMEAN -9.2% ON THE PI
   (2026-12-05).** Profiling Towers and Storage on raspi4b (qprof) put ~24% of Towers' benchmark core and ~12% of
   Storage's in `VM.arrayStoreOk` and the type tests under it: every `aastore` of a non-null value was a runtime
