@@ -856,8 +856,8 @@ public final class A64Select
     }
 
     /**
-     * Baseline's metal checkcast: null, or an object whose own Type IS the target, holds without a call (the exact-type
-     * fast path -- a raw array, whose TIB word is at most MAX_RAW_ARRAY_TIB, has no Type and asks); otherwise
+     * Baseline's metal checkcast: null, an object whose own Type IS the target, or one whose superclass display names
+     * it (displayTest), holds without a call (the fast path -- a raw array, whose TIB word is at most MAX_RAW_ARRAY_TIB, has no Type and asks); otherwise
      * {@code VM.castOk} decides, and a failure throws ClassCastException(object, target) here, where the unwinder sees
      * this method's pc (a helper cannot throw for its caller). The result is the object.
      */
@@ -870,7 +870,9 @@ public final class A64Select
         MBlock from = cur;
         MBlock tibB = subBlock(from);
         MBlock typeB = subBlock(tibB);
-        MBlock slow = subBlock(typeB);
+        MBlock resB = subBlock(typeB);
+        MBlock dispB = subBlock(resB);
+        MBlock slow = subBlock(dispB);
         MBlock thr = subBlock(slow);
         MBlock hold = subBlock(thr);
         moveSuccs(from, hold);
@@ -894,12 +896,11 @@ public final class A64Select
         int own = temp();
         MInstr lo = emit(LDRX, own, new int[] { tib }, x);
         lo.imm = 0;                                          // TIB -> Type
-        MInstr ne = emit(BCMP, -1, new int[] { own, ty }, x);
-        ne.aux = asm.A64Enc.NE;                              // not the exact Type: ask castOk
-        ne.term = true;
-        ne.targets = new MBlock[] { slow, hold };
-        typeB.link(slow);
-        typeB.link(hold);
+        condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, hold, resB, x);   // the exact Type holds
+        cur = resB;
+        condTo(CBZ, new int[] { ty }, 0, 0L, resB, slow, dispB, x);          // unresolved: castOk trusts the verifier
+        int ent = displayTest(dispB, own, ty, slow, slow, x);              // ... or a subclass by the display
+        condTo(BCMP, new int[] { ent, ty }, asm.A64Enc.EQ, 0L, cur, hold, slow, x);
         cur = slow;
         int ok = temp();
         callInstr(HCALL, ok, new int[] { obj, ty }, Symbols.CAST_OK, 0, x);
@@ -919,6 +920,132 @@ public final class A64Select
         MInstr m = MInstr.move(d, obj);
         m.bci = x.bci;
         cur.add(m);
+    }
+
+    /**
+     * Baseline's inline {@code instanceof} (see {@code Baseline.instanceOf}): null is 0, the object's own Type IS the
+     * target is 1, and for a target and a non-array object that both carry a superclass display the answer is
+     * {@code depth >= target.depth && display[target.depth] == target}; a raw array, an unresolved target, an
+     * interface target, an array object or a Type with no display asks {@link Symbols#INSTANCE_OF}. The four arms
+     * each define {@code d} and jump to the join, as Inliner's guarded arms define one call's result twice.
+     */
+    private void instanceOf(Instr x, int d)
+    {
+        int obj = v(x.in[0]);
+        int ty = temp();
+        MInstr ta = emit(TYPEADDR, ty, null, x);
+        ta.aux = (int) x.aux;
+        MBlock from = cur;
+        MBlock resB = subBlock(from);                        // the target resolved?
+        MBlock tibB = subBlock(resB);
+        MBlock typeB = subBlock(tibB);
+        MBlock dispB = subBlock(typeB);
+        MBlock zero = subBlock(dispB);
+        MBlock one = subBlock(zero);
+        MBlock slow = subBlock(one);
+        MBlock join = subBlock(slow);
+        moveSuccs(from, join);
+        condTo(CBZ, new int[] { obj }, 0, 0L, from, zero, resB, x);          // null: 0
+        cur = resB;
+        condTo(CBZ, new int[] { ty }, 0, 0L, resB, slow, tibB, x);           // unresolved target (Type 0)
+        cur = tibB;
+        int tib = load(obj, ObjectModel.TIB_OFFSET, x);
+        condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, tibB, slow, typeB, x);
+        cur = typeB;
+        int own = load(tib, 0, x);                           // the object's Type
+        condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, one, dispB, x);
+        int ent = displayTest(dispB, own, ty, slow, zero, x);
+        MInstr cs = emit(CSET, d, new int[] { ent, ty }, x);
+        cs.aux = asm.A64Enc.EQ;
+        jumpTo(join, x);
+        cur = zero;
+        MInstr z = emit(LIMM, d, null, x);
+        z.imm = 0L;
+        jumpTo(join, x);
+        cur = one;
+        MInstr o = emit(LIMM, d, null, x);
+        o.imm = 1L;
+        jumpTo(join, x);
+        cur = slow;
+        callInstr(HCALL, d, new int[] { obj, ty }, Symbols.INSTANCE_OF, 0, x);
+        jumpTo(join, x);
+        cur = join;
+    }
+
+    /**
+     * VM.typeAssignable's superclass display test (Baseline's displayTest), from block {@code first} on, with
+     * {@code own} the object's Type and {@code ty} the non-zero target: a target with no display (an interface), an
+     * object Type with none, or an ARRAY object (covariance) goes to {@code slow}; an object shallower than the
+     * target to {@code shallow}. Answers {@code display[target.depth]}, loaded in the last block, which is left as
+     * {@code cur} for the caller to end (it equals {@code ty} iff the object is an instance).
+     */
+    private int displayTest(MBlock first, int own, int ty, MBlock slow, MBlock shallow, Instr x)
+    {
+        MBlock odispB = subBlock(first);
+        MBlock arrB = subBlock(odispB);
+        MBlock depthB = subBlock(arrB);
+        MBlock last = subBlock(depthB);
+        cur = first;
+        int tdisp = load(ty, ObjectModel.TYPE_DISPLAY_OFFSET, x);
+        condTo(CBZ, new int[] { tdisp }, 0, 0L, first, slow, odispB, x);     // an interface target
+        cur = odispB;
+        int odisp = load(own, ObjectModel.TYPE_DISPLAY_OFFSET, x);
+        condTo(CBZ, new int[] { odisp }, 0, 0L, odispB, slow, arrB, x);      // a Type with no display
+        cur = arrB;
+        int word = load(own, ObjectModel.TYPE_INSTANCE_SIZE_OFFSET, x);
+        int sh = temp();
+        MInstr k = emit(LIMM, sh, null, x);
+        k.imm = 16L;
+        int hi = temp();
+        emit(LSRV, hi, new int[] { word, sh }, x);
+        int tag = temp();
+        MInstr lo = emit(ANDLOW, tag, new int[] { hi }, x);
+        lo.imm = 16L;                                        // bits 31..16 of the instanceSize word
+        int want = temp();
+        MInstr w = emit(LIMM, want, null, x);
+        w.imm = ObjectModel.ARRAY_TYPE_TAG >>> 16;
+        condTo(BCMP, new int[] { tag, want }, asm.A64Enc.EQ, 0L, arrB, slow, depthB, x);   // an array object
+        cur = depthB;
+        int tdep = load(ty, ObjectModel.TYPE_DEPTH_OFFSET, x);
+        int odep = load(own, ObjectModel.TYPE_DEPTH_OFFSET, x);
+        condTo(BCMP, new int[] { odep, tdep }, asm.A64Enc.LT, 0L, depthB, shallow, last, x);
+        cur = last;
+        int at = temp();
+        MInstr a = emit(ADDLSL, at, new int[] { odisp, tdep }, x);
+        a.imm = 3L;
+        return load(at, 0, x);                               // display[target.depth]
+    }
+
+    /** End the current block with a jump to {@code to} -- an arm of a lowering that rejoins (as Inliner's arms do,
+     *  each arm defining the same result). */
+    private void jumpTo(MBlock to, Instr x)
+    {
+        MInstr j = MInstr.jump(to);
+        j.bci = x.bci;
+        cur.add(j);
+        cur.link(to);
+    }
+
+    /** {@code [base + off]} into a new temp. */
+    private int load(int base, int off, Instr x)
+    {
+        int r = temp();
+        MInstr l = emit(LDRX, r, new int[] { base }, x);
+        l.imm = off;
+        return r;
+    }
+
+    /** End block {@code b} with the conditional terminator {@code op} (aux the condition, imm a compare constant):
+     *  taken to {@code yes}, else {@code no}. */
+    private void condTo(int op, int[] uses, int cond, long imm, MBlock b, MBlock yes, MBlock no, Instr x)
+    {
+        MInstr t = emit(op, -1, uses, x);
+        t.aux = cond;
+        t.imm = imm;
+        t.term = true;
+        t.targets = new MBlock[] { yes, no };
+        b.link(yes);
+        b.link(no);
     }
 
     /**
@@ -1430,6 +1557,10 @@ public final class A64Select
         else if (op == Op.CHECKCAST && checks)
         {
             checkCast(x, d);
+        }
+        else if (op == Op.INSTANCEOF)
+        {
+            instanceOf(x, d);
         }
         else if (op == Op.CHECKCAST || op == Op.INSTANCEOF)
         {

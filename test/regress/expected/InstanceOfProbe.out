@@ -1,0 +1,43 @@
+null 0 casts 9841
+Object 1 casts 0
+A 3 casts 6561
+B 47 casts 8829
+C 4f casts 9558
+D df casts 9801
+E 23 casts 6561
+String 381 casts 4
+StringBuilder 281 casts 1
+Integer 18081 casts 0
+Long 8081 casts 0
+ArrayList 24081 casts 0
+lambda 40001 casts 0
+anon 41 casts 81
+Object[] 4481 casts 27
+A[] 4c81 casts 36
+B[] 5c81 casts 36
+C[] 5c81 casts 36
+D[] 5c81 casts 36
+String[] 4481 casts 27
+int[] 6081 casts 0
+long[] 4081 casts 0
+int[][] 4481 casts 27
+Object[][] 4481 casts 27
+A[][] 4481 casts 27
+hot ad7577b3182f0000
+overlap up 1,2,1,2,3,4,5,6,9,10,
+overlap down 2,3,4,5,6,9,10,6,9,10,
+chars world
+ints 123
+longs -9223372036854775808 -1 9223372036854775807
+doubles -9223372036854775808 true 1.5
+strings a|b|null|d
+refs 3 71 79
+ArrayIndexOutOfBoundsException: arraycopy: last source index 11 out of bounds for byte[10]
+ArrayIndexOutOfBoundsException: arraycopy: last destination index 5 out of bounds for byte[4]
+ArrayIndexOutOfBoundsException: arraycopy: source index -1 out of bounds for int[3]
+ArrayIndexOutOfBoundsException: arraycopy: length -1 is negative
+ArrayIndexOutOfBoundsException: arraycopy: last destination index 3 out of bounds for long[2]
+ArrayIndexOutOfBoundsException: arraycopy: last destination index 3 out of bounds for object array[2]
+copied
+ArrayStoreException: arraycopy: type mismatch: can not copy byte[] into int[]
+copied
