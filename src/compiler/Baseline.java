@@ -921,7 +921,7 @@ public final class Baseline
         }  // checkcast
         else if (op == 0xC1)
         {
-            typeCheck(cb, u2(code, pos + 1), Symbols.INSTANCE_OF);
+            instanceOf(cb, u2(code, pos + 1));
             return 3;
         }  // instanceof
         else if (op == 0xC2 || op == 0xC3)
@@ -1750,18 +1750,31 @@ public final class Baseline
         // byte-array-view VarHandle get. Emitted AFTER the spill and joining BEFORE the reload, so both paths
         // leave the operand stack in the same state; only the helper call is skipped. A raw array (TIB word <=
         // MAX_RAW_ARRAY_TIB, no Type) and every other answer still go to castOk.
+        // Since 2026-12-04 a SUBCLASS also holds inline, by instanceOf's superclass display test (displayTest); only a
+        // hit is answered here, so every failure is still castOk's.
         int fNull = cb.emit(A64Enc.cbz(0, 0));                   // null casts to anything
         cb.emit(A64Enc.ldrx(16, 0, ObjectModel.TIB_OFFSET));     // x16 = TIB
         cb.emit(A64Enc.cmpImm(16, ObjectModel.MAX_RAW_ARRAY_TIB));
         int fRaw = cb.emit(A64Enc.bcond(A64Enc.LS, 0));          // a raw array: no Type to compare
         cb.emit(A64Enc.ldrx(16, 16, 0));                         // x16 = TIB -> Type
         cb.emit(A64Enc.cmpReg(16, 1));
-        int fMiss = cb.emit(A64Enc.bcond(A64Enc.NE, 0));         // not the exact Type: ask castOk
+        int fExact = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));        // the exact Type: holds
+        // ... or a SUBCLASS by the superclass display (instanceOf's test). Only a hit is answered here; a shallower
+        // object, a miss and every case the test cannot decide ask castOk, which also owns the failure.
+        nSlow = 0;
+        slowBranch(cb, A64Enc.cbz(1, 0));                        // unresolved target: castOk trusts the verifier
+        int fShallow = displayTest(cb);
+        int fSub = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));          // display[target.depth] == target: holds
+        int fMiss = cb.emit(A64Enc.b(0));
         cb.set(fNull, A64Enc.cbz(0, cb.wordCount() - fNull));
+        cb.set(fExact, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - fExact));
+        cb.set(fSub, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - fSub));
         cb.emit(A64Enc.movz(0, 1, 0));                           // x0 = 1: holds
         int fDone = cb.emit(A64Enc.b(0));
         cb.set(fRaw, A64Enc.bcond(A64Enc.LS, cb.wordCount() - fRaw));
-        cb.set(fMiss, A64Enc.bcond(A64Enc.NE, cb.wordCount() - fMiss));
+        cb.set(fShallow, A64Enc.bcond(A64Enc.LT, cb.wordCount() - fShallow));
+        cb.set(fMiss, A64Enc.b(cb.wordCount() - fMiss));
+        patchSlow(cb);
         symbols.callHelper(cb, Symbols.CAST_OK);                 // x0 = 1 (holds) / 0 (throw)
         cb.set(fDone, A64Enc.b(cb.wordCount() - fDone));
         reloadLive(cb);
@@ -1773,6 +1786,107 @@ public final class Baseline
         symbols.type(cb, 16, classIndex);                        // x16 = target Type again (the call clobbered t)
         throwImplicit(cb, pos, Symbols.NEW_CCE, obj, 16);        // ClassCastException(objref, target)
         cb.set(skip, A64Enc.cbnz(0, cb.wordCount() - skip));
+    }
+
+    /**
+     * {@code instanceof}, answered inline where {@code VM.typeAssignable} would answer in one step: null is 0; an object
+     * whose own Type IS the target is 1; otherwise, for a target and a non-array object that both carry a superclass
+     * DISPLAY, the object is an instance iff its depth reaches the target's and {@code display[target.depth]} is the
+     * target (typeAssignable's O(1) class test, the one HotSpot also inlines). Everything else -- a raw array, an
+     * unresolved target (Type 0), an interface target (no display), an array object (covariance), a Type with no
+     * display -- calls {@link Symbols#INSTANCE_OF} as before. MEASURED (AWFY Json, qprof on QEMU, 2026-12-04): every
+     * instanceof was that call, and instanceOf/typeAssignable and the array tests inside it were ~15% of the
+     * benchmark's non-idle time; {@code String.equals}' {@code instanceof String} alone was a hot caller.
+     * Scratch: x16, x17, x2, x3 -- caller-saved, so between spillLive and reloadLive, as the call would clobber them.
+     */
+    private void instanceOf(CodeBuffer cb, int classIndex)
+    {
+        int t = pushReg();
+        symbols.type(cb, t, classIndex);                         // t = target Type addr
+        popReg();
+        cb.emit(A64Enc.movReg(0, opSlot(sp - 1)));               // x0 = objref
+        cb.emit(A64Enc.movReg(1, t));                            // x1 = target Type
+        spillLive(cb);
+        nSlow = 0;
+        int fNull = cb.emit(A64Enc.cbz(0, 0));                   // null: x0 is already the answer, 0
+        slowBranch(cb, A64Enc.cbz(1, 0));                        // unresolved target: no Type to read
+        cb.emit(A64Enc.ldrx(16, 0, ObjectModel.TIB_OFFSET));     // x16 = TIB
+        cb.emit(A64Enc.cmpImm(16, ObjectModel.MAX_RAW_ARRAY_TIB));
+        slowBranch(cb, A64Enc.bcond(A64Enc.LS, 0));              // a raw array: no Type
+        cb.emit(A64Enc.ldrx(16, 16, 0));                         // x16 = the object's Type
+        cb.emit(A64Enc.cmpReg(16, 1));
+        int fOne = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));          // exactly the target
+        int fZero = displayTest(cb);
+        cb.emit(A64Enc.cset(0, A64Enc.EQ));
+        int fDone1 = cb.emit(A64Enc.b(0));
+        cb.set(fZero, A64Enc.bcond(A64Enc.LT, cb.wordCount() - fZero));
+        cb.emit(A64Enc.movz(0, 0, 0));                           // shallower than the target: not an instance
+        int fDone2 = cb.emit(A64Enc.b(0));
+        cb.set(fOne, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - fOne));
+        cb.emit(A64Enc.movz(0, 1, 0));
+        int fDone3 = cb.emit(A64Enc.b(0));
+        patchSlow(cb);
+        symbols.callHelper(cb, Symbols.INSTANCE_OF);            // x0 = 0/1
+        cb.set(fNull, A64Enc.cbz(0, cb.wordCount() - fNull));
+        cb.set(fDone1, A64Enc.b(cb.wordCount() - fDone1));
+        cb.set(fDone2, A64Enc.b(cb.wordCount() - fDone2));
+        cb.set(fDone3, A64Enc.b(cb.wordCount() - fDone3));
+        reloadLive(cb);
+        popReg();                                                // the objref
+        int r = pushReg();
+        cb.emit(A64Enc.movReg(r, 0));
+    }
+
+    /**
+     * With x16 = the object's (typed) Type and x1 = the (non-zero) target Type, VM.typeAssignable's superclass display
+     * test, ending in {@code cmp x2, x1} (EQ: an instance). What it cannot decide -- a target with no display (an
+     * interface), an object Type with none, an ARRAY object (covariance) -- is a {@link #slowBranch}; the returned word
+     * is a {@code b.lt} with offset 0, taken when the object is shallower than the target, for the caller to point.
+     * Scratch x17, x2, x3.
+     */
+    private int displayTest(CodeBuffer cb)
+    {
+        cb.emit(A64Enc.ldrx(17, 1, ObjectModel.TYPE_DISPLAY_OFFSET));
+        slowBranch(cb, A64Enc.cbz(17, 0));                       // target has no display: an interface
+        cb.emit(A64Enc.ldrx(2, 16, ObjectModel.TYPE_DISPLAY_OFFSET));
+        slowBranch(cb, A64Enc.cbz(2, 0));                        // the object's Type has none
+        cb.emit(A64Enc.ldrx(3, 16, ObjectModel.TYPE_INSTANCE_SIZE_OFFSET));
+        cb.emit(A64Enc.lslImm(3, 3, 32));
+        cb.emit(A64Enc.lsrImm(3, 3, 48));                        // x3 = the tag bits (31..16)
+        cb.emit(A64Enc.movz(17, (int) (ObjectModel.ARRAY_TYPE_TAG >>> 16), 0));
+        cb.emit(A64Enc.cmpReg(3, 17));
+        slowBranch(cb, A64Enc.bcond(A64Enc.EQ, 0));              // an array object: covariance, the helper's rules
+        cb.emit(A64Enc.ldrx(17, 1, ObjectModel.TYPE_DEPTH_OFFSET));
+        cb.emit(A64Enc.ldrx(3, 16, ObjectModel.TYPE_DEPTH_OFFSET));
+        cb.emit(A64Enc.cmpReg(3, 17));
+        int lt = cb.emit(A64Enc.bcond(A64Enc.LT, 0));            // shallower than the target
+        cb.emit(A64Enc.addRegLsl(2, 2, 17, 3));
+        cb.emit(A64Enc.ldrx(2, 2, 0));                           // x2 = display[target.depth]
+        cb.emit(A64Enc.cmpReg(2, 1));
+        return lt;
+    }
+
+    /** The branches of an inline type test to its helper call (nSlow of them), and each one's offset-0 encoding. */
+    private final int[] slowAt = new int[8];
+    private final int[] slowWord = new int[8];
+    private int nSlow;
+
+    private void slowBranch(CodeBuffer cb, int word)
+    {
+        slowWord[nSlow] = word;
+        slowAt[nSlow] = cb.emit(word);
+        nSlow += 1;
+    }
+
+    /** Point every {@link #slowBranch} here: cbz and b.cond both keep imm19 in bits 23..5. */
+    private void patchSlow(CodeBuffer cb)
+    {
+        for (int i = 0; i < nSlow; i++)
+        {
+            int off = cb.wordCount() - slowAt[i];
+            cb.set(slowAt[i], slowWord[i] | ((off & 0x7FFFF) << 5));
+        }
+        nSlow = 0;
     }
 
     private void typeCheck(CodeBuffer cb, int classIndex, int helper)

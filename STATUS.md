@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **instanceof INLINE, checkcast TO A SUPERCLASS INLINE, SAME-TYPE arraycopy FAST: AWFY Json -15.9% ON THE PI
+  (2026-12-04).** Profiling Json on raspi4b (qprof) put its time in the `INSTANCE_OF` helper call (every
+  `instanceof` was a runtime call in both compilers) and in `System.arraycopy`'s element-type scans for copies whose
+  source and destination are the same array Type (StringBuilder growth, ArrayList). Both compilers now answer
+  `instanceof` inline for null (false), the exact Type, and a class target through the superclass display
+  (`depth >= tDepth && display[tDepth] == target`); an interface target, an unresolved target, a raw TIB, and an
+  ARRAY object (the display test is wrong for array covariance) still call the runtime. `checkcast` takes the same
+  display test after its exact compare, so a cast to a superclass holds without a call; every failure still goes to
+  `castOk`, so exception messages are unchanged. `ArrayCopy.arraycopy` with `typeOf(src) == typeOf(dst)` and an
+  array Type does the bounds check and one `RawCopy.copy` (`copySameType`).
+  - virt Json, alternating with `main`: 7.00/7.03/7.10/7.18 s -> 5.49/5.47/5.50/5.58 s. Adding the checkcast
+    half was neutral for Json. Pi (build `d80d0bd7`), fastest of two AWFY runs vs the sqrt build: Json 54.6 ->
+    46.0 s (-15.9%); the other thirteen within the day's run-to-run spread; 14/14 both runs. List read +11%, but
+    virt List is identical (1.664 vs 1.666 s) and each Pi run settles at its own flat per-iteration level
+    (978..1230 ms, including a sqrt-build run at 1230) -- placement, not this change.
+  - New probe `InstanceOfProbe`: 19 instanceof targets and 9 casts over 25 subjects (null, a 5-class hierarchy,
+    String, a lambda, an anonymous class, arrays and nested arrays), run hot enough to be recompiled; same-type
+    copies of each width, overlapping, references; bounds-failure messages. virt, Baseline and `--opt all`:
+    InstanceOf, ArraycopyCheck, ArrayCovariance, TypeCheck, Supertype, ArrayTypeIdentity, IfaceObjectMethod,
+    AseMessage, Collections, Stream, Pattern, Sqrt 12/12 each. `make test` 0 failures, OptDiff 0 mismatches both
+    modes, OptCorpus mismatch=0.
+
 - **Math.sqrt IS ONE FSQRT: AWFY NBody 52.6 -> 9.0 s ON THE PI (2026-12-04).** NBody was AWFY's outlier (94x
   HotSpot on virt; every other benchmark 3-14x). Nothing in either compiler knew `sqrt`, and JDK 26's `Math.sqrt`
   is `StrictMath.sqrt` -> `FdLibm.Sqrt.compute`, a ~54-round bit loop over longs -- once per body pair, 2.5M times per

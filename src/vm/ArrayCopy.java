@@ -113,6 +113,12 @@ final class ArrayCopy
             throw (NullPointerException) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(
                     Magic.bytes("java/lang/NullPointerException"), null));
         }
+        Address st = typeOf(src);
+        if (!st.isZero() && st.EQ(typeOf(dst)) && ArrayTypes.isArrayType(st))
+        {
+            copySameType(src, srcPos, dst, dstPos, len, st);
+            return;
+        }
         int sk = kindOf(src);
         int dk = kindOf(dst);
         checkKinds(src, sk, dst, dk);
@@ -143,6 +149,38 @@ final class ArrayCopy
         }
         // the copy itself has no safepoint, and logs a reference destination after it (RawCopy)
         RawCopy.copy(src, srcOff, dst, dstOff, (long) len * es, es, refs);
+    }
+
+    /**
+     * Both arrays have the one array Type {@code type} -- the common case ({@code byte[]} to {@code byte[]} in every
+     * String and StringBuilder copy). The kinds cannot mismatch and every element already fits, so only the bounds
+     * remain. MEASURED (AWFY Json, qprof on QEMU, 2026-12-04): the general path's four element-type scans
+     * ({@code kindOf} twice, then {@code checkKinds}' two {@code primArrayElemChar}, each a walk over the per-atype
+     * TIB cache) were ~12% of the benchmark's non-idle time. The kind comes from the Type here: a reference element
+     * slot means REF; otherwise an element size other than 8 can only be primitive; only an 8-byte element with no
+     * element Type (long[]/double[], or a reference array whose element never resolved) still asks {@link #kindOf}.
+     */
+    private static void copySameType(ObjectReference src, int srcPos, ObjectReference dst, int dstPos, int len,
+            Address type)
+    {
+        long es = type.loadLong() & 0xFFFFL;                // Type[0] = tag|elemSize, as VMNatives.elemSize
+        int k = PRIM;
+        if (type.plus(ObjectModel.ARRAY_TYPE_ELEMENT_OFFSET).loadLong() != 0L)
+        {
+            k = REF;
+        }
+        else if (es == 8L)
+        {
+            k = kindOf(src);
+        }
+        checkBounds(src, k, srcPos, dst, k, dstPos, len);
+        if (len == 0)
+        {
+            return;
+        }
+        long srcOff = (long) ObjectModel.ARRAY_BASE_OFFSET + (long) srcPos * es;
+        long dstOff = (long) ObjectModel.ARRAY_BASE_OFFSET + (long) dstPos * es;
+        RawCopy.copy(src, srcOff, dst, dstOff, (long) len * es, es, k != PRIM);
     }
 
     /** The ArrayStoreException checks that need no element: what each side IS. */
