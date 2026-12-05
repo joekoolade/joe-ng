@@ -779,6 +779,10 @@ public final class A64Emit
         {
             compiler.Baseline.emitWriteBarrier(cb, a, b, x.aux == 1);
         }
+        else if (op == A64Select.COPYW)
+        {
+            compiler.Baseline.emitCopyWords(cb, a, b, r(x.uses[2]));
+        }
         else if (op == A64Select.CSET)
         {
             cb.emit(x.uses.length == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, 0));
