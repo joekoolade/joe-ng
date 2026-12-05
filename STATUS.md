@@ -4,6 +4,31 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE aastore STORE CHECK IS INLINE: AWFY Towers -46.7%, Storage -21.8%, GEOMEAN -9.2% ON THE PI
+  (2026-12-05).** Profiling Towers and Storage on raspi4b (qprof) put ~24% of Towers' benchmark core and ~12% of
+  Storage's in `VM.arrayStoreOk` and the type tests under it: every `aastore` of a non-null value was a runtime
+  call, even a `TowersDisk` into a `TowersDisk[]` or anything into an `Object[]`. Both compilers now answer inline
+  for a null value, a null array (the store's own null check throws after), a raw or primitive array, an
+  `Object[]` -- recognised as the element Type whose display[0] is itself, which only Object's is -- a value whose
+  Type IS the element Type, and a subclass of it by `instanceof`'s display test (`Baseline.displayTest` now takes
+  the target register). An interface element, an array value, a value with no display (a lambda) and every miss
+  still call `arrayStoreOk`, which owns the ArrayStoreException, so messages are unchanged.
+  - virt, alternating with `main`: Towers 1.652/1.630 s -> 0.905/0.921 s, Storage 4.133/4.098 s -> 3.369/3.369 s.
+    Towers gained twice what the profile showed: the spill and reload around the call were charged to `<arena>`.
+    Pi (build `d5458137`), fastest of two AWFY runs vs the instanceof build `d80d0bd7`: Towers 11.4 -> 6.1 s,
+    Storage 30.1 -> 23.5 s, DeltaBlue -6.0%, Json -5.6%, Permute -5.8%, Havlak -4.7%, Queens -4.7%, List -11.0%
+    (List swings run to run, see below), Mandelbrot and Sieve (no reference stores) 0.0%; geomean -9.2%; 14/14
+    both runs.
+  - Allocation is Storage's next cost (~32% of its core: `Heap.allocAs` masks interrupts, then `Nursery.alloc`
+    bumps and zeroes); inline allocation needs per-task buffers or a restartable bump first.
+  - New probe `StoreCheckProbe`: 16 values (null, a class hierarchy, String, Integer, a lambda, an anonymous
+    class, arrays) into 17 arrays (class, final-class, interface, Object[], nested and primitive-nested element
+    types) through a statically wider array, a null array, a `C[]` seen as `A[]`, a hot loop, the ASE messages.
+    virt, Baseline and `--opt all`: StoreCheck, InstanceOf, ArrayCovariance, AseMessage, ArraycopyCheck,
+    TypeCheck, Supertype, ArrayTypeIdentity, IfaceObjectMethod, Collections, Stream, Pattern, ArrayElem, Proxy,
+    Repeatable, LambdaAdapt 16/16 each. `make test` 0 failures, OptDiff 0 mismatches both modes, OptCorpus
+    mismatch=0.
+
 - **instanceof INLINE, checkcast TO A SUPERCLASS INLINE, SAME-TYPE arraycopy FAST: AWFY Json -15.9% ON THE PI
   (2026-12-04).** Profiling Json on raspi4b (qprof) put its time in the `INSTANCE_OF` helper call (every
   `instanceof` was a runtime call in both compilers) and in `System.arraycopy`'s element-type scans for copies whose
