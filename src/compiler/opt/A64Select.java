@@ -128,6 +128,8 @@ public final class A64Select
     public static final int TRAP = 75;       // O5-2 term: deoptimize -- BL the trap stub; uses = the bytecode state's
                                              //   values, read wherever they are (MInstr.state says which is which)
     public static final int SOEXIT = 76;     // term: the stack check's exit -- pop the frame, branch to SOE_ENTRY
+    public static final int COPYW = 78;      // Magic.copyWords: uses = dst, src, bytes -- copies that die here, since
+                                             //   the loop advances and counts them down (Baseline.emitCopyWords)
     public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0] (bits; FSQRT through v0)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
@@ -2010,6 +2012,7 @@ public final class A64Select
                || id == compiler.Intrinsics.DSB || id == compiler.Intrinsics.ISB
                || id == compiler.Intrinsics.LOG_REF || id == compiler.Intrinsics.LOG_SLOT
                || id == compiler.Intrinsics.READ_CNTPCT_EL0 || id == compiler.Intrinsics.READ_CNTFRQ_EL0
+               || id == compiler.Intrinsics.COPY_WORDS
                || fenceKind(id) >= 0 || readReg(id) >= 0 || writeReg(id) >= 0 || cacheKind(id) >= 0 || rawCall(id);
     }
 
@@ -2171,6 +2174,19 @@ public final class A64Select
     {
         int a = x.in.length > 0 ? v(x.in[0]) : -1;
         int b = x.in.length > 1 ? v(x.in[1]) : -1;
+        if (id == compiler.Intrinsics.COPY_WORDS)
+        {
+            int[] cp = new int[3];
+            for (int i = 0; i < 3; i++)
+            {
+                cp[i] = temp();
+                MInstr mv = MInstr.move(cp[i], v(x.in[i]));
+                mv.bci = x.bci;
+                cur.add(mv);
+            }
+            emit(COPYW, -1, cp, x);
+            return;
+        }
         if (id == compiler.Intrinsics.LOG_REF || id == compiler.Intrinsics.LOG_SLOT)
         {
             barrier(a, b, id == compiler.Intrinsics.LOG_SLOT, x);   // Baseline's inline barrier, pinned (BARRIER)

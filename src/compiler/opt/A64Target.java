@@ -30,10 +30,11 @@ public final class A64Target extends OptTarget implements ReloadReuse.Overwrites
 
     private static final RegFile REGS = build();   // after the names: initializers run in order
 
-    /** The write barrier consumes its two operand registers (they are copies, A64Select.barrier). */
+    /** The write barrier consumes its two operand registers (they are copies, A64Select.barrier), and copyWords its
+     *  three. */
     public boolean overwritesUses(MInstr x)
     {
-        return x.op == A64Select.BARRIER;
+        return x.op == A64Select.BARRIER || x.op == A64Select.COPYW;
     }
 
     public boolean pure(MInstr x)

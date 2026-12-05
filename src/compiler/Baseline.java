@@ -1995,6 +1995,26 @@ public final class Baseline
      * into the slot log ({@code obj} = the stored slot's address). Overwrites {@code obj}, {@code val}, x16, x17 and
      * the flags.
      */
+    /**
+     * {@code Magic.copyWords(dst, src, bytes)}, {@code bytes % 8 == 0}: an ldp/stp loop through x16/x17, then the odd
+     * word. CONSUMES its three registers (advanced and counted down). Shared with the opt tier's COPYW (A64Emit).
+     */
+    public static void emitCopyWords(CodeBuffer cb, int dst, int src, int n)
+    {
+        cb.emit(A64Enc.subsImm(n, n, 16));
+        int toTail = cb.emit(A64Enc.bcond(A64Enc.LT, 0));
+        int loop = cb.emit(A64Enc.ldpPostX(16, 17, src, 16));
+        cb.emit(A64Enc.stpPostX(16, 17, dst, 16));
+        cb.emit(A64Enc.subsImm(n, n, 16));
+        cb.emit(A64Enc.bcond(A64Enc.GE, loop - cb.wordCount()));
+        cb.set(toTail, A64Enc.bcond(A64Enc.LT, cb.wordCount() - toTail));
+        // n is now -16 (none left) or -8 (one word left): bit 3 tells them apart.
+        int skip = cb.emit(A64Enc.tbz(n, 3, 0));
+        cb.emit(A64Enc.ldrx(16, src, 0));
+        cb.emit(A64Enc.strx(16, dst, 0));
+        cb.set(skip, A64Enc.tbz(n, 3, cb.wordCount() - skip));
+    }
+
     public static void emitWriteBarrier(CodeBuffer cb, int obj, int val, boolean slotLog)
     {
         long bitmap = slotLog ? Symbols.SLOT_BITMAP : Symbols.LOG_BITMAP;
@@ -4799,18 +4819,7 @@ public final class Baseline
             int n = popReg();
             int src = popReg();
             int dst = popReg();
-            cb.emit(A64Enc.subsImm(n, n, 16));
-            int toTail = cb.emit(A64Enc.bcond(A64Enc.LT, 0));
-            int loop = cb.emit(A64Enc.ldpPostX(16, 17, src, 16));
-            cb.emit(A64Enc.stpPostX(16, 17, dst, 16));
-            cb.emit(A64Enc.subsImm(n, n, 16));
-            cb.emit(A64Enc.bcond(A64Enc.GE, loop - cb.wordCount()));
-            cb.set(toTail, A64Enc.bcond(A64Enc.LT, cb.wordCount() - toTail));
-            // n is now -16 (none left) or -8 (one word left): bit 3 tells them apart.
-            int skip = cb.emit(A64Enc.tbz(n, 3, 0));
-            cb.emit(A64Enc.ldrx(16, src, 0));
-            cb.emit(A64Enc.strx(16, dst, 0));
-            cb.set(skip, A64Enc.tbz(n, 3, cb.wordCount() - skip));
+            emitCopyWords(cb, dst, src, n);
         }
         else if (id == Intrinsics.DC_CVAC)
         {

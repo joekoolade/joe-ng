@@ -74,7 +74,7 @@ final class OptTier
 
     static boolean selected(String key, ClassFile.Method m)
     {
-        if (m.optimize)
+        if (m.optimize || collector(key))
         {
             return true;
         }
@@ -132,14 +132,14 @@ final class OptTier
         INLINE_TABLES.remove(key);                           // replaced below when this compile installs
         PC_BCI.remove(key);
         INLINED_CALLEES.remove(key);
-        if (uninterruptible(cf) || m.name.equals("onIrq"))
+        if ((uninterruptible(cf) && !collector(key)) || m.name.equals("onIrq"))
         {
-            // Interrupt code stays on Baseline: a magic.Uninterruptible class is the interrupt path, the scheduler
-            // or the collector, which run with IRQs masked or switch the stack under them, and onIrq is a device
-            // driver's ISR (Cyw43, VirtioNet), run from VMScheduler.schedule through the board's irqDevice.
+            // Interrupt code stays on Baseline: a magic.Uninterruptible class is the interrupt path or the
+            // scheduler, which run with IRQs masked or switch the stack under them, and onIrq is a device driver's
+            // ISR (Cyw43, VirtioNet), run from VMScheduler.schedule through the board's irqDevice.
             // MEASURED on the Pi: the opt Bcm2711Platform.irqAck (code equivalent to Baseline's) left an interrupt
             // active on core 0 (GICC_RPR=0), so its timer and the WiFi SPI were never delivered again and bring-up
-            // hung; the cause inside it is not known.
+            // hung; the cause inside it is not known. The COLLECTOR is the exception (see COLLECTOR).
             if (first)
             {
                 interruptSkipped += 1;
@@ -674,7 +674,8 @@ final class OptTier
         private compiler.opt.MFunc body(ClassFile ccf, ClassFile.Method m, boolean same)
         {
             if (m.code == null || m.code.length > INLINE_MAX || m.exceptions.length > 0 || m.isSynchronized
-                || m.name.equals("onIrq") || uninterruptible(ccf))
+                || m.name.equals("onIrq")
+                || (uninterruptible(ccf) && !(collector(ccf.thisClassName()) && collector(cf.thisClassName()))))
             {
                 return null;
             }
@@ -688,7 +689,11 @@ final class OptTier
             }
             // O3-2a: a callee from another class resolves through ITS pool, recording into the caller's relocations
             compiler.Symbols csyms = same ? callerSyms : BaselineCompiler.writerSymbols(ccf, resolver, callerSyms);
-            compiler.opt.A64Select sel = new compiler.opt.A64Select(oc.graph(), csyms, false);
+            // The body runs in the CALLER's context, so the caller's mode governs it: inlined into the collector
+            // (Uninterruptible) it takes no yieldpoint at its loop headers. Selected with false, every loop of a body
+            // inlined into Nursery/VMGc/PreciseTrace polled -- a task switch possible mid-collection, with the world
+            // stopped. Found by OptDiff (RELOCATIONS: opt called VMScheduler.yieldpoint, Baseline did not).
+            compiler.opt.A64Select sel = new compiler.opt.A64Select(oc.graph(), csyms, uninterruptible(cf));
             sel.noStackCheck = true;                         // an inlined body: the caller's prologue checks
             compiler.opt.MFunc g;
             try
@@ -787,6 +792,32 @@ final class OptTier
                 }
             }
         }
+    }
+
+    /**
+     * The COLLECTOR is opt-compiled in every image, with or without {@code --opt} (2026-12-05). Its classes are
+     * {@code magic.Uninterruptible}, and the rule above kept all such code on Baseline after one interrupt-path
+     * failure (irqAck) -- but nothing about the opt tier is unsafe for it: A64Select's uninterruptible mode leaves
+     * out the yield polls, the stack check and the trap-based checks exactly as Baseline does. MEASURED (AWFY Havlak,
+     * 10 iterations, solo on the Pi): 47.6 -> 41.3 s, minor phases 12.5 -> 9.3 s, full-collection pauses 9.4 ->
+     * 7.0 s; it is half GC, and Baseline made every slot scanned a call. A collector body is inlined only into
+     * another collector method, so its uninterruptible code never lands in an interruptible caller.
+     */
+    private static final String[] COLLECTOR = { "vm/Nursery", "vm/VMGc", "vm/PreciseTrace" };
+
+    /** Whether {@code keyOrOwner} (a method key {@code owner.name+desc}, or a class name) is the collector's. */
+    static boolean collector(String keyOrOwner)
+    {
+        int dot = keyOrOwner.indexOf('.');
+        String owner = dot < 0 ? keyOrOwner : keyOrOwner.substring(0, dot);
+        for (String c : COLLECTOR)
+        {
+            if (c.equals(owner))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** As Baseline decides it: the class implements {@code magic.Uninterruptible} directly (no yieldpoints). */

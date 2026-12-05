@@ -4,6 +4,31 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE COLLECTOR IS OPT-COMPILED IN EVERY IMAGE: AWFY Havlak -9.5%, GEOMEAN -2.0% ON THE PI (2026-12-05).** Half
+  of Havlak is collection, and `Nursery`, `VMGc` and `PreciseTrace` ran on Baseline -- no inlining, a call per slot
+  scanned -- because `OptTier` left every `magic.Uninterruptible` class there after one interrupt-path failure
+  (`Bcm2711Platform.irqAck`, 2026-11-27). Nothing about the opt tier is unsafe for the collector: A64Select's
+  uninterruptible mode leaves out the yield polls, the stack check and the trap-based checks as Baseline does. Now
+  `OptTier.COLLECTOR` names those three classes; they are selected in every image, `--opt` or not, and a collector
+  body is inlined only into another collector method. The interrupt path, the scheduler and `onIrq` stay on
+  Baseline (`--opt all` still leaves 379). `Magic.copyWords` is new to the opt tier (`A64Select.COPYW`, consuming
+  copies of its operands like BARRIER, emitted by the shared `Baseline.emitCopyWords`), which is what let
+  `Nursery.forward` in: 100 of the 108 collector methods are installed, 86 calls inlined. `Magic.readLR`
+  (`VMGc.markExact`, ~0.3% of the profile) is left out: its meaning depends on the frame and on inlining.
+  - **A REAL BUG, FOUND BY OptDiff.** An inlined callee body was selected with `uninterruptible` hard-wired false
+    (`OptTier.Leaves.body`), so every loop inlined into the collector got a yieldpoint -- a task switch possible
+    mid-collection with the world stopped. The experiment images carried it, and the probes and the Pi passed: the
+    window is narrow, not closed. Once the collector was in every image, `make test`'s OptDiff compared it and
+    reported 18 RELOCATIONS mismatches (opt called `VMScheduler.yieldpoint`, Baseline did not). An inlined body now
+    takes its caller's mode; OptDiff runs the collector's methods with 0 mismatches.
+  - Pi, Havlak solo, 10 iterations (experiment build): 47.6 -> 41.3 s, minor-only pauses 12.5 -> 9.3 s, full
+    pauses 9.4 -> 7.0 s. AWFY (default build `e3a03d47`), fastest of two vs the promotion-buffer build: Havlak
+    45.6 -> 41.3 s (-9.5%), Storage -3.9%, NBody -4.0%, Json -3.3%, Permute +3.5% and Queens +3.2% inside their
+    earlier spread (3564..3798, 3924..4151 ms); geomean -2.0%; 14/14 both runs; web server up. virt, alternating
+    with the Baseline collector: Havlak 5.88/6.00 -> 4.98/4.96 s, Storage -4%, Json -2%.
+  - `make test` 0 failures, OptDiff 0 mismatches (2,996 methods, the collector's now among them); on virt the 15
+    GC probes 15/15 in each of default, `gcnursery=2`, `gcverify=1` and `--opt all`.
+
 - **COPIES PROMOTE BY BUMPING A BUFFER: AWFY Havlak -13% ON THE PI (2026-12-05).** Profiling Havlak (qprof on
   raspi4b) put ~58% of its benchmark core in `Nursery.forward`, and the Pi's `/gc` page over a solo 10-iteration run
   showed why: half the run is collection. 3.28 GB allocated young, 1.43 GB of it (44%) survives and is copied to
