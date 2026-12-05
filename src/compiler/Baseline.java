@@ -1846,7 +1846,13 @@ public final class Baseline
      */
     private int displayTest(CodeBuffer cb)
     {
-        cb.emit(A64Enc.ldrx(17, 1, ObjectModel.TYPE_DISPLAY_OFFSET));
+        return displayTest(cb, 1);
+    }
+
+    /** {@link #displayTest(CodeBuffer)} with the target Type in {@code t} (not x2, x3, x16 or x17). */
+    private int displayTest(CodeBuffer cb, int t)
+    {
+        cb.emit(A64Enc.ldrx(17, t, ObjectModel.TYPE_DISPLAY_OFFSET));
         slowBranch(cb, A64Enc.cbz(17, 0));                       // target has no display: an interface
         cb.emit(A64Enc.ldrx(2, 16, ObjectModel.TYPE_DISPLAY_OFFSET));
         slowBranch(cb, A64Enc.cbz(2, 0));                        // the object's Type has none
@@ -1856,13 +1862,13 @@ public final class Baseline
         cb.emit(A64Enc.movz(17, (int) (ObjectModel.ARRAY_TYPE_TAG >>> 16), 0));
         cb.emit(A64Enc.cmpReg(3, 17));
         slowBranch(cb, A64Enc.bcond(A64Enc.EQ, 0));              // an array object: covariance, the helper's rules
-        cb.emit(A64Enc.ldrx(17, 1, ObjectModel.TYPE_DEPTH_OFFSET));
+        cb.emit(A64Enc.ldrx(17, t, ObjectModel.TYPE_DEPTH_OFFSET));
         cb.emit(A64Enc.ldrx(3, 16, ObjectModel.TYPE_DEPTH_OFFSET));
         cb.emit(A64Enc.cmpReg(3, 17));
         int lt = cb.emit(A64Enc.bcond(A64Enc.LT, 0));            // shallower than the target
         cb.emit(A64Enc.addRegLsl(2, 2, 17, 3));
         cb.emit(A64Enc.ldrx(2, 2, 0));                           // x2 = display[target.depth]
-        cb.emit(A64Enc.cmpReg(2, 1));
+        cb.emit(A64Enc.cmpReg(2, t));
         return lt;
     }
 
@@ -4472,16 +4478,58 @@ public final class Baseline
     }
 
     /**
-     * {@code aastore} covariant store check: call {@code VM.arrayStoreOk(arr, val)} -> 1 if the value may be
-     * stored (null / raw or Object[] array / assignable), else 0 -> throw ArrayStoreException at {@code pos}.
-     * The operands stay on the stack (spillLive/reloadLive bracket the call), so the store proceeds after.
+     * {@code aastore} covariant store check: {@code VM.arrayStoreOk(arr, val)} -> 1 if the value may be stored
+     * (null / raw or Object[] array / assignable), else 0 -> throw ArrayStoreException at {@code pos}. The
+     * operands stay on the stack (spillLive/reloadLive bracket the call), so the store proceeds after.
+     * Since 2026-12-05 the common answers are inline and only the rest call: a null value; a null array (the
+     * store's own null check throws after); a raw or primitive array; an {@code Object[]} -- the element Type's
+     * display[0] is itself only at Object, the root of every chain; a value whose Type IS the element Type; a
+     * subclass of it by instanceOf's display test. MEASURED (AWFY on QEMU, qprof, 2026-12-04): arrayStoreOk and the
+     * type tests under it were ~24% of Towers (a TowersDisk into a TowersDisk[]) and ~12% of Storage (arrays into
+     * an Object[]). Scratch x16, x17, x2, x3, x4 -- caller-saved, between spillLive and reloadLive as the call.
      */
     private void arrayStoreCheck(CodeBuffer cb, int arrReg, int valReg, int pos)
     {
         cb.emit(A64Enc.movReg(0, arrReg));                       // x0 = array
         cb.emit(A64Enc.movReg(1, valReg));                       // x1 = value
         spillLive(cb);                                           // preserve the operand stack across the call
+        nSlow = 0;
+        int[] fOk = new int[7];
+        int nOk = 0;
+        fOk[nOk++] = cb.emit(A64Enc.cbz(1, 0));                  // null is stored anywhere
+        fOk[nOk++] = cb.emit(A64Enc.cbz(0, 0));                  // null array: the store throws NPE after
+        cb.emit(A64Enc.ldrx(16, 0, ObjectModel.TIB_OFFSET));
+        cb.emit(A64Enc.cmpImm(16, ObjectModel.MAX_RAW_ARRAY_TIB));
+        fOk[nOk++] = cb.emit(A64Enc.bcond(A64Enc.LS, 0));        // a raw array: arrayStoreOk's 1
+        cb.emit(A64Enc.ldrx(16, 16, 0));                         // the array's Type
+        cb.emit(A64Enc.ldrx(4, 16, ObjectModel.ARRAY_TYPE_ELEMENT_OFFSET));   // x4 = the element Type
+        fOk[nOk++] = cb.emit(A64Enc.cbz(4, 0));                  // none: arrayStoreOk's 1
+        cb.emit(A64Enc.ldrx(2, 4, ObjectModel.TYPE_DISPLAY_OFFSET));
+        slowBranch(cb, A64Enc.cbz(2, 0));                        // an interface element
+        cb.emit(A64Enc.ldrx(3, 2, 0));
+        cb.emit(A64Enc.cmpReg(3, 4));
+        fOk[nOk++] = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));        // Object[] holds anything
+        cb.emit(A64Enc.ldrx(16, 1, ObjectModel.TIB_OFFSET));
+        cb.emit(A64Enc.cmpImm(16, ObjectModel.MAX_RAW_ARRAY_TIB));
+        slowBranch(cb, A64Enc.bcond(A64Enc.LS, 0));              // a raw-array value
+        cb.emit(A64Enc.ldrx(16, 16, 0));                         // x16 = the value's Type
+        cb.emit(A64Enc.cmpReg(16, 4));
+        fOk[nOk++] = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));        // exactly the element Type
+        int fShallow = displayTest(cb, 4);
+        fOk[nOk++] = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));        // a subclass of it
+        int fMiss = cb.emit(A64Enc.b(0));                        // a miss: arrayStoreOk decides and owns the throw
+        for (int i = 0; i < nOk; i++)
+        {
+            int off = cb.wordCount() - fOk[i];
+            cb.set(fOk[i], cb.get(fOk[i]) | ((off & 0x7FFFF) << 5));   // cbz and b.cond: imm19 in bits 23..5
+        }
+        cb.emit(A64Enc.movz(0, 1, 0));                           // x0 = 1: may be stored
+        int fDone = cb.emit(A64Enc.b(0));
+        cb.set(fShallow, A64Enc.bcond(A64Enc.LT, cb.wordCount() - fShallow));
+        cb.set(fMiss, A64Enc.b(cb.wordCount() - fMiss));
+        patchSlow(cb);
         symbols.callHelper(cb, Symbols.ARRAY_STORE_OK);          // x0 = 1 (ok) / 0 (throw)
+        cb.set(fDone, A64Enc.b(cb.wordCount() - fDone));
         reloadLive(cb);
         int skip = cb.emit(A64Enc.cbnz(0, 0));                   // ok -> skip the throw
         throwImplicit(cb, pos, Symbols.NEW_ASE, valReg, valReg); // not assignable -> ArrayStoreException(value)

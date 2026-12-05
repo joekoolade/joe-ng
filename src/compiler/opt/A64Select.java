@@ -841,18 +841,62 @@ public final class A64Select
         return c;
     }
 
-    /** Baseline's arrayStoreCheck (aastore, before the null and bounds checks): a value the array's element type
-     *  cannot hold throws ArrayStoreException. */
+    /**
+     * Baseline's arrayStoreCheck (aastore, before the null and bounds checks): a value the array's element type
+     * cannot hold throws ArrayStoreException. Answered inline as Baseline does -- a null value, a null array (the
+     * store's own null check throws), a raw or primitive array, an {@code Object[]} (its element Type's display[0] is
+     * itself), a value whose Type IS the element Type, or a subclass of it by the superclass display -- and
+     * everything else asks {@code VM.arrayStoreOk}, which also owns every failure.
+     */
     private void storeCheck(int arr, int val, Instr x)
     {
         if (!checks)
         {
             return;
         }
+        MBlock from = cur;
+        MBlock arrB = subBlock(from);
+        MBlock tibB = subBlock(arrB);
+        MBlock elemB = subBlock(tibB);
+        MBlock objB = subBlock(elemB);
+        MBlock rootB = subBlock(objB);
+        MBlock vtibB = subBlock(rootB);
+        MBlock vtypeB = subBlock(vtibB);
+        MBlock dispB = subBlock(vtypeB);
+        MBlock slow = subBlock(dispB);
+        MBlock okB = subBlock(slow);
+        moveSuccs(from, okB);
+        condTo(CBZ, new int[] { val }, 0, 0L, from, okB, arrB, x);           // null is stored anywhere
+        cur = arrB;
+        condTo(CBZ, new int[] { arr }, 0, 0L, arrB, okB, tibB, x);           // null array: the store throws NPE
+        cur = tibB;
+        int tib = load(arr, ObjectModel.TIB_OFFSET, x);
+        condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, tibB, okB, elemB, x);
+        cur = elemB;
+        int at = load(tib, 0, x);                            // the array's Type
+        int el = load(at, ObjectModel.ARRAY_TYPE_ELEMENT_OFFSET, x);
+        condTo(CBZ, new int[] { el }, 0, 0L, elemB, okB, objB, x);           // no element Type: arrayStoreOk's 1
+        cur = objB;
+        int edisp = load(el, ObjectModel.TYPE_DISPLAY_OFFSET, x);
+        condTo(CBZ, new int[] { edisp }, 0, 0L, objB, slow, rootB, x);       // an interface element
+        cur = rootB;
+        int root = load(edisp, 0, x);
+        condTo(BCMP, new int[] { root, el }, asm.A64Enc.EQ, 0L, rootB, okB, vtibB, x);   // Object[] holds anything
+        cur = vtibB;
+        int vtib = load(val, ObjectModel.TIB_OFFSET, x);
+        condTo(BCMP, new int[] { vtib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, vtibB, slow, vtypeB, x);
+        cur = vtypeB;
+        int own = load(vtib, 0, x);
+        condTo(BCMP, new int[] { own, el }, asm.A64Enc.EQ, 0L, vtypeB, okB, dispB, x);   // exactly the element Type
+        int ent = displayTest(dispB, own, el, slow, slow, x);
+        condTo(BCMP, new int[] { ent, el }, asm.A64Enc.EQ, 0L, cur, okB, slow, x);
+        cur = slow;
         int ok = temp();
         callInstr(HCALL, ok, new int[] { arr, val }, Symbols.ARRAY_STORE_OK, 0, x);
         MInstr br = emit(CBNZ, -1, new int[] { ok }, x);
         guard(br, Symbols.NEW_ASE, new int[] { val, val }, x.bci);
+        jumpTo(okB, x);
+        cur = okB;
     }
 
     /**

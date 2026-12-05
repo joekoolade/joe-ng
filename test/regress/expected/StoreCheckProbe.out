@@ -1,0 +1,38 @@
+Object[]: 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+A[]: 1 2 1 1 1 1 2 2 2 2 2 2 2 2 2 2
+B[]: 1 2 2 1 1 2 2 2 2 2 2 2 2 2 2 2
+C[]: 1 2 2 2 1 2 2 2 2 2 2 2 2 2 2 2
+E[]: 1 2 2 2 2 1 2 2 2 2 2 2 2 2 2 2
+String[]: 1 2 2 2 2 2 1 2 2 2 2 2 2 2 2 2
+Integer[]: 1 2 2 2 2 2 2 1 2 2 2 2 2 2 2 2
+Number[]: 1 2 2 2 2 2 2 1 2 2 2 2 2 2 2 2
+Runnable[]: 1 2 2 1 1 2 2 2 2 1 2 2 2 2 2 2
+Supplier[]: 1 2 2 2 2 2 2 2 1 2 2 2 2 2 2 2
+Serializable[]: 1 2 2 2 2 2 1 1 2 2 1 1 1 1 1 1
+CharSequence[]: 1 2 2 2 2 2 1 2 2 2 2 2 2 2 2 2
+Comparable[]: 1 2 2 2 2 2 1 1 2 2 2 2 2 2 2 2
+Object[][]: 1 2 2 2 2 2 2 2 2 2 1 1 1 2 1 1
+A[][]: 1 2 2 2 2 2 2 2 2 2 2 1 1 2 2 2
+int[][]: 1 2 2 2 2 2 2 2 2 2 2 2 2 1 2 2
+Cloneable[]: 1 2 2 2 2 2 2 2 2 2 1 1 1 1 1 1
+null array 4 4
+A[] as C[]: 12212
+hot e1191740bd16f8b7
+null into C[]: stored
+Object into C[]: ASE: java.lang.Object
+A into C[]: ASE: StoreCheckProbe$A
+B into C[]: ASE: StoreCheckProbe$B
+C into C[]: stored
+E into C[]: ASE: StoreCheckProbe$E
+String into C[]: ASE: java.lang.String
+Integer into C[]: ASE: java.lang.Integer
+lambda into C[]: ASE: <lambda>
+anon into C[]: ASE: StoreCheckProbe$1
+Object[] into C[]: ASE: [Ljava.lang.Object;
+A[] into C[]: ASE: [LStoreCheckProbe$A;
+C[] into C[]: ASE: [LStoreCheckProbe$C;
+int[] into C[]: ASE: [I
+String[] into C[]: ASE: [Ljava.lang.String;
+int[][] into C[]: ASE: [[I
+into int[][]: ASE: [J
+into Runnable[]: ASE: <lambda>
