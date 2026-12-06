@@ -155,6 +155,9 @@ public interface Symbols
     /** A {@code new}'s nursery fast path (Baseline.lowerNew): x0 = the rounded size in, the block or 0 out; clobbers
      *  only x1..x8, x16, x17. Generated at run time (vm/AllocStub), not a Java method; see {@link #fastAlloc}. */
     int ALLOC_FAST = 74;        // vm.AllocStub.addr (generated on first use)
+    /** {@link #ALLOC_FAST} for {@code newarray}/{@code anewarray}: x0 = the length (checked non-negative), x1 = the
+     *  element size; the array (element-size word, length, zeroed) or 0 out; the same clobbers. */
+    int ALLOC_FAST_ARRAY = 75;  // vm.AllocStub.arrayAddr (generated with ALLOC_FAST)
     /** The largest block {@link #ALLOC_FAST} takes: one nursery card (vm.Nursery.CARD_SHIFT = 12), so a block
      *  spans at most one card start and the stub's crossing-map update is a single store. */
     int ALLOC_FAST_MAX = 4096;

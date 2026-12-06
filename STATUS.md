@@ -4,6 +4,24 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **ARRAYS TAKE THE NURSERY STUB TOO: AWFY STORAGE -36.5%, JSON -15.4%, GEOMEAN -6.7% ON THE PI (2026-12-05).** The
+  allocation stub (#697, next card) covered `new` and lambdas; Storage allocates arrays (13.7 M objects, 54 M arrays
+  on virt), so it had not moved. `vm/AllocStub` now builds two entries in one pinned buffer around one bump body:
+  `Symbols.ALLOC_FAST_ARRAY` takes x0 = the length and x1 = the element size, computes `ARRAY_BASE + length * size`
+  rounded to 8, declines anything over `ALLOC_FAST_MAX` (4 KB) -- or a length that is not a canonical non-negative int,
+  which compares as huge -- before masking, and after the zeroing stores `Heap.arrayAs`'s header (the element size in
+  the TIB word, then the length). Baseline `newarray`/`anewarray` go through `Baseline.allocArray` (the stub, then on
+  0 the spilled `Heap.allocArray` call, the array ending in the length's operand register on both arms); the opt tier's
+  `newArray` uses `ALLOCF`, which now carries the stub entry in `aux`. `AllocStub.enabled` also requires
+  `HeapShadow.sites == 0`: `gcheap=2` adds a site word to every array, which only `Heap.allocArray` writes.
+  - virt, stub on vs `fastalloc=0` on one image: Storage 3.24 -> 1.73 s, Json 5.29 -> 4.27 s, Havlak 5.15 -> 3.77 s,
+    List 1.67 -> 1.68 s.
+  - Pi (`4af17de3`), fastest of two vs #697: Storage 21.7 -> 13.8 s (-36.5%), Json 41.0 -> 34.7 s (-15.4%),
+    DeltaBlue -6.4%, CD -6.3%, Havlak -6.0%, Richards -4.0%; nothing slower than +1.1% (Queens); geomean -6.7%, and
+    -10.1% against the build before #697; the whole suite 198 -> 187 -> 169 s; 14/14 both runs; web server up.
+  - `make test` 0 failures, OptDiff 0 mismatches; on virt 36 probes (the 28 of #697 and 8 array probes) 36/36 in each
+    of default, `gcmaps=2`, `optjit=1` and `gcnursery=2`.
+
 - **COMPILED `new` BUMPS THE NURSERY THROUGH A STUB: AWFY GEOMEAN -3.6% ON THE PI, CD -11.5%, HAVLAK -11.1% (2026-12-05).**
   Profiling Json on raspi4b put 21% of its benchmark core in the allocation calls (`Heap.alloc` -> `allocAs` ->
   `Nursery.alloc`: IRQ save/mask, four flag checks, the gap loop, a zeroing loop, a per-object counter), on top of the
