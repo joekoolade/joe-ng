@@ -2879,6 +2879,19 @@ public final class VM
             VM.printDec(t);
             Uart.putc(0x0A);
         }
+        DataReference oid = Heap.allocData(16);
+        int oidn = manifestValue(conf, flen, Magic.bytes("optinlinedepth"), oid.toAddress(), 8);
+        if (oidn > 0)
+        {
+            int c = oid.toAddress().loadUnsignedByte();
+            if (c >= 0x31 && c <= 0x39)
+            {
+                BoardCallees.maxDepth = c - 0x30;         // optinlinedepth=<1..9>: inlining levels (1: callees only)
+                Uart.write(Magic.bytes("optinlinedepth "));
+                VM.printDec(BoardCallees.maxDepth);
+                Uart.putc(0x0A);
+            }
+        }
         DataReference op = Heap.allocData(16);
         int opn = manifestValue(conf, flen, Magic.bytes("optprof"), op.toAddress(), 8);
         if (opn > 0 && op.loadUnsignedByte() == 0x30)

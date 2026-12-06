@@ -96,10 +96,31 @@ final class BoardCallees implements CalleeBodies
 
     BoardCallees(long callerCode, Symbols syms)
     {
+        this(callerCode, syms, 0);
+    }
+
+    /** {@code depth}: 0 for the method being compiled, 1 for a callee's own calls, and so on ({@link #MAX_DEPTH}). */
+    private BoardCallees(long callerCode, Symbols syms, int depth)
+    {
         this.callerCode = callerCode;
         this.syms = syms;
         this.bciShift = OptJit.osrShift;
+        this.depth = depth;
     }
+
+    /**
+     * Inlining levels: a callee's own calls are offered too, down to this depth (HotSpot's {@code MaxInlineLevel} is
+     * 15, bounded by size; the board's budget is a compile under the loader lock). MEASURED (Json on the Pi, board
+     * profiler, 2026-12-06): with one level, {@code String.equals} inlined into the parser but its call to
+     * {@code StringLatin1.equals} stayed a call -- and both were ~18% of the benchmark's core. {@code optinlinedepth=}
+     * in {@code /etc/init} sets it (1: the old single level).
+     */
+    static int maxDepth = 3;
+
+    static int nestedInlined;     // callee bodies inlined INTO a callee (depth >= 1)
+
+    /** This instance's level: nonzero is a callee's own calls, where nothing is speculated (see {@link #speculate}). */
+    private final int depth;
 
     public MFunc leafBody(int cp, boolean hasReceiver)
     {
@@ -118,6 +139,10 @@ final class BoardCallees implements CalleeBodies
 
     public boolean speculate(int bci)
     {
+        if (depth > 0)
+        {
+            return false;                               // a callee's bci is not the profiled method's: no guesses
+        }
         return Deopt.speculate(callerCode, bci - bciShift);         // O5-2 D2: not where a guard kept trapping
     }
 
@@ -132,7 +157,7 @@ final class BoardCallees implements CalleeBodies
     public MFunc receiverBody(int cp, int bci)
     {
         guardTib = 0L;
-        if (!guarded || !foreign || !Loader.optRecompile)
+        if (depth > 0 || !guarded || !foreign || !Loader.optRecompile)
         {
             return null;
         }
@@ -171,7 +196,7 @@ final class BoardCallees implements CalleeBodies
     public MFunc chaBody(int cp)
     {
         chaDepIndex = -1;
-        if (!cha || !foreign || !Loader.optRecompile)
+        if (depth > 0 || !cha || !foreign || !Loader.optRecompile)
         {
             return null;
         }
@@ -550,6 +575,14 @@ final class BoardCallees implements CalleeBodies
             {
                 return null;
             }
+            if (depth + 1 < maxDepth)
+            {
+                // The callee's own calls, while ITS class context is current (its pool names them); their sites hang
+                // under this one when the Inliner splices g into the caller.
+                int before = inlined;
+                compiler.opt.Inliner.run(g, new BoardCallees(f.code, syms, depth + 1));
+                nestedInlined += inlined - before;
+            }
             if (sel.nonLeaf && Loader.gView.base.toAddress().plus(nameOff + 2).loadUnsignedByte() == 0x3C)
             {
                 return null;                            // a constructor that calls (see the class comment)
@@ -640,7 +673,17 @@ final class BoardCallees implements CalleeBodies
             {
                 if (poolOp(blk.code[i].op))
                 {
-                    blk.code[i].pool = pool;
+                    if (blk.code[i].pool instanceof ForeignPool inner && pool instanceof ForeignPool outer)
+                    {
+                        if (inner != outer)
+                        {
+                            inner.reparent(outer);              // a nested callee's: still its own class's pool
+                        }
+                    }
+                    else
+                    {
+                        blk.code[i].pool = pool;
+                    }
                 }
                 i += 1;
             }
