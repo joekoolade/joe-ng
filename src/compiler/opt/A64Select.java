@@ -972,6 +972,48 @@ public final class A64Select
     }
 
     /**
+     * Baseline's image-writer checkcast ({@code Baseline.imageCheckCast}): null, the exact Type or a subclass by the
+     * display leave the object; anything else calls {@link Symbols#CHECK_CAST}, which returns it (or halts). Two arms
+     * define {@code d}, as {@link #instanceOf}'s do.
+     */
+    private void imageCheckCast(Instr x, int d)
+    {
+        int obj = v(x.in[0]);
+        int ty = temp();
+        MInstr ta = emit(TYPEADDR, ty, null, x);
+        ta.aux = (int) x.aux;
+        MBlock from = cur;
+        MBlock tibB = subBlock(from);
+        MBlock typeB = subBlock(tibB);
+        MBlock resB = subBlock(typeB);
+        MBlock dispB = subBlock(resB);
+        MBlock hold = subBlock(dispB);
+        MBlock slow = subBlock(hold);
+        MBlock join = subBlock(slow);
+        moveSuccs(from, join);
+        condTo(CBZ, new int[] { obj }, 0, 0L, from, hold, tibB, x);          // null casts to anything
+        cur = tibB;
+        int tib = load(obj, ObjectModel.TIB_OFFSET, x);
+        condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, tibB, slow, typeB, x);
+        cur = typeB;
+        int own = load(tib, 0, x);                           // TIB -> Type
+        condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, hold, resB, x);   // the exact Type holds
+        cur = resB;
+        condTo(CBZ, new int[] { ty }, 0, 0L, resB, slow, dispB, x);          // unresolved: the helper trusts it
+        int ent = displayTest(dispB, own, ty, slow, slow, x);
+        condTo(BCMP, new int[] { ent, ty }, asm.A64Enc.EQ, 0L, cur, hold, slow, x);
+        cur = hold;
+        MInstr m = MInstr.move(d, obj);
+        m.bci = x.bci;
+        cur.add(m);
+        jumpTo(join, x);
+        cur = slow;
+        callInstr(HCALL, d, new int[] { obj, ty }, Symbols.CHECK_CAST, 0, x);
+        jumpTo(join, x);
+        cur = join;
+    }
+
+    /**
      * Baseline's inline {@code instanceof} (see {@code Baseline.instanceOf}): null is 0, the object's own Type IS the
      * target is 1, and for a target and a non-array object that both carry a superclass display the answer is
      * {@code depth >= target.depth && display[target.depth] == target}; a raw array, an unresolved target, an
@@ -1635,13 +1677,9 @@ public final class A64Select
         {
             instanceOf(x, d);
         }
-        else if (op == Op.CHECKCAST || op == Op.INSTANCEOF)
+        else if (op == Op.CHECKCAST)
         {
-            int ty = temp();
-            MInstr ta = emit(TYPEADDR, ty, null, x);
-            ta.aux = (int) x.aux;
-            callInstr(HCALL, d, new int[] { v(x.in[0]), ty }, op == Op.CHECKCAST ? Symbols.CHECK_CAST
-                      : Symbols.INSTANCE_OF, 0, x);
+            imageCheckCast(x, d);
         }
         else if (op == Op.LDC)
         {

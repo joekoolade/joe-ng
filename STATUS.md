@@ -4,6 +4,19 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **IMAGE CODE'S CHECKCAST ANSWERS INLINE: AWFY JSON -22.1% ON THE PI (2026-12-06).** The board profiler put the
+  type-check slow paths (`VM.checkCast`/`instanceOf`/`typeAssignable`/`isArrayType`) at ~23% of Json's core, every one
+  under image-baked `String.equals`: its `instanceof String aString` is an instanceof AND a checkcast, and code the
+  image writer compiles (`implicitChecks` false) made every checkcast the `CHECK_CAST` call -- only the metal path had
+  the inline tests. `Baseline.imageCheckCast` gives it the metal path's hits -- null, the exact Type, a subclass by the
+  superclass display -- leaving the objref, and calls `VM.checkCast` (which returns it or halts) for the rest; no
+  throw path is added. The opt tier's non-checking checkcast (`A64Select.imageCheckCast`) mirrors it, so OptDiff's
+  two tiers make the same calls (one `TYPEADDR`: a second one is a second relocation, which OptDiff also compares).
+  - Pi (build ee5e34b3), two runs each vs #701's: Json -22.1%, CD -3.6%, the rest within noise; suite 150 -> 144 s,
+    geomean -1.5%.
+  - `make test` 0 failures, OptDiff 0 mismatches; virt probes 13/13 (with ArrayCovarianceProbe, RepeatableProbe,
+    DefaultFrameProbe).
+
 - **THE ALLOCATION STUB RESTARTS INSTEAD OF MASKING IRQs: AWFY GEOMEAN -7.0% ON THE PI (2026-12-06).** The board
   profiler put the stub at 16.6% of Json's core, the hottest single item: it read DAIF, masked IRQs and restored them
   on every allocation. `vm/AllocStub` is now a restartable sequence (Bershad's restartable atomic sequences, Linux's

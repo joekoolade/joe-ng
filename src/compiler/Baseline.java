@@ -1728,14 +1728,14 @@ public final class Baseline
      * the handler search would begin one frame too deep; throwing here puts the casting method's pc/sp in
      * front of the unwinder, exactly as the null/bounds/aastore checks already do.
      *
-     * <p>The image writer keeps the old {@link Symbols#CHECK_CAST} call: its code is check-free by design
-     * (see {@link Symbols#implicitChecks}), and adding a throw path would perturb the self-hosting fixpoint.
+     * <p>The image writer keeps the {@link Symbols#CHECK_CAST} helper ({@link #imageCheckCast}): its code is check-free
+     * by design (see {@link Symbols#implicitChecks}), and adding a throw path would perturb the self-hosting fixpoint.
      */
     private void checkCast(CodeBuffer cb, int classIndex, int pos)
     {
         if (!symbols.implicitChecks())
         {
-            typeCheck(cb, classIndex, Symbols.CHECK_CAST);
+            imageCheckCast(cb, classIndex);
             return;
         }
         int t = pushReg();
@@ -1786,6 +1786,45 @@ public final class Baseline
         symbols.type(cb, 16, classIndex);                        // x16 = target Type again (the call clobbered t)
         throwImplicit(cb, pos, Symbols.NEW_CCE, obj, 16);        // ClassCastException(objref, target)
         cb.set(skip, A64Enc.cbnz(0, cb.wordCount() - skip));
+    }
+
+    /**
+     * The image writer's {@code checkcast}: the metal path's inline hits -- null, the exact Type, a subclass by the
+     * superclass display -- leave the objref as it is; everything else calls {@link Symbols#CHECK_CAST}, which returns
+     * the objref (or halts) as before, so no throw path is added. MEASURED (Json on the Pi, board profiler,
+     * 2026-12-06): image-baked {@code String.equals}' pattern {@code instanceof String s} is an instanceof AND a
+     * checkcast, and with every checkcast a call, VM.checkCast/instanceOf/typeAssignable/isArrayType were ~23% of the
+     * benchmark's core. Scratch x16, x17, x2, x3, between spillLive and reloadLive as the call would clobber them.
+     */
+    private void imageCheckCast(CodeBuffer cb, int classIndex)
+    {
+        int t = pushReg();
+        symbols.type(cb, t, classIndex);                         // t = target Type addr
+        popReg();
+        cb.emit(A64Enc.movReg(0, opSlot(sp - 1)));               // x0 = objref: the result on every path
+        cb.emit(A64Enc.movReg(1, t));                            // x1 = target Type
+        spillLive(cb);
+        nSlow = 0;
+        int fNull = cb.emit(A64Enc.cbz(0, 0));                   // null casts to anything
+        cb.emit(A64Enc.ldrx(16, 0, ObjectModel.TIB_OFFSET));     // x16 = TIB
+        cb.emit(A64Enc.cmpImm(16, ObjectModel.MAX_RAW_ARRAY_TIB));
+        slowBranch(cb, A64Enc.bcond(A64Enc.LS, 0));              // a raw array: no Type to compare
+        cb.emit(A64Enc.ldrx(16, 16, 0));                         // x16 = TIB -> Type
+        cb.emit(A64Enc.cmpReg(16, 1));
+        int fExact = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));        // the exact Type: holds
+        slowBranch(cb, A64Enc.cbz(1, 0));                        // unresolved target: VM.checkCast trusts the verifier
+        int fShallow = displayTest(cb);
+        int fSub = cb.emit(A64Enc.bcond(A64Enc.EQ, 0));          // display[target.depth] == target: holds
+        cb.set(fShallow, A64Enc.bcond(A64Enc.LT, cb.wordCount() - fShallow));
+        patchSlow(cb);                                           // a miss, or anything the test cannot decide
+        symbols.callHelper(cb, Symbols.CHECK_CAST);              // x0 = objref (it halts on a failure)
+        cb.set(fNull, A64Enc.cbz(0, cb.wordCount() - fNull));
+        cb.set(fExact, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - fExact));
+        cb.set(fSub, A64Enc.bcond(A64Enc.EQ, cb.wordCount() - fSub));
+        reloadLive(cb);
+        popReg();                                                // the objref
+        int r = pushReg();
+        cb.emit(A64Enc.movReg(r, 0));
     }
 
     /**
@@ -1893,13 +1932,6 @@ public final class Baseline
             cb.set(slowAt[i], slowWord[i] | ((off & 0x7FFFF) << 5));
         }
         nSlow = 0;
-    }
-
-    private void typeCheck(CodeBuffer cb, int classIndex, int helper)
-    {
-        int r = pushReg();                                       // objref stays below; push targetType addr
-        symbols.type(cb, r, classIndex);
-        emitCall(cb, 2, true, false, SYM_HELPER, helper);        // (objref, targetType) -> result
     }
 
     // ----- object fields (8-byte slots; see objectmodel.ObjectModel) --------
