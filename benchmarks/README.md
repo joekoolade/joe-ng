@@ -25,6 +25,36 @@ javac -cp classes -d classes benchmarks/AwfyAll.java
 jar --create --file benchmarks/awfy.jar --main-class AwfyAll -C classes .
 ```
 
+### Current (2026-12-05, main `9ca13b9`, virt HVF 4 cores vs HotSpot 26.0.1 on the same Mac, 10 iterations)
+
+Wall time for 10 iterations (`== AWFY DONE <name> wall`), HotSpot's warm-up included, one run each. joe-ng runs its
+default tiers: Baseline, with hot methods moved to the optimizing tier by the hotness counters.
+
+| Benchmark  | joe-ng ms | HotSpot ms | ratio | 2026-12-03 |
+|------------|----------:|-----------:|------:|-----------:|
+| Storage    |     1,701 |        723 |  2.4x |       8.5x |
+| DeltaBlue  |       623 |        238 |  2.6x |       4.0x |
+| Permute    |       567 |        172 |  3.3x |       3.3x |
+| Sieve      |     1,012 |        300 |  3.4x |       3.4x |
+| Richards   |     2,458 |        637 |  3.9x |       3.6x |
+| Queens     |       584 |        108 |  5.4x |       5.2x |
+| Mandelbrot |     1,982 |        349 |  5.7x |       5.7x |
+| CD         |     1,742 |        296 |  5.9x |       7.4x |
+| Towers     |       916 |        156 |  5.9x |      10.7x |
+| Bounce     |       814 |        108 |  7.5x |       7.5x |
+| Havlak     |     3,755 |        473 |  7.9x |      10.0x |
+| Json       |     4,540 |        539 |  8.4x |      14.3x |
+| List       |     1,669 |        185 |  9.0x |       9.2x |
+| NBody      |     1,255 |        136 |  9.2x |        94x |
+
+Geometric mean ~5.2x (7.8x on 2026-12-03). What moved it, all in STATUS.md: `Math.sqrt` as one `FSQRT` (NBody),
+inline `instanceof` and array store checks (Towers), the promotion buffer and the opt-compiled collector (Havlak),
+and the nursery allocation stubs for objects, lambdas and arrays (Storage, Json, CD, DeltaBlue). Permute, Sieve,
+Richards, Queens, Mandelbrot and Bounce are compiled-code speed and have barely moved.
+
+On the Pi 4 the same build runs the suite in 169 s (fastest of two, `4af17de3`); there is no OpenJDK-on-a-Pi
+measurement to set beside it, and none published that we could find (2026-12-05).
+
 ### First run (2026-12-03, baseline tier, virt HVF 4 cores vs HotSpot 26.0.1 on the same Mac, 10 iterations)
 
 | Benchmark  | joe-ng ms | HotSpot ms | ratio |

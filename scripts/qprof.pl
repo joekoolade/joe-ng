@@ -64,10 +64,17 @@ sub name
     return undef;
 }
 
+# The JIT code arena (Heap.CODE_BASE..CODE_LIMIT): a pc there is recorded as @<hex>, which qprof-tally.pl names from
+# the `codemap` lines a codemap=1 boot prints before main's return (vm/CodeMap).
+my ($arenaLo, $arenaHi) = (0x4000000, 0x6000000);
+
 sub label
 {
     my $pc = shift;
-    return name($pc) // ($pc >= 0x2000000 ? "<arena>" : "<unnamed>");
+    my $n = name($pc);
+    return $n if defined $n;
+    return sprintf("\@%x", $pc) if $pc >= $arenaLo && $pc < $arenaHi;
+    return $pc >= 0x2000000 ? "<arena>" : "<unnamed>";
 }
 
 sub idle
@@ -121,6 +128,11 @@ if ($spid == 0)
             for my $w ($cmd->("xp /256gx 0x$sp") =~ /0x([0-9a-f]{16})/g)
             {
                 my $v = hex($w);
+                if ($v >= $arenaLo && $v < $arenaHi && ($v & 3) == 0)
+                {
+                    push @chain, sprintf("\@%x", $v - 4);   # a JIT return address, named by the tally
+                    next;
+                }
                 next if $v < $codeLo || $v >= $codeHi;
                 my $n = name($v - 4);
                 push @chain, $n if defined $n;

@@ -31,11 +31,54 @@ $top //= 25;
 my (%leaf, %incl, %caller, %pair);
 my $n = 0;
 my $nLeafRe = 0;
+
+# JIT code: qprof.pl records an arena address as @<hex>; a codemap=1 boot's `codemap <start> <end> <tier> <name>`
+# lines (vm/CodeMap) name it "<name> [B|O|C|S]". Without them, or for a pc no line covers, it stays <arena>.
+my @cm;
+if (open(my $lg, "<", "$dir/log.txt"))
+{
+    while (<$lg>)
+    {
+        push @cm, [hex($1), hex($2), "$4 [$3]"] if /codemap 0x([0-9A-Fa-f]+) 0x([0-9A-Fa-f]+) ([BOCS]) (.+)\s*$/;
+    }
+}
+@cm = sort { $a->[0] <=> $b->[0] } @cm;
+printf "codemap: %d JIT bodies named\n", scalar(@cm) if @cm;
+my %jit;
+
+sub jit
+{
+    my $tok = shift;
+    return $tok unless $tok =~ /^\@([0-9a-f]+)$/;
+    return $jit{$tok} if exists $jit{$tok};
+    my $pc = hex($1);
+    my ($lo, $hi, $best) = (0, $#cm, undef);
+    while ($lo <= $hi)
+    {
+        my $m = int(($lo + $hi) / 2);
+        if ($cm[$m][0] <= $pc)
+        {
+            $best = $m;
+            $lo = $m + 1;
+        }
+        else
+        {
+            $hi = $m - 1;
+        }
+    }
+    my $name = defined $best && $pc < $cm[$best][1] ? $cm[$best][2] : "<arena>";
+    $jit{$tok} = $name;
+    return $name;
+}
+
 open(my $f, "<", "$dir/stacks.txt") or die "$dir/stacks.txt: $!";
 while (<$f>)
 {
     chomp;
-    my ($head, $pc, $lr, $chain) = split / \| /, $_, 4;
+    my ($head, $pc0, $lr0, $chain0) = split / \| /, $_, 4;
+    my $pc = jit($pc0);
+    my $lr = jit($lr0);
+    my $chain = join(" ; ", map { jit($_) } split(/ ; /, $chain0 // ""));
     my ($t) = split / /, $head;
     next if $t < $from || $t > $to;
     $n += 1;

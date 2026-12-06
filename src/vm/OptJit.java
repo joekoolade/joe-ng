@@ -392,6 +392,40 @@ final class OptJit
         return nCells;
     }
 
+    /** Cells allocated (CodeMap: {@link #cellBody} and {@link #cellBaseline} for k below this). */
+    static int cellCount()
+    {
+        return nCells;
+    }
+
+    /** Cell {@code k}'s body word: the counted Baseline body, or the optimizing body with bit 0 set once recompiled. */
+    static long cellBody(int k)
+    {
+        return cells.toAddress().plus((long) k * CELL_BYTES).plus(24L).loadLong();
+    }
+
+    /** Cell {@code k}'s Baseline body once it has been recompiled, else 0. */
+    static long cellBaseline(int k)
+    {
+        return cells.toAddress().plus((long) k * CELL_BYTES).plus(CELL_BASELINE).loadLong();
+    }
+
+    /** Cells whose body has been recompiled by the optimizing tier. */
+    static int recompiledCells()
+    {
+        int n = 0;
+        int k = 0;
+        while (k < nCells)
+        {
+            if ((cellBody(k) & 1L) != 0L)
+            {
+                n += 1;
+            }
+            k += 1;
+        }
+        return n;
+    }
+
     /** The counted Baseline body of {@code cell} is installed at {@code body}. */
     static void setBody(long cell, long body)
     {
