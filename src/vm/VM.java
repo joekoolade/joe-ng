@@ -2879,6 +2879,12 @@ public final class VM
             VM.printDec(t);
             Uart.putc(0x0A);
         }
+        DataReference ocl = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("optcold"), ocl.toAddress(), 8) > 0 && ocl.loadUnsignedByte() == 0x31)
+        {
+            compiler.opt.OptCompiler.coldLayout = true;   // optcold=1: throw blocks out of the hot path (ColdLayout)
+            Uart.write(Magic.bytes("optcold on\n"));
+        }
         DataReference odp = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("optdump"), odp.toAddress(), 8) > 0 && odp.loadUnsignedByte() == 0x31)
         {
