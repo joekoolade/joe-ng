@@ -154,6 +154,12 @@ public final class VMStats
         i = put(arr, len, i, Prof.dropped);
         i = put(arr, len, i, Prof.cap);
         i = put(arr, len, i, (long) Prof.on);
+        int k = 0;
+        while (k < 4 * Pmu.N)
+        {
+            i = put(arr, len, i, Pmu.sum == null ? 0L : Pmu.sum[k]);   // per core: cycles, instr, L1I, mispredicts, iTLB
+            k += 1;
+        }
         return (long) i;
     }
 

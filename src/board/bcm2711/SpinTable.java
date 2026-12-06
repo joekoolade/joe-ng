@@ -56,6 +56,10 @@ public final class SpinTable
         stub.plus(w * 4L).store(A64Enc.msr(A64Enc.SCTLR_EL1, 3));   w += 1;   // EL1 SCTLR (MMU off, RES1)
         stub.plus(w * 4L).store(A64Enc.movz(3, 0x8000, 1));         w += 1;
         stub.plus(w * 4L).store(A64Enc.msr(A64Enc.HCR_EL2, 3));     w += 1;   // HCR_EL2.RW = 1
+        stub.plus(w * 4L).store(A64Enc.mrs(3, A64Enc.PMCR_EL0));      w += 1;
+        stub.plus(w * 4L).store(A64Enc.lsrImm(3, 3, 11));            w += 1;
+        stub.plus(w * 4L).store(A64Enc.andLowBits(3, 3, 5));         w += 1;   // x3 = PMCR_EL0.N
+        stub.plus(w * 4L).store(A64Enc.msr(A64Enc.MDCR_EL2, 3));     w += 1;   // every counter to EL1 (vm.Pmu)
         stub.plus(w * 4L).store(A64Enc.movz(3, 0x33FF, 0));         w += 1;
         stub.plus(w * 4L).store(A64Enc.msr(A64Enc.CPTR_EL2, 3));    w += 1;   // don't trap FP to EL2
         // ... NOR to EL1: CPACR_EL1.FPEN = 0b11, as the boot core sets it (EmitBoot, VM.boot). Its reset value traps

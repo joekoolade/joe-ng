@@ -384,7 +384,7 @@ public final class MetalStats
      *  0 stops it, 2 does neither; answers {samples, dropped, per-core capacity, on}. */
     public static long[] prof(long command, long perCore)
     {
-        long[] v = new long[4];
+        long[] v = new long[24];
         v[0] = command;
         v[1] = perCore;
         fill0(5, v);

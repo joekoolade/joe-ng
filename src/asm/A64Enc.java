@@ -650,6 +650,24 @@ public final class A64Enc
     public static final int CPTR_EL2    = sysReg(3, 4,  1, 1, 2);
     public static final int CNTHCTL_EL2 = sysReg(3, 4, 14, 1, 0);
     public static final int CNTVOFF_EL2 = sysReg(3, 4, 14, 0, 3);
+    public static final int MDCR_EL2    = sysReg(3, 4,  1, 1, 1);   // HPMN: event counters EL1/EL0 may use; TPM traps
+    // The performance monitors (ARM ARM D13; Cortex-A72 TRM ch. 11): control, enable, cycle counter, filter
+    public static final int PMCR_EL0       = sysReg(3, 3,  9, 12, 0);
+    public static final int PMCNTENSET_EL0 = sysReg(3, 3,  9, 12, 1);
+    public static final int PMCCNTR_EL0    = sysReg(3, 3,  9, 13, 0);
+    public static final int PMCCFILTR_EL0  = sysReg(3, 3, 14, 15, 7);
+
+    /** {@code PMEVTYPERn_EL0}: event counter {@code n}'s event (S3_3_C14_C(12 + n/8)_(n%8)). */
+    public static int pmevtyper(int n)
+    {
+        return sysReg(3, 3, 14, 12 + (n >> 3), n & 7);
+    }
+
+    /** {@code PMEVCNTRn_EL0}: event counter {@code n} (S3_3_C14_C(8 + n/8)_(n%8)). */
+    public static int pmevcntr(int n)
+    {
+        return sysReg(3, 3, 14, 8 + (n >> 3), n & 7);
+    }
     public static final int SCTLR_EL1   = sysReg(3, 0,  1, 0, 0);
     public static final int CPACR_EL1   = sysReg(3, 0,  1, 0, 2);
     public static final int MAIR_EL1    = sysReg(3, 0, 10, 2, 0);   // memory attribute indirection
