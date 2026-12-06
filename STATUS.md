@@ -4,6 +4,20 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE IMAGE IS BAKED OPTIMIZED BY DEFAULT (`OPT ?= all`); `optinlinemax=` (2026-12-06).** Image-baked java.base
+  methods carry no hotness counter (`Symbols.counterCell` is 0 in the writer), so the board's tier never recompiles
+  them: on the Pi, image `String.equals` + `StringLatin1.equals` were ~17% of Json's core after #702. The writer's
+  optimizing tier (`make image OPT=all`) existed but no push used it. The Makefile now defaults to `OPT ?= all`;
+  `OPT=` builds the all-Baseline image.
+  - Pi (build 719ef8df), two runs each vs #702's: Json -9.9%, NBody -4.0%, CD -3.6%, Storage -3.4%; Towers +4.8%,
+    Havlak +2.7%; the define of the suite's 93 classes 1150 -> 923 ms (-20%); suite 144 -> 141 s, geomean -1.2%.
+  - Board profile of Json on it: `String.equals` 13.2% and `StringLatin1.equals` 8.1% remain -- optimized now, but
+    out-of-line calls made on 1-char strings, which needs nested inlining on the board or an intrinsic.
+  - Also: `optinlinemax=<bytes>` in `/etc/init` sets the board inliner's callee cap (`BoardCallees.inlineMax`, default
+    35). At 100, inlined callees 57 -> 110 and compile time 3x on virt Json, with no time change (35/64/100): String
+    .equals inlines, but its own call to StringLatin1.equals does not (no nested inlining). Kept as a knob.
+  - Virt probes 13/13 with `--opt all` (this code, flag at its default).
+
 - **IMAGE CODE'S CHECKCAST ANSWERS INLINE: AWFY JSON -22.1% ON THE PI (2026-12-06).** The board profiler put the
   type-check slow paths (`VM.checkCast`/`instanceOf`/`typeAssignable`/`isArrayType`) at ~23% of Json's core, every one
   under image-baked `String.equals`: its `instanceof String aString` is an instanceof AND a checkcast, and code the

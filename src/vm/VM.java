@@ -2859,6 +2859,26 @@ public final class VM
             BoardCallees.foreignPool = false;             // O4-3c: optinline=2, other-class callees only when poolless
             Uart.write(Magic.bytes("optinline no foreign pools\n"));
         }
+        DataReference om = Heap.allocData(16);
+        int omn = manifestValue(conf, flen, Magic.bytes("optinlinemax"), om.toAddress(), 8);
+        if (omn > 0)
+        {
+            int t = 0;                                    // optinlinemax=<bytes>: the inliner's callee cap
+            int k = 0;
+            while (k < omn)
+            {
+                int c = om.toAddress().plus(k).loadUnsignedByte();
+                if (c >= 0x30 && c <= 0x39)
+                {
+                    t = t * 10 + (c - 0x30);
+                }
+                k += 1;
+            }
+            BoardCallees.inlineMax = t;
+            Uart.write(Magic.bytes("optinlinemax "));
+            VM.printDec(t);
+            Uart.putc(0x0A);
+        }
         DataReference op = Heap.allocData(16);
         int opn = manifestValue(conf, flen, Magic.bytes("optprof"), op.toAddress(), 8);
         if (opn > 0 && op.loadUnsignedByte() == 0x30)

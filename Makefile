@@ -20,9 +20,12 @@ OUT     := out
 IMG     := kernel8.img
 # `make image IMAGE_INIT=<file>` bakes <file> as /etc/init in place of ramfs/etc/init (scripts/push.sh does).
 IMAGE_INIT ?=
-# `make image OPT=all` (or a comma list of method keys / owner.* / pkg/** globs) selects methods for the optimizing
-# tier (PLAN.md "The optimizing compiler"); methods carrying @magic.Optimize are selected with no flag.
-OPT ?=
+# `make image OPT=<spec>` (all, or a comma list of method keys / owner.* / pkg/** globs) selects image methods for the
+# optimizing tier (PLAN.md "The optimizing compiler"); methods carrying @magic.Optimize are selected with no flag.
+# Default all (2026-12-06): image-baked java.base -- String.equals, StringLatin1.equals -- has no hotness counter, so
+# the board never recompiles it; baking it optimized took AWFY Json -9.9% and the define -20% on the Pi.
+# `OPT=` (empty) builds the all-Baseline image.
+OPT ?= all
 # Host tools + host-side unit tests. JDK test programs under test/jdk are GUEST programs (compiled against the
 # java.base overlay by the `jdktests` target), not host code, so exclude them here; test/realjdk is guest code
 # too (compiled by `jdktests` against the real java.base).
