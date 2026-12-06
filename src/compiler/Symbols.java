@@ -247,6 +247,16 @@ public interface Symbols
     /** Load into {@code reg} the Type address of the class at {@code classCp}. */
     void type(CodeBuffer cb, int reg, int classCp);
 
+    /**
+     * Whether every instance of the class at {@code classCp} carries exactly that class's Type: the class is resolved
+     * now (so {@link #type} loads a non-zero Type), final, and neither an interface nor an array class. A type test
+     * against it is then one Type compare (the opt tier's {@code A64Select.instanceOf}). False when unsure.
+     */
+    default boolean exactClass(int classCp)
+    {
+        return false;
+    }
+
     /** Load into {@code reg} the Class-mirror address for the CONSTANT_Class at {@code classCp} (a class literal). */
     void classLiteral(CodeBuffer cb, int reg, int classCp);
 

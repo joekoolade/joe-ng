@@ -206,6 +206,10 @@ final class OptJit
         VM.printDec(BoardCallees.inlined);
         Uart.write(Magic.bytes(" nested="));
         VM.printDec(BoardCallees.nestedInlined);
+        Uart.write(Magic.bytes(" exact="));
+        VM.printDec(compiler.opt.A64Select.exactTests);
+        Uart.write(Magic.bytes(" castsElided="));
+        VM.printDec(compiler.opt.A64Select.castsElided);
         Uart.write(Magic.bytes(" foreign="));
         VM.printDec(BoardCallees.inlinedForeign);
         Uart.write(Magic.bytes(" needsPool="));

@@ -917,18 +917,45 @@ public final class A64Select
     private void checkCast(Instr x, int d)
     {
         int obj = v(x.in[0]);
+        if (castProven(x))
+        {
+            elideCast(x, d, obj);
+            return;
+        }
         int ty = temp();
         MInstr ta = emit(TYPEADDR, ty, null, x);
         ta.aux = (int) x.aux;
+        boolean exact = syms.exactClass((int) x.aux);
         MBlock from = cur;
         MBlock tibB = subBlock(from);
         MBlock typeB = subBlock(tibB);
-        MBlock resB = subBlock(typeB);
-        MBlock dispB = subBlock(resB);
-        MBlock slow = subBlock(dispB);
-        MBlock thr = subBlock(slow);
+        MBlock resB = exact ? null : subBlock(typeB);
+        MBlock dispB = exact ? null : subBlock(resB);
+        MBlock slow = exact ? null : subBlock(dispB);
+        MBlock thr = subBlock(exact ? typeB : slow);
         MBlock hold = subBlock(thr);
         moveSuccs(from, hold);
+        if (exact)
+        {
+            // A final class: the exact Type holds, anything else (a raw array included) is a ClassCastException
+            exactTests += 1;
+            condTo(CBZ, new int[] { obj }, 0, 0L, from, hold, tibB, x);      // null casts to anything
+            cur = tibB;
+            int tib = load(obj, ObjectModel.TIB_OFFSET, x);
+            condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, tibB, thr, typeB, x);
+            cur = typeB;
+            int own = load(tib, 0, x);
+            condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, hold, thr, x);
+            cur = thr;
+            int exc = valueVreg(Kind.A);
+            callInstr(HCALL, exc, new int[] { obj, ty }, Symbols.NEW_CCE, 0, x);
+            throwValue(exc, x.bci);
+            cur = hold;
+            MInstr m = MInstr.move(d, obj);
+            m.bci = x.bci;
+            cur.add(m);
+            return;
+        }
         MInstr isNull = emit(CBZ, -1, new int[] { obj }, x);  // null casts to anything
         isNull.term = true;
         isNull.targets = new MBlock[] { hold, tibB };
@@ -983,9 +1010,43 @@ public final class A64Select
     private void imageCheckCast(Instr x, int d)
     {
         int obj = v(x.in[0]);
+        if (castProven(x))
+        {
+            elideCast(x, d, obj);
+            return;
+        }
         int ty = temp();
         MInstr ta = emit(TYPEADDR, ty, null, x);
         ta.aux = (int) x.aux;
+        if (syms.exactClass((int) x.aux))
+        {
+            // A final class: the exact Type holds without a call; anything else asks CHECK_CAST, which halts
+            exactTests += 1;
+            MBlock from = cur;
+            MBlock tibB = subBlock(from);
+            MBlock typeB = subBlock(tibB);
+            MBlock hold = subBlock(typeB);
+            MBlock slow = subBlock(hold);
+            MBlock join = subBlock(slow);
+            moveSuccs(from, join);
+            condTo(CBZ, new int[] { obj }, 0, 0L, from, hold, tibB, x);
+            cur = tibB;
+            int tib = load(obj, ObjectModel.TIB_OFFSET, x);
+            condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, tibB, slow, typeB, x);
+            cur = typeB;
+            int own = load(tib, 0, x);
+            condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, hold, slow, x);
+            cur = hold;
+            MInstr m = MInstr.move(d, obj);
+            m.bci = x.bci;
+            cur.add(m);
+            jumpTo(join, x);
+            cur = slow;
+            callInstr(HCALL, d, new int[] { obj, ty }, Symbols.CHECK_CAST, 0, x);
+            jumpTo(join, x);
+            cur = join;
+            return;
+        }
         MBlock from = cur;
         MBlock tibB = subBlock(from);
         MBlock typeB = subBlock(tibB);
@@ -1030,6 +1091,11 @@ public final class A64Select
         int ty = temp();
         MInstr ta = emit(TYPEADDR, ty, null, x);
         ta.aux = (int) x.aux;
+        if (syms.exactClass((int) x.aux))
+        {
+            exactInstanceOf(x, d, obj, ty);
+            return;
+        }
         MBlock from = cur;
         MBlock resB = subBlock(from);                        // the target resolved?
         MBlock tibB = subBlock(resB);
@@ -1065,6 +1131,86 @@ public final class A64Select
         callInstr(HCALL, d, new int[] { obj, ty }, Symbols.INSTANCE_OF, 0, x);
         jumpTo(join, x);
         cur = join;
+    }
+
+    /** Type tests against a final class lowered to one Type compare, over every compile (a statistic). */
+    public static int exactTests;
+
+    /** Checkcasts dropped because a passing instanceof of the same value and class dominates them (a statistic). */
+    public static int castsElided;
+
+    /**
+     * {@code instanceof} a final class ({@link compiler.Symbols#exactClass}): every instance carries exactly the
+     * target's Type, so the answer is {@code obj != null && Type(obj) == ty} -- no display walk and no helper call.
+     * A raw array (TIB word at most MAX_RAW_ARRAY_TIB, no Type to load) is never an instance. HotSpot tests a final
+     * class's klass pointer alone the same way. Measured why: the display test and its slow call made every inlined
+     * {@code String.equals} ~30 words, and Json's hot code outgrew the L1 I-cache (vm/Pmu, 2026-12-06).
+     */
+    private void exactInstanceOf(Instr x, int d, int obj, int ty)
+    {
+        exactTests += 1;
+        MBlock from = cur;
+        MBlock tibB = subBlock(from);
+        MBlock typeB = subBlock(tibB);
+        MBlock zero = subBlock(typeB);
+        MBlock join = subBlock(zero);
+        moveSuccs(from, join);
+        condTo(CBZ, new int[] { obj }, 0, 0L, from, zero, tibB, x);          // null: 0
+        cur = tibB;
+        int tib = load(obj, ObjectModel.TIB_OFFSET, x);
+        condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, tibB, zero, typeB, x);
+        cur = typeB;
+        int own = load(tib, 0, x);                           // the object's Type
+        MInstr cs = emit(CSET, d, new int[] { own, ty }, x);
+        cs.aux = asm.A64Enc.EQ;
+        jumpTo(join, x);
+        cur = zero;
+        MInstr z = emit(LIMM, d, null, x);
+        z.imm = 0L;
+        jumpTo(join, x);
+        cur = join;
+    }
+
+    /**
+     * Whether the checkcast {@code x} can only be reached after {@code instanceof} of the same value against the same
+     * constant-pool class answered true -- javac's {@code o instanceof T t} pattern, which every inlined
+     * {@code String.equals(Object)} carries. Walks single-predecessor blocks up from {@code x}'s block (each one's
+     * only way in is its predecessor, which therefore dominates it) to an {@code IF} on that {@code instanceof}
+     * reached by its non-zero edge. A true instanceof also means non-null, so the cast holds and leaves the value.
+     */
+    private void elideCast(Instr x, int d, int obj)
+    {
+        castsElided += 1;
+        MInstr m = MInstr.move(d, obj);
+        m.bci = x.bci;
+        cur.add(m);
+    }
+
+    private static boolean castProven(Instr x)
+    {
+        Instr obj = x.in[0];
+        Block b = x.block;
+        int steps = 0;
+        while (b != null && steps < 8 && b.nPreds == 1 && !b.isHandler && b.nExcPreds == 0)
+        {
+            Block p = b.preds[0];
+            Instr t = p.terminator();
+            if (t != null && t.op == Op.IF && t.in.length == 1 && t.targets != null && t.targets.length == 2
+                    && t.targets[0] != t.targets[1])
+            {
+                Instr io = t.in[0];
+                if (io.op == Op.INSTANCEOF && io.in[0] == obj && io.aux == x.aux && io.block == p)
+                {
+                    int edge = t.targets[0] == b ? 0 : (t.targets[1] == b ? 1 : -1);
+                    // ifeq (0x99) is taken when the test is 0, ifne (0x9A) when it is 1; fall-through is the other
+                    boolean holds = (t.aux2 == 0x99 && edge == 1) || (t.aux2 == 0x9A && edge == 0);
+                    return holds;
+                }
+            }
+            b = p;
+            steps += 1;
+        }
+        return false;
     }
 
     /**

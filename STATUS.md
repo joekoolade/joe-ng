@@ -4,6 +4,26 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **FINAL-CLASS TYPE TESTS BY EXACT TYPE; A CHECKCAST A PASSING INSTANCEOF PROVES IS DROPPED (2026-12-06).** The
+  board's new performance counters (`vm/Pmu`, #707: per-core cycles, instructions, L1I refills, mispredicts, iTLB
+  refills on `/prof`) showed what cap 64 costs Json: 2% FEWER instructions but 24% more cycles -- L1I refills x5.6,
+  mispredicts x3, iTLB refills x19. The hot code no longer fits the A72's 48 KB I-cache; the instructions are fine.
+  - `Symbols.exactClass(cp)` (writer: `ClassFile.isFinal`; board: the registry's modifiers): a resolved final,
+    non-interface, non-array class. `A64Select` tests one by null, raw-array TIB, and one Type compare -- no superclass
+    display walk, no helper call (HotSpot tests a final klass the same way). An inlined `String.equals` sheds ~25 words.
+  - `A64Select.castProven`: a checkcast whose block is reached only by the true edge of an `instanceof` of the same
+    SSA value and constant-pool class (javac's `o instanceof T t`) becomes a move, its CCE block gone with it.
+  - Pi, Json 10 iterations, Json's core: cap 35 L1I refills 96 M -> 53 M, steady state ~1.87 -> ~1.79 s; cap 64 L1I
+    refills 538 M -> 275 M, cycles 34.97 G -> 29.43 G, steady state ~2.25 -> ~1.90 s (cap 64 is now ~6% behind cap
+    35, was ~20%). AWFY suite, two runs each vs main: Json -8.1%, geomean -0.5%, the rest within the ±5% noise band.
+  - OptDiff's simulator now answers the type-check helpers as the VM would (a final target's helper says no;
+    `castOk` agrees with `instanceOf`; neither is counted or traced), and RELOCATIONS lets the opt tier make fewer
+    type-check calls and load fewer Types -- never more or others; a dropped cast's newCce/captureTrace/unwind go
+    together. `FinalTypeTestProbe` (new): final and non-final targets, both pattern senses, and the casts that must
+    stay (other class, other value, joined edge).
+  - `make test` 0 failures, OptDiff 0 mismatches both modes; virt probes 16/16 by default and 16/16 with `optjit=1`
+    (`exact=` and `castsElided=` nonzero in every batch). The rest of the code-size work is on BACKLOG.md.
+
 - **`ColdLayout`: THROW BLOCKS OUT OF THE HOT PATH, OFF BY DEFAULT (`optcold=1`) (2026-12-06).** At inline cap 64
   each inlined `String.equals` brought ~370 instructions to `isDigit` (712 -> 3758; `readArray` 1312 -> 5014), most of
   it throw blocks that `A64Select.guard` lays out right after their checks. `compiler.opt.ColdLayout` (after inlining)

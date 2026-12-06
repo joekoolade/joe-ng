@@ -177,6 +177,29 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
         // canonical array Types -- ImageBuilder registers them in typeWord under the descriptor.
         relocs.typeRefs().add(new TypeRef(cb.reserveAddr(reg), reg, cls));
     }
+    /** A final, non-interface class the writer can resolve: the image bakes its one Type ({@code typeWord}). */
+    public boolean exactClass(int classCp)
+    {
+        String cls = cf.classAt(classCp);
+        if (cls.startsWith("["))
+        {
+            return false;
+        }
+        boolean self = cls.equals(cf.thisClassName());
+        if (!self && (resolver == null || !resolver.canResolve(cls)))
+        {
+            return false;
+        }
+        try
+        {
+            ClassFile c = resolve(cls);
+            return c != null && c.isFinal() && !c.isInterface();
+        }
+        catch (RuntimeException e)
+        {
+            return false;
+        }
+    }
     public void interfaceType(CodeBuffer cb, int reg, int ifaceMethodCp)
     {
         relocs.interfaceRefs().add(new TypeRef(cb.reserveAddr(reg), reg, cf.memberRef(ifaceMethodCp).owner()));
