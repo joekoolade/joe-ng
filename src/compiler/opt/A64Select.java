@@ -199,6 +199,10 @@ public final class A64Select
     /** A body selected to be INLINED takes no stack check: its exit would pop the CALLER's frame mid-body, and the
      *  caller's own prologue has checked. */
     public boolean noStackCheck;
+    /** No prologue yieldpoint: an INLINED body, whose caller polled at its own entry. Loops keep theirs, and what it
+     *  calls out of line polls in its own prologue, so the time to a safepoint stays bounded (HotSpot also leaves no
+     *  poll at an inlined method's entry). */
+    public boolean noEntryPoll;
     /** O5-2: the traps this selection made, and how many it dropped (a state value with no code of its own). */
     private MInstr[] traps = new MInstr[4];
     private MBlock[] trapBlocks = new MBlock[4];
@@ -289,7 +293,7 @@ public final class A64Select
                 {
                     stackCheck();                            // Baseline's emitStackCheck, before the monitor
                 }
-                if (polls && nonLeaf)
+                if (polls && nonLeaf && !noEntryPoll)
                 {
                     yieldPoint(-1);                          // the prologue yieldpoint, as Baseline's
                 }

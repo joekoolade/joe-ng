@@ -4,6 +4,20 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **AN INLINED BODY KEEPS NO ENTRY YIELDPOINT; `optdump=1` (2026-12-06).** Disassembling the board's
+  `JsonPureStringParser.read()` at inline cap 64 (Pi and virt bodies alike, 1328 words) showed 15 yieldpoint polls
+  against 3 at cap 35: every inlined callee kept its prologue poll. `A64Select.noEntryPoll`, set for inlined bodies
+  with `noStackCheck`: the caller polled at its own entry, loops keep theirs, and what an inlined body calls out of
+  line polls in its own prologue (HotSpot also leaves no poll at an inlined method's entry).
+  - Pi, Json 10 iterations, steady-state iteration: cap 35/depth 3 1.93 -> 1.86 s; cap 64/depth 3 2.46 -> 2.39 s.
+  - The cap-64 loss is still 28% at steady state, and it is not GC (same collections), not the compile alone, and not
+    allocation: a slow-path census (removed again) put the extra `Heap.alloc` calls in the optimizing compiler's own
+    code (A64Emit, Inliner.copy). Per-method Pi samples: the inlined callees' ~600 samples vanish and the parser
+    methods that absorbed them gain ~800 -- the merged bodies run worse. Under investigation.
+  - `optdump=1` in `/etc/init` prints each recompiled body's words (`optdump <addr> <w>...`; name them with
+    `codemap=1`, disassemble with `llvm-mc -triple=aarch64 --disassemble`).
+  - `make test` 0 failures, OptDiff 0 mismatches; virt probes 22/22.
+
 - **StringLatin1.equals BAKED BY HAND; THE BOARD INLINES A CALLEE'S OWN CALLS (`optinlinedepth=`) (2026-12-06).**
   After #703 the Json core's top was image `String.equals` 13.2% and `StringLatin1.equals` 8.1% -- optimized, but
   out-of-line calls on 1-char strings.
