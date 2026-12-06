@@ -139,6 +139,9 @@ public final class OptCompiler
     public int removed;
     /** O3-1: where callee bodies come from (null: no inlining), and the Methodref cps the last generate inlined. */
     public CalleeBodies inliner;
+    /** Lay throw blocks out of the hot path ({@link ColdLayout}): the board's {@code optcold=1}, off by default -- MEASURED
+     *  neutral on the Pi's AWFY suite (geomean -0.3%, every benchmark within noise, 2026-12-06). */
+    public static boolean coldLayout;
     public int[] inlinedCps = new int[0];
     /** The self-checks, given by the host ({@link HostChecks}) to each compile; null on the board (O4-1b). Per
      *  instance, not static: a static set on the host would be baked into the image by the static snapshot. */
@@ -171,6 +174,10 @@ public final class OptCompiler
             return REJECTED;
         }
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
+        if (coldLayout)
+        {
+            ColdLayout.run(f);                           // throw blocks out of the hot path's cache lines
+        }
         if (memoryBudget > 0L && (long) f.nBlocks * ((f.nV + 63) / 64) * 8L * 4L > memoryBudget)
         {
             backReason = A64Select.R_OP;                 // too big to compile here: Baseline takes it

@@ -4,6 +4,20 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **`ColdLayout`: THROW BLOCKS OUT OF THE HOT PATH, OFF BY DEFAULT (`optcold=1`) (2026-12-06).** At inline cap 64
+  each inlined `String.equals` brought ~370 instructions to `isDigit` (712 -> 3758; `readArray` 1312 -> 5014), most of
+  it throw blocks that `A64Select.guard` lays out right after their checks. `compiler.opt.ColdLayout` (after inlining)
+  moves every block ending in `HALT` -- but no further than the last hot block that uses a value it reads, because
+  `LinearScan`'s interval is a hull in layout order.
+  - Unbounded (every throw block to the end): Pi Json steady state 1.86 -> 1.74 s at cap 35, 2.39 -> 2.03 s at cap
+    64 -- but the AWFY suite went +0.6% geomean, Permute +13.5%, List +11.6%, Sieve +7.8% (stretched intervals in
+    loops), Richards -15.9%.
+  - Bounded (committed): AWFY suite off vs on, two runs each, geomean -0.3%, every benchmark within noise. So off by
+    default, kept as an experiment.
+  - Cap 64's remaining loss (~17% at steady state with layout) is the merged parser methods running worse than the
+    callees did apart; the register allocator is the next suspect.
+  - Virt probes 22/22 with it on.
+
 - **AN INLINED BODY KEEPS NO ENTRY YIELDPOINT; `optdump=1` (2026-12-06).** Disassembling the board's
   `JsonPureStringParser.read()` at inline cap 64 (Pi and virt bodies alike, 1328 words) showed 15 yieldpoint polls
   against 3 at cap 35: every inlined callee kept its prologue poll. `A64Select.noEntryPoll`, set for inlined bodies
