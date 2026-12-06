@@ -219,7 +219,21 @@ public class WebServerDemo
             }
         }
         long[] s = MetalStats.prof(cmd, perCore);
-        Http.text(out, "200 OK", "samples " + s[0] + " dropped " + s[1] + " capacity " + s[2] + " on " + s[3] + "\n");
+        StringBuilder t = new StringBuilder();
+        t.append("samples ").append(s[0]).append(" dropped ").append(s[1]).append(" capacity ").append(s[2])
+         .append(" on ").append(s[3]).append('\n');
+        for (int c = 0; c < 4 && s.length >= 24; c++)
+        {
+            int b = 4 + c * 5;
+            if (s[b] != 0)
+            {
+                // the core's performance monitors while it ran tasks (vm.Pmu): the Pi only
+                t.append("pmu core ").append(c).append(" cycles ").append(s[b]).append(" instructions ").append(s[b + 1])
+                 .append(" l1i-refills ").append(s[b + 2]).append(" mispredicts ").append(s[b + 3])
+                 .append(" itlb-refills ").append(s[b + 4]).append('\n');
+            }
+        }
+        Http.text(out, "200 OK", t.toString());
     }
 
     /** The document head, the style and the link bar every page shares. */

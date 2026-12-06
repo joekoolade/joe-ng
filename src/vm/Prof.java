@@ -68,7 +68,9 @@ final class Prof implements Uninterruptible
     static void sample(long frame)
     {
         int core = (int) (Magic.readMPIDR() & 3L);
-        if (VM.coreTask != null && VM.taskIdle != null && VM.taskIdle[VM.coreTask[core]] != 0)
+        boolean idle = VM.coreTask != null && VM.taskIdle != null && VM.taskIdle[VM.coreTask[core]] != 0;
+        Pmu.tick(core, !idle);                                 // the interval this tick ends: its counters
+        if (idle)
         {
             return;                                            // the core's idle loop: not work
         }
@@ -106,6 +108,10 @@ final class Prof implements Uninterruptible
         if (count == null)
         {
             count = new long[4];
+        }
+        if (board.Board.ramPhys == 0L)
+        {
+            Pmu.start();                                       // the Pi's performance monitors (not QEMU virt's)
         }
         int c = 0;
         while (c < 4)

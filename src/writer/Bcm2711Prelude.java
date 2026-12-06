@@ -81,6 +81,12 @@ final class Bcm2711Prelude
         constant(w, 6, CNTHCTL);
         w.add(A64Enc.msr(A64Enc.CNTHCTL_EL2, 6));
         w.add(A64Enc.msr(A64Enc.CNTVOFF_EL2, A64Enc.XZR));
+        // MDCR_EL2: every event counter to EL1 (HPMN = PMCR_EL0.N), none trapped -- vm.Pmu reads them; the reset
+        // value is the firmware's to leave.
+        w.add(A64Enc.mrs(6, A64Enc.PMCR_EL0));
+        w.add(A64Enc.lsrImm(6, 6, 11));
+        w.add(A64Enc.andLowBits(6, 6, 5));
+        w.add(A64Enc.msr(A64Enc.MDCR_EL2, 6));
         constant(w, 6, SCTLR_EL1);
         w.add(A64Enc.msr(A64Enc.SCTLR_EL1, 6));
         w.add(A64Enc.msr(A64Enc.SP_EL1, 5));
