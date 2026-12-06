@@ -110,6 +110,20 @@ class MetalSymbols implements Symbols
     {
         emitData(cb, reg, DynamicTypeCheck.typeOfCheckedClass(classCp));
     }
+    /**
+     * A registered final class that is not an interface (an array class or one still loading is not registered under
+     * its name, so answers false): {@link #type} then loads its registered Type, never 0.
+     */
+    public boolean exactClass(int classCp)
+    {
+        int r = ClassRegistry.classRegOf(classCp);
+        if (r < 0)
+        {
+            return false;
+        }
+        RVMClass c = ClassRegistry.clTab[r];
+        return c != null && !c.isIface && (c.modifiers & 0x0010) != 0 && !c.type.isZero();
+    }
     public void interfaceType(CodeBuffer cb, int reg, int ifaceMethodCp)
     {
         emitData(cb, reg, InterfaceInvocation.ifaceTypeOfMethod(ifaceMethodCp));

@@ -358,6 +358,26 @@ public final class OptDiff implements OptTier.Diff
                 key = key + "@" + Long.toHexString(e.lastTarget);   // the target both tiers loaded
                 dispatches += 1;
             }
+            if (key.startsWith("vm/VM.instanceOf(") || key.startsWith("vm/VM.castOk("))
+            {
+                // The type-check helpers: one simulated answer for both (a cast holds where instanceof said yes).
+                // Neither counted nor traced: the opt tier answers a final class inline and drops a cast a passing
+                // instanceof proves, so it may make fewer of these calls than Baseline.
+                long obj = e.x[0];
+                long ty = e.x[1];
+                clobber(e);
+                e.x[0] = instanceOfAnswer(obj, ty);
+                return;
+            }
+            if (key.startsWith("vm/VM.checkCast("))
+            {
+                // The image checkcast helper returns the object it was handed (or halts). Neither counted nor traced:
+                // the opt tier drops a cast a passing instanceof proves, so it may make fewer of these calls.
+                long obj = e.x[0];
+                clobber(e);
+                e.x[0] = obj;
+                return;
+            }
             calls += 1;
             int raw = rawArgs(key.substring(0, key.indexOf('@') < 0 ? key.length() : key.indexOf('@')));
             if (raw >= 0)
@@ -412,15 +432,6 @@ public final class OptDiff implements OptTier.Diff
                 // checks mode: a synchronized method's monitor is keyed by its frame's sp -- each tier's own
                 trace = trace * 31 + e.x[0] * 3;
                 clobber(e);
-                return;
-            }
-            if (key.startsWith("vm/VM.instanceOf("))
-            {
-                trace = trace * 31 + e.x[0] * 7 + e.x[1];
-                long exc = e.x[0];
-                long ty = e.x[1];
-                clobber(e);
-                e.x[0] = instanceOfAnswer(exc, ty);
                 return;
             }
             int paren = key.indexOf('(');
@@ -861,10 +872,40 @@ public final class OptDiff implements OptTier.Diff
         return b == null ? 0L : b;
     }
 
+    /** The fake Type addresses of final classes (a helper reached for one answers no: only its exact Type is one). */
+    private static final java.util.Set<Long> FINAL_TYPES = new java.util.HashSet<>();
+
+    private static void noteFinal(String cls)
+    {
+        if (cls.startsWith("[") || OptTier.lastResolver == null)
+        {
+            return;
+        }
+        try
+        {
+            if (OptTier.lastResolver.canResolve(cls))
+            {
+                classfile.ClassFile c = OptTier.lastResolver.resolve(cls);
+                if (c != null && c.isFinal() && !c.isInterface())
+                {
+                    FINAL_TYPES.add(fakeAddress("type:" + cls));
+                }
+            }
+        }
+        catch (RuntimeException e)
+        {
+            // unresolvable: treated as non-final
+        }
+    }
+
     /** The simulated VM.instanceOf: a function of the object and the Type, so the in-method catch tests and the
      *  unwinder's agree; about half answer no, so both the matched and the unmatched path run. */
     private static long instanceOfAnswer(long obj, long type)
     {
+        if (FINAL_TYPES.contains(type))
+        {
+            return 0L;        // a final class: the inline exact-Type compare already failed, as on the board
+        }
         long h = (obj * 0x9E3779B97F4A7C15L) ^ (type * 0xC2B2AE3D27D4EB4FL);
         return (h >>> 41) & 1;
     }
@@ -1012,6 +1053,7 @@ public final class OptDiff implements OptTier.Diff
         for (var t : list(rl.typeRefs()))
         {
             patch(w, t.wordIndex(), t.reg(), "type:" + t.className());
+            noteFinal(t.className());
         }
         for (var t : list(rl.staticRefs()))
         {
@@ -1140,10 +1182,72 @@ public final class OptDiff implements OptTier.Diff
             java.util.Collections.sort(x);
             java.util.List<String> y = new java.util.ArrayList<>(keys(b.relocs(), k));
             java.util.Collections.sort(y);
+            if (k.equals("calls") || k.equals("types"))
+            {
+                // A64Select tests a final class by its exact Type (no helper call) and drops a checkcast a passing
+                // instanceof proves (no call, no Type load): the opt tier may make FEWER type-check calls and load
+                // FEWER Types than Baseline -- a sub-multiset of them -- but never more and never others.
+                String sub = typeCheckSubset(k, x, y);
+                if (sub != null)
+                {
+                    return sub;
+                }
+                continue;
+            }
             if (!x.equals(y))
             {
                 return k + " baseline " + x + " opt " + y;
             }
+        }
+        return null;
+    }
+
+    private static boolean typeCheckCall(String key)
+    {
+        return key.startsWith("vm/VM.instanceOf(") || key.startsWith("vm/VM.checkCast(")
+               || key.startsWith("vm/VM.castOk(") || key.startsWith("vm/VM.newCce(");
+    }
+
+    /** Calls: equal apart from type-check helpers, which opt may have fewer of. Types: opt's within baseline's. */
+    private static String typeCheckSubset(String k, java.util.List<String> x, java.util.List<String> y)
+    {
+        java.util.List<String> rest = new java.util.ArrayList<>(x);
+        for (String key : y)
+        {
+            boolean present = rest.remove(key);
+            if (!present)
+            {
+                return k + " baseline " + x + " opt " + y + " (opt has " + key + " beyond baseline)";
+            }
+        }
+        // A dropped cast also drops its ClassCastException block: per missing newCce, one captureTrace and one unwind
+        int cces = 0;
+        for (String key : rest)
+        {
+            if (key.startsWith("vm/VM.newCce("))
+            {
+                cces += 1;
+            }
+        }
+        int traces = 0;
+        int unwinds = 0;
+        for (String key : rest)
+        {
+            if (!k.equals("calls") || typeCheckCall(key))
+            {
+                continue;
+            }
+            if (key.startsWith("vm/VMUnwind.captureTrace(") && traces < cces)
+            {
+                traces += 1;
+                continue;
+            }
+            if (key.startsWith("vm/VMUnwind.unwind(") && unwinds < cces)
+            {
+                unwinds += 1;
+                continue;
+            }
+            return k + " baseline " + x + " opt " + y + " (opt lacks " + key + ")";
         }
         return null;
     }

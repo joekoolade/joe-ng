@@ -237,6 +237,18 @@ Constraints that hold across all phases:
   visibility** -- a patch point (O4-5) or entry patch (O4-2b) reaches another core at its next context
   synchronization; HotSpot does a handshake.
 
+- **Hot code size limits inlining (2026-12-06, measured with `vm/Pmu` #707).** Json at inline cap 64 (vs 35)
+  retires 2% fewer instructions but takes 24% more cycles: L1I refills x5.6 (96 M -> 538 M), mispredicts x3, iTLB
+  refills x19. Inlined bodies grow past the A72's 48 KB I-cache (`isDigit` 15 KB, `readArray` 20 KB, mostly cold).
+  Smaller inlined type tests were taken first; the rest, in value order:
+  (1) **Shared throw paths** -- one throw block per exception kind per method instead of one per check (the
+  framestates differ per bci, so a shared block needs the bci passed in, or deopt-style state per site).
+  (2) **A size-aware inlining budget** -- stop growing a caller past a total code budget, as HotSpot's
+  `DesiredMethodLimit` / `InlineSmallCode` do; today only the callee's bytecode size (`optinlinemax=`) and depth
+  are limited.
+  (3) **Live-range splitting in `LinearScan`** -- intervals are hulls in layout order, so `ColdLayout` cannot move
+  a throw block past its values' last hot use without lengthening their intervals (unbounded: Json 1.86 -> 1.74 s
+  but Permute +13.5%, geomean +0.6%). With splitting, the unbounded layout costs no registers. The largest change.
 - **Raw copies held across an allocation (found in O4-3a, 2026-12-01).** `long x = ref.toLong(); // a raw copy;
   ref keeps the block alive` keeps the block alive but not its ADDRESS: if anything between allocates, a minor
   collection moves a young object and the raw copy names the old one. Two were live bugs (`RuntimeEntrypoints.newExc`,

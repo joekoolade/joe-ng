@@ -214,6 +214,7 @@ SqrtProbe                                 # Math/StrictMath.sqrt lowered to FSQR
 InstanceOfProbe                           # inline instanceof (null/exact/display) and same-type arraycopy vs the runtime's answers
 StoreCheckProbe                           # inline aastore check (null/Object[]/exact/display) vs the runtime's answers
 Latin1EqualsProbe                         # hand-baked StringLatin1.equals: lengths 0..40, one-byte flips at every position, tails
+FinalTypeTestProbe                        # final-class type tests by exact Type; checkcasts dropped after a passing instanceof
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe
