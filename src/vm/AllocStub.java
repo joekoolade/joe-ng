@@ -24,22 +24,26 @@ import objectmodel.ObjectModel;
  * {@link #MAX_FAST}. Out: x0 = the block -- TIB word 0, status = its size, body zeroed, the card crossing map
  * updated -- or 0 when this core's current gap cannot hold it with room to spare; the caller then makes its
  * ordinary {@code Heap.alloc} call, which handles everything else (the next gap, a minor collection, the mature
- * heap). The stub clobbers only x1..x8, x16 and x17 and the flags: Baseline's operands live in x9..x15, so the fast
- * path needs no spill. It calls nothing and polls nothing, so no collection can happen inside it and the call needs
+ * heap). The stub clobbers only x1..x8, x16 and x17 and the flags: Baseline's operands live in x9..x15, so the
+ * fast path needs no spill. It calls nothing and polls nothing, and an interrupt that stops it before its commit
+ * moves it back to its first word ({@link #restart}), so a collection never finds it half done and the call needs
  * no stack map.
  *
- * <p><b>Why IRQs are masked</b> across the whole sequence, as {@link Heap#alloc} masks them: the bump pointer is
- * per CORE ({@link Heap#NURSERY_CELLS}), and a task preempted between its load and its store -- or moved to another
- * core -- would hand the same block out twice. Masked, no interrupt, switch or migration can split it. It stays
- * masked until the block is formatted, too: a collection walks the nursery by block size, and a committed bump over
- * an unformatted block would send that walk through stale words.
+ * <p><b>Why it restarts instead of masking IRQs.</b> The bump pointer is per CORE ({@link Heap#NURSERY_CELLS}),
+ * and a task interrupted between its load and its store -- or moved to another core -- would hand the same block out
+ * twice. The stub used to mask IRQs across the sequence, and on the Pi that cost was the hottest single item in Json
+ * (16.6% of its core, 2026-12-06). Now it is a restartable sequence (Bershad's restartable atomic sequences, Linux's
+ * rseq): it formats the block -- header, zeroed body, an array's length, the crossing map -- in the free space past
+ * {@code cur}, and only then commits with ONE store of the new {@code cur}. Every interrupt passes through
+ * {@link #restart} before anything else, which sends a context caught at or before the commit store back to the
+ * sequence's start; nothing before the commit is visible, and a collection never sees an unformatted committed block.
  *
  * <p><b>Why "room to spare".</b> The fast path takes a block only when 16 bytes or more would remain in the gap:
  * {@link Nursery#alloc} never leaves an 8-byte hole (no header fits one), and declining the exact-fit and near-fit
  * cases keeps that rule out of the stub. With the nursery off the cells hold 0/0 and every call declines.
  *
  * <p>Where HotSpot, Jikes RVM and OpenJ9 bump a THREAD-local buffer through a reserved thread register, this VM's
- * nursery is per core and it has no thread register; masking IRQs is how a per-core bump stays atomic here.
+ * nursery is per core and it has no thread register; restarting is how a per-core bump stays atomic here.
  */
 public final class AllocStub implements Uninterruptible
 {
@@ -110,8 +114,11 @@ public final class AllocStub implements Uninterruptible
     {
         Address buf = Heap.allocCode(512);
         Heap.pinCodeAt(buf);                                   // reached only by branches: the sweep must keep it
+        long base = buf.toLong();
         int w = bump(buf, 0, false);
-        long arr = buf.toLong() + (long) w * 4L;
+        objStart = base + (long) rStart * 4L;
+        objCommit = base + (long) rCommit * 4L;
+        long arr = base + (long) w * 4L;
         // The array entry: x7 = the length, x8 = the element size, x0 = ARRAY_BASE + length * size rounded to 8.
         // Too big for the fast path -- or a length that is not a canonical non-negative int, which compares as huge
         // -- declines before anything is masked or bumped.
@@ -127,6 +134,8 @@ public final class AllocStub implements Uninterruptible
         w = put(buf, w, A64Enc.movz(0, 0, 0));
         w = put(buf, w, A64Enc.ret());
         w = bump(buf, w, true);
+        arrStart = base + (long) rStart * 4L;
+        arrCommit = base + (long) rCommit * 4L;
         Heap.publishCode(buf, buf.plus((long) w * 4L));
         arrayAddr = arr;
         addr = buf.toLong();
@@ -134,12 +143,13 @@ public final class AllocStub implements Uninterruptible
 
     /**
      * The bump itself, from word {@code w}: x0 = the rounded size in, x0 = the block or 0 out. For an array
-     * ({@code array}), x7 = the length and x8 = the element size are stored once the body is zeroed.
+     * ({@code array}), x7 = the length and x8 = the element size are stored once the body is zeroed. Records the
+     * restartable range in {@link #rStart}/{@link #rCommit}: everything up to and including the commit store reads
+     * only x0, x7 and x8, which it never writes, so it can start over from the top.
      */
     private static int bump(Address buf, int w, boolean array)
     {
-        w = put(buf, w, A64Enc.mrs(17, A64Enc.DAIF));          // x17 = the caller's mask
-        w = put(buf, w, A64Enc.msrDaifSet(2));                 // IRQs off: nothing can split the bump
+        rStart = w;
         w = put(buf, w, A64Enc.mrs(16, A64Enc.MPIDR_EL1));
         w = put(buf, w, A64Enc.andLowBits(16, 16, 2));         // x16 = core
         w = putAll(buf, w, A64Enc.loadImm64(1, Heap.NURSERY_CELLS));
@@ -151,18 +161,19 @@ public final class AllocStub implements Uninterruptible
         w = put(buf, w, A64Enc.cmpReg(5, 3));
         int fMiss = w;
         w = put(buf, w, 0);                                    // b.hi miss: less than a header would remain
-        w = put(buf, w, A64Enc.strx(4, 1, 0));                 // cur = the block's end
         w = put(buf, w, A64Enc.strx(31, 2, ObjectModel.TIB_OFFSET));      // TIB 0: a raw block until the caller's
         w = put(buf, w, A64Enc.strx(0, 2, ObjectModel.STATUS_OFFSET));    // store; status = its size
         w = put(buf, w, A64Enc.addImm(5, 2, ObjectModel.HEADER_SIZE));    // x5 = the body
-        int loop = w;
+        // Zero two words a store. An odd word count overruns the block by one word, into the gap's free space:
+        // the miss test left at least a header's 16 bytes there, and nothing owns it until the commit below.
         w = put(buf, w, A64Enc.cmpReg(5, 4));
-        int fZeroed = w;
-        w = put(buf, w, 0);                                    // b.hs zeroed
-        w = put(buf, w, A64Enc.strx(31, 5, 0));
-        w = put(buf, w, A64Enc.addImm(5, 5, 8));
-        w = put(buf, w, A64Enc.b(loop - w));
-        buf.plus((long) fZeroed * 4L).store(A64Enc.bcond(A64Enc.HS, w - fZeroed));
+        int fEmpty = w;
+        w = put(buf, w, 0);                                    // b.hs zeroed: no body
+        int loop = w;
+        w = put(buf, w, A64Enc.stpPostX(31, 31, 5, 16));
+        w = put(buf, w, A64Enc.cmpReg(5, 4));
+        w = put(buf, w, A64Enc.bcond(A64Enc.LO, loop - w));
+        buf.plus((long) fEmpty * 4L).store(A64Enc.bcond(A64Enc.HS, w - fEmpty));
         if (array)
         {
             // Heap.arrayAs's header: the element size in the TIB word (tagArray replaces it with the array's TIB),
@@ -172,27 +183,69 @@ public final class AllocStub implements Uninterruptible
         }
         // The crossing map (Nursery.cross): a card whose first byte falls in [cur, end) records cur. At most one
         // does (size <= MAX_FAST); (cur - 1) ^ (end - 1) has a bit at or above CARD_SHIFT exactly when one does,
-        // and it is the card holding end - 1.
+        // and it is the card holding end - 1. Written before the commit: a restart that lays a different block at
+        // cur leaves the entry naming cur, still a block start at or before the card -- or the card's own block
+        // overwrites it. x16/x17 as scratch: x7 and x8 are an array's inputs, which a restart reads again.
         w = put(buf, w, A64Enc.subImm(5, 2, 1));
         w = put(buf, w, A64Enc.subImm(6, 4, 1));
         w = put(buf, w, A64Enc.eorReg(5, 5, 6));
         w = put(buf, w, A64Enc.lsrImm(5, 5, Nursery.CARD_SHIFT));
         int fNoCard = w;
-        w = put(buf, w, 0);                                    // cbz x5, done
-        w = putAll(buf, w, A64Enc.loadImm64(7, Nursery.BASE));
-        w = put(buf, w, A64Enc.subReg(6, 6, 7));
+        w = put(buf, w, 0);                                    // cbz x5, commit
+        w = putAll(buf, w, A64Enc.loadImm64(16, Nursery.BASE));
+        w = put(buf, w, A64Enc.subReg(6, 6, 16));
         w = put(buf, w, A64Enc.lsrImm(6, 6, Nursery.CARD_SHIFT));        // x6 = the card
-        w = putAll(buf, w, A64Enc.loadImm64(7, Nursery.CROSS));
-        w = put(buf, w, A64Enc.addRegLsl(6, 7, 6, 3));
+        w = putAll(buf, w, A64Enc.loadImm64(17, Nursery.CROSS));
+        w = put(buf, w, A64Enc.addRegLsl(6, 17, 6, 3));
         w = put(buf, w, A64Enc.strx(2, 6, 0));
         buf.plus((long) fNoCard * 4L).store(A64Enc.cbz(5, w - fNoCard));
-        w = put(buf, w, A64Enc.msr(A64Enc.DAIF, 17));          // the caller's mask back
+        rCommit = w;
+        w = put(buf, w, A64Enc.strx(4, 1, 0));                 // THE COMMIT: cur = the block's end
         w = put(buf, w, A64Enc.movReg(0, 2));
         w = put(buf, w, A64Enc.ret());
         buf.plus((long) fMiss * 4L).store(A64Enc.bcond(A64Enc.HI, w - fMiss));
-        w = put(buf, w, A64Enc.msr(A64Enc.DAIF, 17));          // miss: x0 = 0, the caller's Heap.alloc decides
-        w = put(buf, w, A64Enc.movz(0, 0, 0));
+        w = put(buf, w, A64Enc.movz(0, 0, 0));                 // miss: x0 = 0, the caller's Heap.alloc decides
         w = put(buf, w, A64Enc.ret());
         return w;
+    }
+
+    /** The last {@link #bump}'s restartable range, as word indices: its first word and its commit store. */
+    private static int rStart;
+    private static int rCommit;
+
+    /** Each entry's restartable range as addresses: [start, commit] (0 until {@link #build}). */
+    private static long objStart;
+    private static long objCommit;
+    private static long arrStart;
+    private static long arrCommit;
+
+    /** Interrupts that found an allocation in its range and restarted it (approximate: per-core races). */
+    static long restarts;
+
+    /**
+     * Every interrupt, first thing ({@link VMScheduler#schedule}), with the interrupted context's saved frame: an
+     * allocation caught before its commit store goes back to its first word. Its stores so far went to free space
+     * past {@code cur}; started over it re-reads which core it is on and that core's cells, so neither the
+     * handler's own allocations on this core nor a switch or migration before it resumes can give the block out
+     * twice.
+     */
+    static void restart(long frame)
+    {
+        if (addr == 0L)
+        {
+            return;
+        }
+        Address elr = Address.fromLong(frame).plus(248L);
+        long pc = elr.loadLong();
+        if (pc > objStart && pc <= objCommit)
+        {
+            elr.store(objStart);
+            restarts += 1L;
+        }
+        else if (pc > arrStart && pc <= arrCommit)
+        {
+            elr.store(arrStart);
+            restarts += 1L;
+        }
     }
 }
