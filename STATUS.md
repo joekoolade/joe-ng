@@ -4,6 +4,22 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE ALLOCATION STUB RESTARTS INSTEAD OF MASKING IRQs: AWFY GEOMEAN -7.0% ON THE PI (2026-12-06).** The board
+  profiler put the stub at 16.6% of Json's core, the hottest single item: it read DAIF, masked IRQs and restored them
+  on every allocation. `vm/AllocStub` is now a restartable sequence (Bershad's restartable atomic sequences, Linux's
+  rseq): it formats the block in the free space past `cur` -- header, body zeroed two words a store (`stp xzr`, an odd
+  word overrunning into the gap's guaranteed 16 spare bytes), an array's element size and length, the crossing map --
+  and commits with one store of the new `cur`. `VMScheduler.schedule`, every IRQ/FIQ's entry, calls
+  `AllocStub.restart(frame)` first (after the profiler's sample): a saved ELR in (start, commit] of either entry goes
+  back to the start, which re-reads MPIDR and the cells, so neither the handler's own allocations nor a switch or
+  migration can hand a block out twice. The range reads only x0, x7, x8, which it never writes (the crossing map now
+  uses x16/x17).
+  - Pi (build c1ca5e16), two runs each vs #698's: Storage -42.2%, CD -16.8%, Havlak -16.5%, Json -12.2%, DeltaBlue
+    -5.9%; the rest within noise (Richards +2.7%, NBody +3.8%); suite 169 -> 150 s, geomean -7.0%.
+  - Json's core on the board profiler: the stub 16.6% -> 4.6%. The top is now arraycopy (`copySameType` 9.5%),
+    image-baked `String.equals` + `StringLatin1.equals` 17.2%, and the type-check slow paths (~23%).
+  - `make test` 0 failures, OptDiff 0 mismatches; virt probes 10/10.
+
 - **THE PI PROFILES ITSELF: `vm/Prof`, `/prof`, scripts/piprof.sh (2026-12-06).** qprof samples QEMU's TCG, whose
   costs are not an A72's: it put 32% of Json in `Nursery.forward`, where the Pi's `/gc` shows minor collections at
   3.7%. Now each core's timer tick (`VMScheduler.schedule`, ~100 Hz a core) records the interrupted pc, x30 and the

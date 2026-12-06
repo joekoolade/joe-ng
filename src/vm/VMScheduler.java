@@ -947,15 +947,16 @@ public final class VMScheduler implements Uninterruptible
     static long schedule(long curSp)
     {
         int id = Irq.acknowledge();
+        if (id == Irq.timer && Prof.on != 0)
+        {
+            Prof.sample(curSp);                            // /prof: what this core was running, before the restart
+        }
+        AllocStub.restart(curSp);                          // an allocation caught before its commit starts over
         if (id == Irq.timer)                               // periodic timer
         {
             ticks = ticks + 1L;
             Magic.writeCNTP_TVAL_EL0(timerReload);         // re-arm the next tick
             Irq.end(id);
-            if (Prof.on != 0)
-            {
-                Prof.sample(curSp);                        // /prof: what this core was running
-            }
             return switchOrRequest(curSp);
         }
         if (id == Uart.spi())                              // console UART (shared RX/TX) -> the driver's rings
