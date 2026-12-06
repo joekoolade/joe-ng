@@ -78,8 +78,9 @@ final class Nursery implements Uninterruptible
     static final long POISON = 0x00DE_AD00_DEAD_0000L;           // far above mapped RAM: a use faults
 
     private static final int GAPS = 512;                        // free runs per core between residents
-    private static long[] cur;                                   // per core: bump pointer and limit of the gap
-    private static long[] lim;
+    // Each core's bump pointer and the limit of its gap live in raw cells (Heap.NURSERY_CELLS), read and
+    // written through cur/setCur/lim/setLim below.
+    private static long[] mark;                                  // per core: cur when allocBytes last counted it
     private static int[] gapIdx;
     private static int[] gapN;
     private static long[] gapLo;                                 // core * GAPS + i
@@ -105,7 +106,7 @@ final class Nursery implements Uninterruptible
     static long remembered;                                      // logged objects scanned, last minor phase
     static long rememberedMax;
     static long survivedLast;                                    // bytes copied by the last minor phase
-    static long allocBytes;                                      // bytes allocated in the nurseries
+    static long allocBytes;                                      // bytes bumped past, counted at gap ends
     static long staleRefs;                                       // gcnursery=2: references into evacuated space
     static long unknownBlocks;                                   // logged objects with no precise layout
     static long minorTicks;                                      // minor phases' time, summed (counter ticks)
@@ -156,8 +157,7 @@ final class Nursery implements Uninterruptible
         {
             slot = (kb * 1024L) & -4096L;
         }
-        cur = new long[4];
-        lim = new long[4];
+        mark = new long[4];
         gapIdx = new int[4];
         gapN = new int[4];
         gapLo = new long[4 * GAPS];
@@ -171,12 +171,61 @@ final class Nursery implements Uninterruptible
             gapHi[c * GAPS] = b + slot;
             gapN[c] = 1;
             gapIdx[c] = 0;
-            cur[c] = b;
-            lim[c] = b + slot;
+            setCur(c, b);
+            setLim(c, b + slot);
+            mark[c] = b;
             c += 1;
         }
         WriteBarrier.clearAll();
         on = mode;
+    }
+
+    private static long cur(int core)
+    {
+        return Address.fromLong(Heap.NURSERY_CELLS + (long) core * 16L).loadLong();
+    }
+
+    private static void setCur(int core, long v)
+    {
+        Address.fromLong(Heap.NURSERY_CELLS + (long) core * 16L).store(v);
+    }
+
+    private static long lim(int core)
+    {
+        return Address.fromLong(Heap.NURSERY_CELLS + (long) core * 16L + 8L).loadLong();
+    }
+
+    private static void setLim(int core, long v)
+    {
+        Address.fromLong(Heap.NURSERY_CELLS + (long) core * 16L + 8L).store(v);
+    }
+
+    /**
+     * Count what core {@code core} bumped since the last count into {@link #allocBytes}. Called where a gap is
+     * left (filled, sealed) -- not per object, so a bump needs no counter and code other than {@link #alloc} can
+     * bump the same cells.
+     */
+    private static void account(int core)
+    {
+        long c = cur(core);
+        allocBytes = allocBytes + (c - mark[core]);
+        mark[core] = c;
+    }
+
+    /** Bytes allocated young over the boot: those counted, plus what each core has bumped in its current gap. */
+    static long allocatedBytes()
+    {
+        long n = allocBytes;
+        if (on != 0)
+        {
+            int c = 0;
+            while (c < 4)
+            {
+                n = n + (cur(c) - mark[c]);
+                c += 1;
+            }
+        }
+        return n;
     }
 
     static boolean contains(long w)
@@ -227,8 +276,8 @@ final class Nursery implements Uninterruptible
         int tries = 0;
         while (true)
         {
-            long c = cur[core];
-            long l = lim[core];
+            long c = cur(core);
+            long l = lim(core);
             long want = aligned;
             if (l - c - want == 8L)
             {
@@ -236,7 +285,7 @@ final class Nursery implements Uninterruptible
             }
             if (c + want <= l)
             {
-                cur[core] = c + want;
+                setCur(core, c + want);
                 Address p = Address.fromLong(c);
                 p.store(0L);
                 p.plus(ObjectModel.STATUS_OFFSET).store(want);
@@ -251,20 +300,22 @@ final class Nursery implements Uninterruptible
                 {
                     cross(c, want);                    // a card's first byte falls in this block
                 }
-                allocBytes = allocBytes + want;
                 return p;
             }
             if (l > c)
             {
                 filler(c, l - c);                      // the rest of this gap, so a walk can cross it
-                cur[core] = l;
             }
+            account(core);                             // this gap's bumps, before cur leaves it
+            setCur(core, l);
+            mark[core] = l;
             int g = gapIdx[core] + 1;
             if (g < gapN[core])
             {
                 gapIdx[core] = g;
-                cur[core] = gapLo[core * GAPS + g];
-                lim[core] = gapHi[core * GAPS + g];
+                setCur(core, gapLo[core * GAPS + g]);
+                setLim(core, gapHi[core * GAPS + g]);
+                mark[core] = gapLo[core * GAPS + g];
                 continue;
             }
             if (tries > 0)
@@ -285,10 +336,11 @@ final class Nursery implements Uninterruptible
         int c = 0;
         while (c < 4)
         {
-            if (lim[c] > cur[c])
+            if (lim(c) > cur(c))
             {
-                filler(cur[c], lim[c] - cur[c]);
+                filler(cur(c), lim(c) - cur(c));
             }
+            account(c);
             c += 1;
         }
     }
@@ -1156,14 +1208,15 @@ final class Nursery implements Uninterruptible
             gapIdx[c] = 0;
             if (n > 0)
             {
-                cur[c] = gapLo[c * GAPS];
-                lim[c] = gapHi[c * GAPS];
+                setCur(c, gapLo[c * GAPS]);
+                setLim(c, gapHi[c * GAPS]);
             }
             else
             {
-                cur[c] = top;
-                lim[c] = top;
+                setCur(c, top);
+                setLim(c, top);
             }
+            mark[c] = cur(c);
             c += 1;
         }
         if (on == 2)

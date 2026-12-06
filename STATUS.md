@@ -4,6 +4,35 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **COMPILED `new` BUMPS THE NURSERY THROUGH A STUB: AWFY GEOMEAN -3.6% ON THE PI, CD -11.5%, HAVLAK -11.1% (2026-12-05).**
+  Profiling Json on raspi4b put 21% of its benchmark core in the allocation calls (`Heap.alloc` -> `allocAs` ->
+  `Nursery.alloc`: IRQ save/mask, four flag checks, the gap loop, a zeroing loop, a per-object counter), on top of the
+  operand spill and reload Baseline wraps around every helper call. Now `vm/AllocStub` builds a ~45-instruction stub
+  in pinned code memory on first use (`Symbols.ALLOC_FAST`, metal JIT only): it masks IRQs, bumps this core's
+  nursery pointer, writes the header, zeroes the body, records a card crossing, restores the mask and returns the
+  block -- or 0 when fewer than 16 bytes would remain in the gap, and the site then makes its ordinary `Heap.alloc`
+  call. It writes only x0..x8, x16, x17 and calls no Java, so the fast path needs no spill and no stack map.
+  - **Increment 1 (no behaviour change).** Each core's bump pointer and gap limit moved from `Nursery`'s Java arrays
+    to raw cells at `Heap.NURSERY_CELLS` (0x03FF_0240, one `{cur, lim}` pair per core, zeroed by `Heap.init`), so the
+    stub can load them; `Nursery.allocBytes` is counted where a gap is left instead of per object, and `/gc` adds the
+    gaps in progress (`Nursery.allocatedBytes`). virt web server: 33 minors, 261.5 MB young -- 33 x 8 MiB less the
+    gap ends.
+  - **Uses.** Baseline `new` and lambda creation (`Baseline.allocObject`), except in a circular operand window and in
+    Uninterruptible code (the collector allocates while `Heap.noCollect` sends young requests mature, a rule only
+    `Heap.alloc` applies); the opt tier's `new` as `A64Select.ALLOCF`, with that narrow clobber set and the old call
+    in an out-of-line arm. **The opt half was not in the plan and is most of the win**: counting `Heap.alloc` calls
+    showed the Baseline stub alone moved Json from 32.3 M to 32.1 M, because the hotness counters (on by default since
+    O4-2c) move Json's hot methods to the opt tier. With it, 56 K. Havlak's remaining 25 M were lambda captures in
+    Baseline bodies (the opt tier declines `invokedynamic`), and `lowerLambda` taking the stub brought them to 96 K.
+    Storage allocates arrays (13.7 M objects, 54 M arrays), the next increment.
+  - `fastalloc=0` in `/etc/init` turns it off for an A/B on one image. virt, Json 5.87 -> 4.81 s; Havlak 4.90 -> 4.23 s.
+  - Pi (`129442db`), fastest of two vs the opt-collector build: CD 16.8 -> 14.9 s (-11.5%), Havlak 41.3 -> 36.7 s
+    (-11.1%), Json 44.2 -> 41.0 s (-7.2%), DeltaBlue -7.1%, Bounce -6.1%, Storage -4.1%; Richards +3.2% (it allocates
+    almost nothing; earlier pairs spread +-3%); geomean -3.6%; 14/14 both runs; web server up.
+  - `make test` 0 failures, OptDiff 0 mismatches (its symbols have no stub; the boots cover the new path); on virt 28
+    probes 28/28 in each of default, `gcmaps=2` (no shadow-map errors), `optjit=1` (1,068 methods opt-compiled) and
+    `gcnursery=2`.
+
 - **THE COLLECTOR IS OPT-COMPILED IN EVERY IMAGE: AWFY Havlak -9.5%, GEOMEAN -2.0% ON THE PI (2026-12-05).** Half
   of Havlak is collection, and `Nursery`, `VMGc` and `PreciseTrace` ran on Baseline -- no inlining, a call per slot
   scanned -- because `OptTier` left every `magic.Uninterruptible` class there after one interrupt-path failure

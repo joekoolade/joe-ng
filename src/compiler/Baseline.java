@@ -2118,13 +2118,46 @@ public final class Baseline
             cb.emit(A64Enc.movReg(pushReg(), 0));                    // push the reference
             return;
         }
-        cb.emitAll(A64Enc.loadImm64(0, size));                       // x0 = size (Heap.alloc arg)
-        spillLive(cb);                                            // Heap.alloc clobbers x9..
-        symbols.callHelper(cb, Symbols.HEAP_ALLOC);               // x0 = object base
-        reloadLive(cb);
+        allocObject(cb, size);                                    // x0 = object base
         symbols.tib(cb, 1, classIndex);                           // x1 = &TIB
         cb.emit(A64Enc.strx(1, 0, ObjectModel.TIB_OFFSET));          // header.tib = &TIB
         cb.emit(A64Enc.movReg(pushReg(), 0));                        // push the reference
+    }
+
+    /**
+     * x0 = a fresh young block of {@code size} bytes ({@code new}, a lambda): the nursery fast path
+     * (vm/AllocStub) first, then -- on its miss, or where it does not apply -- the ordinary {@code Heap.alloc} call.
+     *
+     * <p>The stub touches only x0..x8, x16, x17, so the operands in x9..x15 stay put and the fast path needs no
+     * spill; the miss arm spills, calls and reloads as before, so its call is mapped as before. Not for a circular
+     * operand window (its registers' contents are compile-time state the miss arm would have to reconcile), nor for
+     * Uninterruptible code: the collector allocates there while Heap.noCollect sends young requests to the mature
+     * heap, a rule only Heap.alloc applies.
+     */
+    private void allocObject(CodeBuffer cb, int size)
+    {
+        int want = (size + 7) & -8;
+        if (want < ObjectModel.HEADER_SIZE)
+        {
+            want = ObjectModel.HEADER_SIZE;
+        }
+        int fHave = -1;
+        int noteMark = spillN;
+        if (symbols.fastAlloc() && !deepStack && !uninterruptible() && want <= Symbols.ALLOC_FAST_MAX)
+        {
+            cb.emitAll(A64Enc.loadImm64(0, want));                   // x0 = the rounded size
+            symbols.callHelper(cb, Symbols.ALLOC_FAST);              // x0 = the block, or 0
+            fHave = cb.emit(A64Enc.cbnz(0, 0));
+        }
+        cb.emitAll(A64Enc.loadImm64(0, size));                       // x0 = size (Heap.alloc arg)
+        spillLive(cb);                                               // Heap.alloc clobbers x9..
+        symbols.callHelper(cb, Symbols.HEAP_ALLOC);                  // x0 = object base
+        reloadLive(cb);
+        if (fHave >= 0)
+        {
+            cb.set(fHave, A64Enc.cbnz(0, cb.wordCount() - fHave));
+            restoreSpillNote(cb, noteMark);                          // calls after the block pair with the spill before it
+        }
     }
 
     // ----- branches --------------------------------------------------------
@@ -2900,10 +2933,8 @@ public final class Baseline
     {
         int nc = paramCount(cpIndex);                            // captured values, on operand slots argBase..
         int argBase = sp - nc;
-        cb.emitAll(A64Enc.loadImm64(0, symbols.lambdaSize(cpIndex)));   // x0 = instance size
-        spillLive(cb);                                           // Heap.alloc clobbers x9.. (the captures)
-        symbols.callHelper(cb, Symbols.HEAP_ALLOC);              // x0 = lambda object
-        reloadLive(cb);                                          // captures back in their operand slots
+        allocObject(cb, symbols.lambdaSize(cpIndex));            // x0 = lambda object; the captures stay in their
+                                                                 //   operand slots (kept, or spilled and reloaded)
         symbols.lambdaTib(cb, 1, cpIndex);                       // x1 = synthetic TIB
         cb.emit(A64Enc.strx(1, 0, ObjectModel.TIB_OFFSET));      // obj.tib = TIB
         int c = 0;

@@ -2701,6 +2701,12 @@ public final class VM
         {
             Heap.promoteFast = 1;                      // gcpromote=1: copies skip the general free list (S7-4c A/B)
         }
+        DataReference fa = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("fastalloc"), fa.toAddress(), 8) == 1 && fa.loadUnsignedByte() == 0x30)
+        {
+            AllocStub.off = 1;                         // fastalloc=0: compiled new calls Heap.alloc only (A/B)
+            Uart.write(Magic.bytes("fastalloc: off\n"));
+        }
         GenCensus.on = 0;
         WriteBarrier.on = 0;
         Nursery.arm(mode, kb);
