@@ -848,6 +848,14 @@ class MetalSymbols implements Symbols
         {
             return VM.soeEntryAddr;
         }
+        if (helper == Symbols.THROW_NPE)
+        {
+            return VM.throwNpeAddr;
+        }
+        if (helper == Symbols.THROW_AIOOBE)
+        {
+            return VM.throwAioobeAddr;
+        }
         if (helper == Symbols.YIELDPOINT)
         {
             return VM.yieldpointAddr;

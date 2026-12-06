@@ -4,6 +4,25 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **SHARED THROW PATHS: AN OPT NULL/BOUNDS CHECK THROWS WITH ONE CALL (2026-12-06).** After #708, Json's largest
+  hot body (`readValue`, 2346 words at cap 35) was half throw blocks: 83 of them (42 NPE, 40 AIOOBE), each
+  allocate / `captureTrace` / `unwind` / halt, ~14 words. `A64Select.throwNew`: when no handler of the method being
+  compiled covers the check, the block is `bl VM.throwNpe` / `VM.throwAioobe` (`Symbols.THROW_NPE`/`THROW_AIOOBE`),
+  which throws from its caller's call site -- x30 - 4 and the caller's sp, as `VM.stackOverflowEntry` does -- so the
+  GC map, bci, inline sites and handler ranges at that call are the throw's (an inlined body's block keeps its
+  cover, so a caller's try still catches). HotSpot shares its implicit-exception stubs the same way. A check inside
+  its own method's try keeps the inline delivery.
+  - Opt code over the whole image in OptDiff's checks mode: 1,492,853 -> 1,049,212 words (-30%).
+  - Pi, Json 10 iterations, Json's core: L1I refills 53 M -> 21 M, mispredicts 67 M -> 43 M, cycles 28.3 G ->
+    26.9 G, steady state ~1.79 -> ~1.715 s. AWFY suite vs #708, two runs each: geomean -1.1%, Queens -5.0%, the
+    rest within ±3% (Json +1.1%).
+  - OptDiff simulates a shared throw as the allocate / capture / unwind it replaces, and RELOCATIONS accepts one
+    `throwNpe`/`throwAioobe` for Baseline's three calls. New `SharedThrowProbe`: a caller's try around an inlined
+    callee's checks, the handler reading values live across the throw, a check in its own try, a throw caught one
+    frame up, top-frame method and line of each kind.
+  - `make test` 0 failures, OptDiff 0 mismatches both modes; virt 21/21 by default and with `optjit=1`
+    (`sharedThrows=` 1318-7157 per batch).
+
 - **FINAL-CLASS TYPE TESTS BY EXACT TYPE; A CHECKCAST A PASSING INSTANCEOF PROVES IS DROPPED (2026-12-06).** The
   board's new performance counters (`vm/Pmu`, #707: per-core cycles, instructions, L1I refills, mispredicts, iTLB
   refills on `/prof`) showed what cap 64 costs Json: 2% FEWER instructions but 24% more cycles -- L1I refills x5.6,

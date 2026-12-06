@@ -240,9 +240,10 @@ Constraints that hold across all phases:
 - **Hot code size limits inlining (2026-12-06, measured with `vm/Pmu` #707).** Json at inline cap 64 (vs 35)
   retires 2% fewer instructions but takes 24% more cycles: L1I refills x5.6 (96 M -> 538 M), mispredicts x3, iTLB
   refills x19. Inlined bodies grow past the A72's 48 KB I-cache (`isDigit` 15 KB, `readArray` 20 KB, mostly cold).
-  Smaller inlined type tests were taken first; the rest, in value order:
-  (1) **Shared throw paths** -- one throw block per exception kind per method instead of one per check (the
-  framestates differ per bci, so a shared block needs the bci passed in, or deopt-style state per site).
+  Smaller inlined type tests (#708) and shared throw paths for NPE/AIOOBE (2026-12-06) were taken first; the rest:
+  (1) **More shared throw paths** -- the other implicit exceptions (ArithmeticException, ClassCastException,
+  ArrayStoreException, NegativeArraySize, the indexed AIOOBE message) still build a ~14-word block per check, and
+  a check inside its own method's try keeps the inline delivery.
   (2) **A size-aware inlining budget** -- stop growing a caller past a total code budget, as HotSpot's
   `DesiredMethodLimit` / `InlineSmallCode` do; today only the callee's bytecode size (`optinlinemax=`) and depth
   are limited.
