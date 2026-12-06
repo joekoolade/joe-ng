@@ -29,9 +29,9 @@ final class ForeignPool extends MetalSymbols
     private final Address base;
     private final int len;
     private final int reg;
-    private final Address callerBase;
-    private final int callerLen;
-    private final int callerReg;
+    private Address callerBase;
+    private int callerLen;
+    private int callerReg;
 
     ForeignPool(Address base, int len, int reg, Address callerBase, int callerLen, int callerReg)
     {
@@ -41,6 +41,17 @@ final class ForeignPool extends MetalSymbols
         this.callerBase = callerBase;
         this.callerLen = callerLen;
         this.callerReg = callerReg;
+    }
+
+    /**
+     * Leave to {@code outer}'s caller instead: this pool's instructions were inlined into a callee that is itself being
+     * inlined, and they are emitted in the OUTERMOST method's context, which is the one to go back to.
+     */
+    void reparent(ForeignPool outer)
+    {
+        callerBase = outer.callerBase;
+        callerLen = outer.callerLen;
+        callerReg = outer.callerReg;
     }
 
     public void enterPool()

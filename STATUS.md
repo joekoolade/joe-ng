@@ -4,6 +4,26 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **StringLatin1.equals BAKED BY HAND; THE BOARD INLINES A CALLEE'S OWN CALLS (`optinlinedepth=`) (2026-12-06).**
+  After #703 the Json core's top was image `String.equals` 13.2% and `StringLatin1.equals` 8.1% -- optimized, but
+  out-of-line calls on 1-char strings.
+  - `writer.BodyIntrinsics`: the writer bakes `StringLatin1.equals([B[B)Z` (HotSpot's `_equalsL`) as a 31-word
+    frameless leaf -- same array, lengths, eight bytes a load, the last partial word's bytes past the length shifted
+    out (an array block is rounded to 8, so the word is inside it). Every caller calls that body. Board profile: its
+    share of Json's core 8.1% -> 4.3%; Json's time and the AWFY geomean did not move beyond noise (+1.1%, two runs vs
+    #703; a same-image pair measured the noise at +-4% per benchmark, 0.0% geomean). `Latin1EqualsProbe` (lengths
+    0..40, a one-byte flip at every position, tails, substrings, high bytes) matches the host.
+  - `BoardCallees`: a callee's body runs the Inliner over its own calls while its class context is current, to
+    `maxDepth` levels (default 3; `optinlinedepth=1` is the old single level). A grandchild's `ForeignPool` is
+    re-parented to the outermost caller (`ForeignPool.reparent`), since emission happens in that context; nested levels
+    never speculate (the receiver profile and the deopt history are keyed by the top method's bcis). `nested=` on the
+    `optjit:` line.
+  - Pi, Json 10 iterations by cap/depth: 35/1 20.7 s, **35/3 20.0-20.2 s**, 64/1 22.7 s, 64/3 25.5 s. Inlining the
+    LARGER bodies (`String.equals`, 56 bytes) is a loss, and not the collector's: /gc shows the same collections at
+    35/3 (13 full, 1.28 s) as at 64/1 (12, 1.13 s). Under investigation.
+  - `make test` 0 failures, OptDiff 0 mismatches; virt probes 22/22 (with the inline-trace, guard, CHA, deopt and OSR
+    probes).
+
 - **THE IMAGE IS BAKED OPTIMIZED BY DEFAULT (`OPT ?= all`); `optinlinemax=` (2026-12-06).** Image-baked java.base
   methods carry no hotness counter (`Symbols.counterCell` is 0 in the writer), so the board's tier never recompiles
   them: on the Pi, image `String.equals` + `StringLatin1.equals` were ~17% of Json's core after #702. The writer's

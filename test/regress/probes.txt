@@ -213,6 +213,7 @@ StackOverflowProbe       solo             # the stack limit itself: three StackO
 SqrtProbe                                 # Math/StrictMath.sqrt lowered to FSQRT: bits must equal the host's
 InstanceOfProbe                           # inline instanceof (null/exact/display) and same-type arraycopy vs the runtime's answers
 StoreCheckProbe                           # inline aastore check (null/Object[]/exact/display) vs the runtime's answers
+Latin1EqualsProbe                         # hand-baked StringLatin1.equals: lengths 0..40, one-byte flips at every position, tails
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe

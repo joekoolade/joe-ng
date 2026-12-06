@@ -2716,6 +2716,11 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
     private CompiledMethod compile(String key, long base, boolean isEntry)
     {
         Resolved r = lookup(key);
+        CompiledMethod hand = BodyIntrinsics.forKey(key);
+        if (hand != null && !isEntry)
+        {
+            return hand;                              // an @IntrinsicCandidate body baked by hand (BodyIntrinsics)
+        }
         if (OptTier.selected(key, r.method))
         {
             CompiledMethod opt = OptTier.compile(key, r.cf, r.method, base, isEntry, this);

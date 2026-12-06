@@ -204,6 +204,8 @@ final class OptJit
         VM.printDec((int) (ticks * 1000L / Magic.readCNTFRQ_EL0()));
         Uart.write(Magic.bytes(" inlined="));
         VM.printDec(BoardCallees.inlined);
+        Uart.write(Magic.bytes(" nested="));
+        VM.printDec(BoardCallees.nestedInlined);
         Uart.write(Magic.bytes(" foreign="));
         VM.printDec(BoardCallees.inlinedForeign);
         Uart.write(Magic.bytes(" needsPool="));
