@@ -2076,10 +2076,15 @@ public final class VM
      * vectors. The stubs are heap buffers referenced only by the raw vector table, so a {@link Magic#gc}
      * frees them; call this again after any GC (before relying on the scheduler) to rebuild them.
      */
+    static long irqSwitchStub;         // the IRQ/FIQ vectors' context-switch stub (installSchedVectors)
+    static long svcSwitchStub;         // the synchronous vector's (SVC: a yield) context-switch stub
+
     static void installSchedVectors()
     {
         long irqStub = buildSwitchStub(Address.fromLong(scheduleAddr), false).toLong();
         long svcStub = buildSwitchStub(Address.fromLong(yieldPickAddr), true).toLong();
+        irqSwitchStub = irqStub;                           // named by CodeMap (codemap=1)
+        svcSwitchStub = svcStub;
         long e4 = vbarBase + 4L * 0x80L;                   // synchronous (Current EL, SPx) -> SVC/yield
         Address.fromLong(e4).store(A64Enc.b((int) ((svcStub - e4) / 4L)));
         long e5 = vbarBase + 5L * 0x80L;                   // IRQ (Current EL, SPx)
@@ -2810,6 +2815,11 @@ public final class VM
             Uart.write(Magic.bytes("optjit on for classes starting "));
             Uart.write(OptJit.prefix);
             Uart.putc(0x0A);
+        }
+        DataReference cm = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("codemap"), cm.toAddress(), 8) == 1 && cm.loadUnsignedByte() == 0x31)
+        {
+            CodeMap.on = 1;                               // codemap=1: print the JIT code map when main returns
         }
         DataReference oh = Heap.allocData(16);
         int ohn = manifestValue(conf, flen, Magic.bytes("opthot"), oh.toAddress(), 10);

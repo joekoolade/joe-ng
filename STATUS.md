@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE PROFILER NAMES JIT CODE (`codemap=1`) (2026-12-05).** qprof could name only image code: every sample in a
+  JIT-compiled body was `<arena>` -- 85% of Richards' benchmark core, a third or more of Json's and Havlak's -- and the
+  allocation work above was found in the third that WAS named. Now `vm/CodeMap`, with `codemap=1` in `/etc/init`,
+  prints `codemap <start> <end> <tier> <name>` for every JIT body just before `[main returned` (the line qprof stops
+  at): `B` Baseline and `O` optimizing (the registry and the hotness cells -- both bodies of a recompiled method, since
+  activations that entered before the switch finish in Baseline), `C` class initializers, and `S` the shared
+  generated stubs (lazy-compile, link, virtual-resolve, MethodHandle and invokedynamic trampolines, the deopt trap, the
+  allocation stub, the exception vectors, and the IRQ and SVC switch stubs, whose addresses `VM.installSchedVectors`
+  now keeps). `qprof.pl` records an arena pc or return address as `@<hex>`, and `qprof-tally.pl` names it from the
+  log. `scripts/qprof.sh` takes `QARGS`/`QCP` (args, classpath) and always sets `codemap=1`. Not named: OSR and
+  deopt-resume bodies, per-method lazy stubs, lambda thunks; a body swept mid-run names its later occupant.
+  - Json's benchmark core (raspi4b, 91 samples), nothing left `<arena>`: `Nursery.forward` 31.9%, the type-check slow
+    paths (`typeAssignable`, `instanceOf`, `isArrayType`) ~11%, the arraycopy entry ~10%, `String.equals` +
+    `StringLatin1.equals` + `String.coder` ~10%, the allocation stub 6.6%. Richards is optimizing bodies
+    (`Scheduler.schedule` [O] 5.7%, `queuePacket` [O], the task lambdas [O]) -- code quality, no runtime hot spot.
+  - **Found by it:** `String.equals`, `StringLatin1.equals` and `String.coder` run as IMAGE code -- baked by the
+    writer, whose `Symbols.counterCell` is 0 -- so these hot java.base methods have no hotness counter and never
+    reach the optimizing tier.
+  - The dump costs nothing unless asked (~3.5 s of QEMU time for ~5,100 lines when it is). `make test` 0 failures,
+    OptDiff 0 mismatches; virt probes 10/10, and 4/4 with `codemap=1`. Also: benchmarks/README.md's HotSpot table
+    re-measured -- geomean 7.8x -> 5.2x on the Mac since 2026-12-03.
+
 - **ARRAYS TAKE THE NURSERY STUB TOO: AWFY STORAGE -36.5%, JSON -15.4%, GEOMEAN -6.7% ON THE PI (2026-12-05).** The
   allocation stub (#697, next card) covered `new` and lambdas; Storage allocates arrays (13.7 M objects, 54 M arrays
   on virt), so it had not moved. `vm/AllocStub` now builds two entries in one pinned buffer around one bump body:

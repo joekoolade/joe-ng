@@ -604,6 +604,7 @@ public final class Loader
         long unused = Magic.call2(buf, argv.toLong(), 0L);  // main(args) -- x1 unused by a 1-arg static
         reportSyncCoverage();
         ClassInitializer.reportPendInitDrops();
+        CodeMap.dumpIfOn();                                // codemap=1: name the JIT code for the host profiler
         Uart.write(Magic.bytes("\n[main returned normally]\n"));
         OptJit.report();                                   // optjit=1: what the optimizing tier compiled
         reportGc();
@@ -780,6 +781,7 @@ public final class Loader
         long unused = Magic.call2(buf, argv.toLong(), 0L);  // main(args) — x1 unused by a 1-arg static
         reportSyncCoverage();
         ClassInitializer.reportPendInitDrops();
+        CodeMap.dumpIfOn();                                // codemap=1: name the JIT code for the host profiler
         Uart.write(Magic.bytes("\n[main returned normally]\n"));
         OptJit.report();                                   // optjit=1: what the optimizing tier compiled
         reportGc();
