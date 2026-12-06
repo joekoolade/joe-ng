@@ -14,6 +14,7 @@ package vm;
 import board.Uart;
 import magic.Address;
 import magic.Magic;
+import objectmodel.ObjectModel;
 
 /**
  * {@code codemap=1} in {@code /etc/init}: when a launched program's main returns, print where every JIT-compiled body
@@ -40,6 +41,17 @@ final class CodeMap
     /** {@code codemap=1}. */
     static int on;
 
+    /**
+     * The window of the map's text that {@link #read} is filling: bytes [winOff, winOff + winLen) go into the long[]
+     * at {@code winArr}, the rest are counted and dropped. There is no buffer: a 4 MB one, allocated after a program
+     * had fragmented the large-object region, halted the board with {@code large region OOM} (2026-12-05).
+     */
+    private static boolean toWindow;
+    private static long winArr;
+    private static long winOff;
+    private static long winLen;
+    private static long winPos;
+
     /** Print the map if {@code codemap=1}; called before the {@code [main returned} line the profiler stops at. */
     static void dumpIfOn()
     {
@@ -47,6 +59,85 @@ final class CodeMap
         {
             return;
         }
+        toWindow = false;
+        dump();
+    }
+
+    /**
+     * Bytes [off, off + n) of the map's text, 8 to a word, into the long[] {@code arr} (the board profiler's
+     * {@code /prof/codemap}, a window at a time); the count written -- less than {@code n} at the end. The text is
+     * generated afresh for each window, so a compile between two windows can shift the later ones; the reader
+     * stops at {@code codemap end}.
+     */
+    static long read(long off, long arr, long n)
+    {
+        winArr = arr;
+        winOff = off;
+        winLen = n;
+        winPos = 0L;
+        toWindow = true;
+        dump();
+        toWindow = false;
+        long got = winPos - off;
+        if (got < 0L)
+        {
+            return 0L;
+        }
+        return got < n ? got : n;
+    }
+
+    private static void out(int b)
+    {
+        if (!toWindow)
+        {
+            Uart.putc(b);
+            return;
+        }
+        long k = winPos - winOff;
+        if (k >= 0L && k < winLen)
+        {
+            Address.fromLong(winArr).plus(ObjectModel.ARRAY_BASE_OFFSET + k).store((byte) b);
+        }
+        winPos += 1L;
+    }
+
+    private static void out(byte[] s)
+    {
+        int i = 0;
+        while (i < s.length)
+        {
+            out(s[i]);
+            i += 1;
+        }
+    }
+
+    /** {@code 0x} and 16 upper-case hex digits, as VM.printHex. */
+    private static void outHex(long v)
+    {
+        out(0x30);
+        out(0x78);
+        int sh = 60;
+        while (sh >= 0)
+        {
+            int d = (int) ((v >>> sh) & 0xFL);
+            out(d < 10 ? 0x30 + d : 0x41 + d - 10);
+            sh -= 4;
+        }
+    }
+
+    /** A Utf8 name's bytes ({@code len} of them at {@code p}), as Loader.writeName. */
+    private static void outName(Address p, int len)
+    {
+        int i = 0;
+        while (i < len)
+        {
+            out(p.plus(i).loadUnsignedByte());
+            i += 1;
+        }
+    }
+
+    private static void dump()
+    {
         int nOpt = OptJit.recompiledCells();
         long[] base = new long[nOpt];                          // per recompiled cell: its Baseline body and its
         long[] opt = new long[nOpt];                           //   optimizing body
@@ -94,8 +185,8 @@ final class CodeMap
             {
                 head(e, 'C');
                 Address nb = ClassInitializer.clinitBase.get(c).plus(ClassInitializer.clinitNameOff[c]);
-                Loader.writeName(nb.plus(2), u2(nb));
-                Uart.write(Magic.bytes(".<clinit>\n"));
+                outName(nb.plus(2), u2(nb));
+                out(Magic.bytes(".<clinit>\n"));
             }
             c += 1;
         }
@@ -109,7 +200,7 @@ final class CodeMap
         stub(VM.vbarBase, Magic.bytes("<exception vectors>"));          // a pc here: an exception just taken
         stub(VM.irqSwitchStub, Magic.bytes("<IRQ switch stub>"));
         stub(VM.svcSwitchStub, Magic.bytes("<SVC yield switch stub>"));
-        Uart.write(Magic.bytes("codemap end\n"));
+        out(Magic.bytes("codemap end\n"));
     }
 
     /** A shared generated stub, tier {@code S}. */
@@ -118,8 +209,8 @@ final class CodeMap
         if (inArena(at))
         {
             head(at, 'S');
-            Uart.write(name);
-            Uart.putc(0x0A);
+            out(name);
+            out(0x0A);
         }
     }
 
@@ -149,25 +240,25 @@ final class CodeMap
 
     private static void head(long start, int tier)
     {
-        Uart.write(Magic.bytes("codemap "));
-        VM.printHex(start);
-        Uart.putc(0x20);
-        VM.printHex(Heap.codeBlockEndAt(Address.fromLong(start)).toLong());
-        Uart.putc(0x20);
-        Uart.putc(tier);
-        Uart.putc(0x20);
+        out(Magic.bytes("codemap "));
+        outHex(start);
+        out(0x20);
+        outHex(Heap.codeBlockEndAt(Address.fromLong(start)).toLong());
+        out(0x20);
+        out(tier);
+        out(0x20);
     }
 
     private static void line(long start, int tier, RVMMethod m)
     {
         head(start, tier);
         Address cn = m.base.toAddress().plus(m.classOff);
-        Loader.writeName(cn.plus(2), u2(cn));
-        Uart.putc(0x2E);
+        outName(cn.plus(2), u2(cn));
+        out(0x2E);
         Address nn = m.base.toAddress().plus(m.nameOff);
-        Loader.writeName(nn.plus(2), u2(nn));
+        outName(nn.plus(2), u2(nn));
         Address dn = m.base.toAddress().plus(m.descOff);
-        Loader.writeName(dn.plus(2), u2(dn));
-        Uart.putc(0x0A);
+        outName(dn.plus(2), u2(dn));
+        out(0x0A);
     }
 }

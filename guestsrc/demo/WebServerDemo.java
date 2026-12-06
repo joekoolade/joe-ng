@@ -11,6 +11,7 @@
  */
 package demo;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -146,6 +147,11 @@ public class WebServerDemo
         {
             body = statsPage("Network", now, MetalStats.NET);
         }
+        else if (path.equals("/prof") || path.startsWith("/prof/"))
+        {
+            profile(req, out);
+            return BootUpdate.NONE;
+        }
         else if (path.equals("/boot") || path.equals("/boot/"))
         {
             body = BootPage.render(now, zone);
@@ -160,6 +166,61 @@ public class WebServerDemo
     }
 
     static final String FOOT = "</body></html>\n";
+
+    /**
+     * The board profiler (vm.Prof), as plain text for scripts/piprof.sh: {@code /prof?start[&n=<per core>]},
+     * {@code /prof?stop}, {@code /prof} (status), {@code /prof/samples?from=<i>} (up to 16384 samples, one
+     * {@code core pc lr sp-word} line each, hex) and {@code /prof/codemap} (vm.CodeMap's lines).
+     */
+    static void profile(Http.Request req, OutputStream out) throws IOException
+    {
+        String q = req.query;
+        if (req.path.equals("/prof/codemap"))
+        {
+            Http.respond(out, "200 OK", "text/plain; charset=utf-8", MetalStats.codeMap());
+            return;
+        }
+        if (req.path.equals("/prof/samples"))
+        {
+            long from = 0L;
+            for (String part : q.split("&"))
+            {
+                if (part.startsWith("from="))
+                {
+                    from = Long.parseLong(part.substring(5));
+                }
+            }
+            long[] w = new long[4 * 16384];
+            int n = MetalStats.profSamples(from, w);
+            StringBuilder sb = new StringBuilder(n * 12);
+            for (int i = 0; i + 3 < n; i += 4)
+            {
+                sb.append(w[i]).append(' ').append(Long.toHexString(w[i + 1])).append(' ')
+                        .append(Long.toHexString(w[i + 2])).append(' ').append(Long.toHexString(w[i + 3])).append('\n');
+            }
+            Http.respond(out, "200 OK", "text/plain; charset=utf-8", sb.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        long cmd = 2L;
+        long perCore = 0L;
+        for (String part : q.split("&"))
+        {
+            if (part.equals("start"))
+            {
+                cmd = 1L;
+            }
+            else if (part.equals("stop"))
+            {
+                cmd = 0L;
+            }
+            else if (part.startsWith("n="))
+            {
+                perCore = Long.parseLong(part.substring(2));
+            }
+        }
+        long[] s = MetalStats.prof(cmd, perCore);
+        Http.text(out, "200 OK", "samples " + s[0] + " dropped " + s[1] + " capacity " + s[2] + " on " + s[3] + "\n");
+    }
 
     /** The document head, the style and the link bar every page shares. */
     static String head(String title)
