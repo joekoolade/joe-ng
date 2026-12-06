@@ -724,7 +724,7 @@ public final class A64Emit
         }
         else if (op == A64Select.ALLOCF)
         {
-            syms.callHelper(cb, Symbols.ALLOC_FAST);       // no site: the stub never reaches a safepoint
+            syms.callHelper(cb, x.aux);                    // no site: the stub never reaches a safepoint
         }
         else if (op == A64Select.TRAP)
         {

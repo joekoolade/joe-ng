@@ -2160,6 +2160,36 @@ public final class Baseline
         }
     }
 
+    /**
+     * The length on top of the operand stack is replaced by a fresh array of it ({@code newarray},
+     * {@code anewarray}; the caller tags it): the nursery fast path ({@link Symbols#ALLOC_FAST_ARRAY}) first, as
+     * {@link #allocObject} for objects, then -- on its miss, or where it does not apply -- the ordinary
+     * {@code Heap.allocArray} call. On both arms the array ends in the length's own operand register.
+     */
+    private void allocArray(CodeBuffer cb, int elemSize)
+    {
+        int fDone = -1;
+        int noteMark = spillN;
+        if (symbols.fastAlloc() && !deepStack && !uninterruptible() && symbols.implicitChecks())
+        {
+            int lenReg = opSlot(sp - 1);                             // shallow: x(OP_BASE + sp - 1), no code
+            cb.emit(A64Enc.movReg(0, lenReg));                       // x0 = the length (checked non-negative)
+            cb.emit(A64Enc.movz(1, elemSize, 0));                    // x1 = the element size
+            symbols.callHelper(cb, Symbols.ALLOC_FAST_ARRAY);        // x0 = the array, or 0
+            int fSlow = cb.emit(A64Enc.cbz(0, 0));
+            cb.emit(A64Enc.movReg(lenReg, 0));                       // the array replaces the length
+            fDone = cb.emit(A64Enc.b(0));
+            cb.set(fSlow, A64Enc.cbz(0, cb.wordCount() - fSlow));
+        }
+        loadConst(cb, elemSize);                                     // push elemSize
+        emitCall(cb, 2, true, false, SYM_HELPER, Symbols.HEAP_ALLOC_ARRAY); // (length,elemSize)->ref, same register
+        if (fDone >= 0)
+        {
+            cb.set(fDone, A64Enc.b(cb.wordCount() - fDone));
+            restoreSpillNote(cb, noteMark);                          // calls after the block pair with the spill before it
+        }
+    }
+
     // ----- branches --------------------------------------------------------
     private void branchZero(CodeBuffer cb, byte[] code, int pos, boolean eq)
     {
@@ -4323,8 +4353,7 @@ public final class Baseline
     private void lowerNewArray(int atype, CodeBuffer cb, int pos)
     {
         negativeSizeCheck(cb, pos);                              // length is on top; NegativeArraySizeException if < 0
-        loadConst(cb, arrayElemSize(atype));                     // push elemSize
-        emitCall(cb, 2, true, false, SYM_HELPER, Symbols.HEAP_ALLOC_ARRAY); // (length,elemSize)->ref
+        allocArray(cb, arrayElemSize(atype));                    // (length) -> ref
         symbols.tagArray(cb, opSlot(sp - 1), atype, false);    // tag the result (top of stack) as its array Type
     }
 
@@ -4399,8 +4428,7 @@ public final class Baseline
     private void lowerAnewArray(CodeBuffer cb, int classCp, int pos)
     {
         negativeSizeCheck(cb, pos);                             // length is on top; NegativeArraySizeException if < 0
-        loadConst(cb, ObjectModel.WORD);                        // 8-byte reference elements
-        emitCall(cb, 2, true, false, SYM_HELPER, Symbols.HEAP_ALLOC_ARRAY); // (length,elemSize)->ref
+        allocArray(cb, ObjectModel.WORD);                       // 8-byte reference elements: (length) -> ref
         symbols.tagArray(cb, opSlot(sp - 1), classCp, true);  // tag the result as [L<element>;
     }
 

@@ -49,26 +49,44 @@ public final class AllocStub implements Uninterruptible
      *  crossing map needs at most one store. */
     public static final int MAX_FAST = compiler.Symbols.ALLOC_FAST_MAX;
 
-    /** The stub's address, 0 until {@link #stub} builds it. */
+    /** The object entry's address ({@link compiler.Symbols#ALLOC_FAST}), 0 until {@link #build} runs. */
     static long addr;
+
+    /** The array entry's address ({@link compiler.Symbols#ALLOC_FAST_ARRAY}), built with {@link #addr}. */
+    static long arrayAddr;
 
     /** {@code fastalloc=0} in {@code /etc/init}: compiled code calls {@code Heap.alloc} as before (A/B). */
     static int off;
 
-    /** Whether code compiled now should branch to the stub: the nursery is on and the stub not switched off. */
+    /**
+     * Whether code compiled now should branch to the stubs: the nursery is on, the stubs are not switched off, and
+     * arrays carry no allocation-site word ({@code gcheap=2}, {@link HeapShadow#sites}), which only
+     * {@link Heap#allocArray} adds.
+     */
     static boolean enabled()
     {
-        return Nursery.on != 0 && off == 0;
+        return Nursery.on != 0 && off == 0 && HeapShadow.sites == 0;
     }
 
-    /** The stub, built on first use (under the loader lock, like the other generated trampolines). */
+    /** The object entry, both entries built on first use (under the loader lock, like the generated trampolines). */
     static long stub()
     {
         if (addr == 0L)
         {
-            addr = build();
+            build();
         }
         return addr;
+    }
+
+    /** The array entry: x0 = the length (non-negative: the site checked it), x1 = the element size (1, 2, 4 or 8);
+     *  x0 = the array -- element-size word, length, zeroed elements -- or 0, and the site calls Heap.allocArray. */
+    static long arrayStub()
+    {
+        if (addr == 0L)
+        {
+            build();
+        }
+        return arrayAddr;
     }
 
     private static int put(Address buf, int w, int insn)
@@ -88,11 +106,38 @@ public final class AllocStub implements Uninterruptible
         return w;
     }
 
-    private static long build()
+    private static void build()
     {
-        Address buf = Heap.allocCode(256);
+        Address buf = Heap.allocCode(512);
         Heap.pinCodeAt(buf);                                   // reached only by branches: the sweep must keep it
-        int w = 0;
+        int w = bump(buf, 0, false);
+        long arr = buf.toLong() + (long) w * 4L;
+        // The array entry: x7 = the length, x8 = the element size, x0 = ARRAY_BASE + length * size rounded to 8.
+        // Too big for the fast path -- or a length that is not a canonical non-negative int, which compares as huge
+        // -- declines before anything is masked or bumped.
+        w = put(buf, w, A64Enc.sxtw(7, 0));
+        w = put(buf, w, A64Enc.movReg(8, 1));
+        w = put(buf, w, A64Enc.mulReg(0, 7, 8));
+        w = put(buf, w, A64Enc.addImm(0, 0, ObjectModel.ARRAY_BASE_OFFSET + 7));
+        w = put(buf, w, A64Enc.lsrImm(0, 0, 3));
+        w = put(buf, w, A64Enc.lslImm(0, 0, 3));
+        w = put(buf, w, A64Enc.movz(16, MAX_FAST, 0));
+        w = put(buf, w, A64Enc.cmpReg(0, 16));
+        w = put(buf, w, A64Enc.bcond(A64Enc.LS, 3));           // fits: on to the bump
+        w = put(buf, w, A64Enc.movz(0, 0, 0));
+        w = put(buf, w, A64Enc.ret());
+        w = bump(buf, w, true);
+        Heap.publishCode(buf, buf.plus((long) w * 4L));
+        arrayAddr = arr;
+        addr = buf.toLong();
+    }
+
+    /**
+     * The bump itself, from word {@code w}: x0 = the rounded size in, x0 = the block or 0 out. For an array
+     * ({@code array}), x7 = the length and x8 = the element size are stored once the body is zeroed.
+     */
+    private static int bump(Address buf, int w, boolean array)
+    {
         w = put(buf, w, A64Enc.mrs(17, A64Enc.DAIF));          // x17 = the caller's mask
         w = put(buf, w, A64Enc.msrDaifSet(2));                 // IRQs off: nothing can split the bump
         w = put(buf, w, A64Enc.mrs(16, A64Enc.MPIDR_EL1));
@@ -118,6 +163,13 @@ public final class AllocStub implements Uninterruptible
         w = put(buf, w, A64Enc.addImm(5, 5, 8));
         w = put(buf, w, A64Enc.b(loop - w));
         buf.plus((long) fZeroed * 4L).store(A64Enc.bcond(A64Enc.HS, w - fZeroed));
+        if (array)
+        {
+            // Heap.arrayAs's header: the element size in the TIB word (tagArray replaces it with the array's TIB),
+            // then the length.
+            w = put(buf, w, A64Enc.strx(8, 2, ObjectModel.TIB_OFFSET));
+            w = put(buf, w, A64Enc.strx(7, 2, ObjectModel.ARRAY_LENGTH_OFFSET));
+        }
         // The crossing map (Nursery.cross): a card whose first byte falls in [cur, end) records cur. At most one
         // does (size <= MAX_FAST); (cur - 1) ^ (end - 1) has a bit at or above CARD_SHIFT exactly when one does,
         // and it is the card holding end - 1.
@@ -141,7 +193,6 @@ public final class AllocStub implements Uninterruptible
         w = put(buf, w, A64Enc.msr(A64Enc.DAIF, 17));          // miss: x0 = 0, the caller's Heap.alloc decides
         w = put(buf, w, A64Enc.movz(0, 0, 0));
         w = put(buf, w, A64Enc.ret());
-        Heap.publishCode(buf, buf.plus((long) w * 4L));
-        return buf.toLong();
+        return w;
     }
 }
