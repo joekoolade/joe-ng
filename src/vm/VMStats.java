@@ -40,6 +40,14 @@ public final class VMStats
     static final int GROUP_LOCKS = 2;
     static final int GROUP_THREADS = 3;
     static final int GROUP_NET = 4;
+    /** The board profiler ({@link Prof}): in, {cmd, n} -- 1 start with n samples per core (0: the default), 0 stop,
+     *  2 neither; out, {samples, dropped, per-core capacity, on}. */
+    static final int GROUP_PROF = 5;
+    /** Samples from index arr[0] on, {core, pc, lr, [sp]} each; the words written. */
+    static final int GROUP_PROF_SAMPLES = 6;
+    /** The JIT code map's text ({@link CodeMap#read}), from byte arr[0] on, 8 bytes to an element; the bytes
+     *  written. */
+    static final int GROUP_CODEMAP = 7;
     /** Group 100 + t: task t's row of the scheduler's table. */
     static final int GROUP_TASK = 100;
 
@@ -102,11 +110,68 @@ public final class VMStats
         {
             return net(arr, len);
         }
+        if (g == GROUP_PROF)
+        {
+            return prof(arr, len);
+        }
+        if (g == GROUP_PROF_SAMPLES)
+        {
+            return profSamples(arr, len);
+        }
+        if (g == GROUP_CODEMAP)
+        {
+            return codeMap(arr, len);
+        }
         if (g >= GROUP_TASK)
         {
             return task(g - GROUP_TASK, arr, len);
         }
         return -1L;
+    }
+
+    private static long get(long arr, long len, int i)
+    {
+        if ((long) i >= len)
+        {
+            return 0L;
+        }
+        return Address.fromLong(arr).plus(ObjectModel.ARRAY_BASE_OFFSET + (long) i * 8L).loadLong();
+    }
+
+    private static long prof(long arr, long len)
+    {
+        long cmd = get(arr, len, 0);
+        if (cmd == 1L)
+        {
+            Prof.start(get(arr, len, 1));
+        }
+        else if (cmd == 0L)
+        {
+            Prof.stop();
+        }
+        int i = 0;
+        i = put(arr, len, i, Prof.total());
+        i = put(arr, len, i, Prof.dropped);
+        i = put(arr, len, i, Prof.cap);
+        i = put(arr, len, i, (long) Prof.on);
+        return (long) i;
+    }
+
+    private static long profSamples(long arr, long len)
+    {
+        long from = get(arr, len, 0);
+        int o = 0;
+        while ((long) (o + 4) <= len && Prof.read(from, arr, o))
+        {
+            from += 1L;
+            o += 4;
+        }
+        return (long) o;
+    }
+
+    private static long codeMap(long arr, long len)
+    {
+        return CodeMap.read(get(arr, len, 0), arr, len * 8L);
     }
 
     /** Store {@code v} at index {@code i} if the array has room; answer i + 1. */

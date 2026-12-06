@@ -4,6 +4,24 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE PI PROFILES ITSELF: `vm/Prof`, `/prof`, scripts/piprof.sh (2026-12-06).** qprof samples QEMU's TCG, whose
+  costs are not an A72's: it put 32% of Json in `Nursery.forward`, where the Pi's `/gc` shows minor collections at
+  3.7%. Now each core's timer tick (`VMScheduler.schedule`, ~100 Hz a core) records the interrupted pc, x30 and the
+  word at the interrupted sp -- skipping the idle task -- into a per-core block allocated once by the first start
+  (768 KB a core by default) and kept, so the tick takes no lock. The web server serves `/prof?start[&n=]`, `?stop`,
+  `?status`, `/prof/samples?from=` and `/prof/codemap` (VMStats groups 5-7); `CodeMap` now writes its text into the
+  caller's window, generated afresh per window, with no buffer -- a 4 MB buffer allocated after a run fragmented the
+  large region halted the board with `large region OOM`. `scripts/piprof.sh fetch` rebuilds the image with the symbol
+  map, refuses unless its build id is the Pi's, and writes qprof-tally.pl's format.
+  - Json on the Pi (build c721c804, 10 iterations, benchmark core 3,712 samples): the allocation stub 16.6% (its
+    IRQ-masked region bills to it), the type-check slow paths ~17% (`typeAssignable` 6.3, `instanceOf` 6.2,
+    `isArrayType` 2.6, `checkCast` 2.3), the arraycopy path ~16% (`copySameType` 7.8, `RawCopy.copy` 2.9), image-baked
+    `String.equals` + `StringLatin1.equals` 12.4%, `String.substring` [O] 8.9%; `Nursery.forward` not in the top 22.
+  - **Found by it:** core 0 spins: 96% of its samples are `taskYield`/`schedUnlock` under
+    `VMScheduler.semWaitTimeout`, from `WlanPoll.rxTask` (62%) and `Tcp.waitEvent` (11%) -- a timed wait that yields
+    in a loop instead of sleeping.
+  - `make test` 0 failures, OptDiff 0 mismatches; virt probes 10/10; the virt `/prof` sequence twice with no OOM.
+
 - **THE PROFILER NAMES JIT CODE (`codemap=1`) (2026-12-05).** qprof could name only image code: every sample in a
   JIT-compiled body was `<arena>` -- 85% of Richards' benchmark core, a third or more of Json's and Havlak's -- and the
   allocation work above was found in the third that WAS named. Now `vm/CodeMap`, with `codemap=1` in `/etc/init`,

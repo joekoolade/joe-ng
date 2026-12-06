@@ -380,6 +380,46 @@ public final class MetalStats
         return taskThread0(t);
     }
 
+    /** The board profiler (vm.Prof): command 1 starts it with {@code perCore} samples per core (0: the default),
+     *  0 stops it, 2 does neither; answers {samples, dropped, per-core capacity, on}. */
+    public static long[] prof(long command, long perCore)
+    {
+        long[] v = new long[4];
+        v[0] = command;
+        v[1] = perCore;
+        fill0(5, v);
+        return v;
+    }
+
+    /** Profiler samples from index {@code from} on into {@code out}, {core, pc, lr, [sp]} each; the words written. */
+    public static int profSamples(long from, long[] out)
+    {
+        out[0] = from;
+        return (int) fill0(6, out);
+    }
+
+    /** The JIT code map's text (vm.CodeMap), as bytes: generated a 256 KB window at a time. */
+    public static byte[] codeMap()
+    {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        long[] w = new long[32768];
+        long off = 0L;
+        while (true)
+        {
+            w[0] = off;
+            int n = (int) fill0(7, w);
+            for (int i = 0; i < n; i++)
+            {
+                b.write((int) (w[i >> 3] >>> ((i & 7) * 8)) & 0xFF);
+            }
+            off += n;
+            if (n < w.length * 8)
+            {
+                return b.toByteArray();
+            }
+        }
+    }
+
     /** VM native ({@code VMStats.fill}): write group {@code group} into {@code out}; the count, or -1. */
     private static native long fill0(int group, long[] out);
 

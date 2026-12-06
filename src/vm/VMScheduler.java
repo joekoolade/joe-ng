@@ -952,6 +952,10 @@ public final class VMScheduler implements Uninterruptible
             ticks = ticks + 1L;
             Magic.writeCNTP_TVAL_EL0(timerReload);         // re-arm the next tick
             Irq.end(id);
+            if (Prof.on != 0)
+            {
+                Prof.sample(curSp);                        // /prof: what this core was running
+            }
             return switchOrRequest(curSp);
         }
         if (id == Uart.spi())                              // console UART (shared RX/TX) -> the driver's rings
