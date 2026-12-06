@@ -47,6 +47,9 @@ final class BoardCallees implements CalleeBodies
     /** The largest callee inlined, in bytecode bytes: HotSpot's {@code MaxInlineSize}, as the writer's. */
     static final int INLINE_MAX = 35;
 
+    /** The cap in force: {@link #INLINE_MAX} unless {@code optinlinemax=<bytes>} in {@code /etc/init} (an A/B). */
+    static int inlineMax = INLINE_MAX;
+
     static int inlined;           // callee bodies offered and taken
     static int inlinedVirtual;    // ... of them, invokevirtuals that bind statically
     static int inlinedForeign;    // ... of them, from another class (O4-3b)
@@ -516,7 +519,7 @@ final class BoardCallees implements CalleeBodies
     private MFunc body(FoundMethod f, int nameOff, boolean foreignCtx)
     {
         int len = ClassBytes.codeLength(f.code);
-        if (len > INLINE_MAX || f.isSync != 0 || ClassBytes.u2(f.code + len) != 0)
+        if (len > inlineMax || f.isSync != 0 || ClassBytes.u2(f.code + len) != 0)
         {
             return null;                                // too big, a monitor, or handlers
         }
