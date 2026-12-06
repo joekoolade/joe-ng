@@ -2879,6 +2879,11 @@ public final class VM
             VM.printDec(t);
             Uart.putc(0x0A);
         }
+        DataReference odp = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("optdump"), odp.toAddress(), 8) > 0 && odp.loadUnsignedByte() == 0x31)
+        {
+            OptJit.dump = 1;                              // optdump=1: print each recompiled body's words (debug)
+        }
         DataReference oid = Heap.allocData(16);
         int oidn = manifestValue(conf, flen, Magic.bytes("optinlinedepth"), oid.toAddress(), 8);
         if (oidn > 0)

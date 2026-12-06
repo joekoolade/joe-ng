@@ -658,6 +658,34 @@ final class OptJit
         }
         recompiled += 1;
         redirected += LazyCompiler.redirectBody(body, opt);   // the holders that can name the new body directly
+        if (dump != 0)
+        {
+            dumpBody(opt);
+        }
+    }
+
+    /** {@code optdump=1}: print every recompiled body's words (a debug aid; name them with codemap=1). */
+    static int dump;
+
+    /** {@code optdump <start> <word> <word> ...} up to the end of the body's code block, 8 words a line. */
+    private static void dumpBody(long opt)
+    {
+        long end = Heap.codeBlockEndAt(Address.fromLong(opt)).toLong();
+        long a = opt;
+        while (a < end)
+        {
+            Uart.write(Magic.bytes("optdump "));
+            VM.printHex(a);
+            int k = 0;
+            while (k < 8 && a < end)
+            {
+                Uart.putc(0x20);
+                VM.printHex((long) Address.fromLong(a).loadInt() & 0xFFFFFFFFL);
+                a += 4L;
+                k += 1;
+            }
+            Uart.putc(0x0A);
+        }
     }
 
     /** The optimizing tier's body for the method at {@code code}, if another counted body of it got one; else 0. */
