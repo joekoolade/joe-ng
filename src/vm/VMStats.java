@@ -267,7 +267,7 @@ public final class VMStats
         i = put(arr, len, i, Nursery.slot >> 10);                          // ... KB per core
         i = put(arr, len, i, Nursery.minors);                              // ... minor phases
         i = put(arr, len, i, Nursery.fulls);                               // ... of which went on as full collections
-        i = put(arr, len, i, Nursery.allocBytes);                          // ... bytes allocated young
+        i = put(arr, len, i, Nursery.allocatedBytes());                        // ... bytes allocated young
         i = put(arr, len, i, Nursery.copiedBytes);                         // ... bytes copied (promoted)
         i = put(arr, len, i, Nursery.copiedObjects);                       // ... objects copied
         i = put(arr, len, i, Nursery.survivedLast);                        // ... bytes copied by the last one

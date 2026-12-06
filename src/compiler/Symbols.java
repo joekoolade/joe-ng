@@ -152,6 +152,12 @@ public interface Symbols
     /** Where a prologue's stack check (sp below the task's TPIDR_EL1 limit) branches once it has popped its frame:
      *  vm/VM.stackOverflowEntry()V, which throws java/lang/StackOverflowError from the caller's call site. */
     int SOE_ENTRY = 73;         // vm/VM.stackOverflowEntry()V
+    /** A {@code new}'s nursery fast path (Baseline.lowerNew): x0 = the rounded size in, the block or 0 out; clobbers
+     *  only x1..x8, x16, x17. Generated at run time (vm/AllocStub), not a Java method; see {@link #fastAlloc}. */
+    int ALLOC_FAST = 74;        // vm.AllocStub.addr (generated on first use)
+    /** The largest block {@link #ALLOC_FAST} takes: one nursery card (vm.Nursery.CARD_SHIFT = 12), so a block
+     *  spans at most one card start and the stub's crossing-map update is a single store. */
+    int ALLOC_FAST_MAX = 4096;
 
     /**
      * The yieldpoint request word (frames/GC arc S3): one byte per core, nonzero while that core is asked to
@@ -227,6 +233,10 @@ public interface Symbols
      *  {@code printStackTrace()} has frames even for a same-method inline catch). Metal JIT only;
      *  the image writer's exceptions are internal and its methods carry no on-metal line info. */
     default boolean captureTraces() { return false; }
+
+    /** True if a {@code new} should try {@link #ALLOC_FAST} before its {@code HEAP_ALLOC} call. Metal JIT only:
+     *  the host writer has no stub to branch to. */
+    default boolean fastAlloc() { return false; }
 
     /** Load into {@code reg} the TIB address of the class at {@code classCp} (for {@code new}). */
     void tib(CodeBuffer cb, int reg, int classCp);

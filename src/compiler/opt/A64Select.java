@@ -131,6 +131,8 @@ public final class A64Select
     public static final int COPYW = 78;      // Magic.copyWords: uses = dst, src, bytes -- copies that die here, since
                                              //   the loop advances and counts them down (Baseline.emitCopyWords)
     public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0] (bits; FSQRT through v0)
+    public static final int ALLOCF = 79;     // defs[0] = the nursery block of uses[0] bytes, or 0 (BL vm/AllocStub,
+                                             //   Symbols.ALLOC_FAST): no call into Java, no map, a narrow clobber set
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -1552,10 +1554,34 @@ public final class A64Select
         else if (op == Op.NEW)
         {
             int cp = (int) x.aux;
+            int bytes = syms.objectSize(cp);
+            int want = (bytes + 7) & -8;
+            if (want < ObjectModel.HEADER_SIZE)
+            {
+                want = ObjectModel.HEADER_SIZE;
+            }
+            MBlock join = null;
+            if (syms.fastAlloc() && !uninterruptible && want <= Symbols.ALLOC_FAST_MAX)
+            {
+                // The nursery fast path (Baseline.lowerNew's): d = the block, or 0, which takes the slow arm -- the
+                // ordinary Heap.alloc call. Both arms define d, as instanceOf's arms do.
+                fastNew(d, want, x);
+                MBlock from = cur;
+                MBlock slow = subBlock(from);
+                join = subBlock(slow);
+                moveSuccs(from, join);
+                condTo(CBNZ, new int[] { d }, 0, 0L, from, join, slow, x);
+                cur = slow;
+            }
             int size = temp();
             MInstr k = emit(LIMM, size, null, x);
-            k.imm = syms.objectSize(cp);
+            k.imm = bytes;
             callInstr(HCALL, d, new int[] { size }, Symbols.HEAP_ALLOC, 0, x);
+            if (join != null)
+            {
+                jumpTo(join, x);
+                cur = join;
+            }
             MInstr t = emit(TIBSTORE, -1, new int[] { d }, x);
             t.aux = cp;
         }
@@ -2539,6 +2565,21 @@ public final class A64Select
         m.bci = bci;
         m.clobbers = callerSaved();
         cur.add(m);
+    }
+
+    /**
+     * {@link #ALLOCF}: d = a nursery block of {@code want} bytes from {@code vm/AllocStub}, or 0. The stub writes only
+     * x0..x8, x16, x17 (and the BL, x30), so values in x9..x15 live across it stay where they are.
+     */
+    private void fastNew(int d, int want, Instr x)
+    {
+        int sz = temp();
+        MInstr k = emit(LIMM, sz, null, x);
+        k.imm = want;
+        MInstr m = emit(ALLOCF, d, new int[] { sz }, x);
+        m.fixedUses = new int[] { 0 };
+        m.fixedDefs = new int[] { 0 };
+        m.clobbers = new long[] { RegFile.range(0, 8) | RegFile.range(16, 17) | RegFile.mask(30), 0L };
     }
 
     private static long[] callerSaved()

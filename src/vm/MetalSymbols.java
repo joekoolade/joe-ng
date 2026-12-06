@@ -293,6 +293,10 @@ class MetalSymbols implements Symbols
     {
         return true;
     }
+    public boolean fastAlloc()
+    {
+        return AllocStub.enabled();
+    }
     public void codePc(CodeBuffer cb, int reg, int targetWord)
     {
         if (JitFixups.current != null)
@@ -809,6 +813,10 @@ class MetalSymbols implements Symbols
         if (helper == Symbols.DEOPT_TRAP)
         {
             return Deopt.stub;
+        }
+        if (helper == Symbols.ALLOC_FAST)
+        {
+            return AllocStub.stub();
         }
         if (helper == Symbols.OPT_HOT)
         {

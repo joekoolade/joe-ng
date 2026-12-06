@@ -722,6 +722,10 @@ public final class A64Emit
             syms.callHelper(cb, x.aux);
             site(cb.wordCount() - 1);
         }
+        else if (op == A64Select.ALLOCF)
+        {
+            syms.callHelper(cb, Symbols.ALLOC_FAST);       // no site: the stub never reaches a safepoint
+        }
         else if (op == A64Select.TRAP)
         {
             long[] live = new long[liveOutSlots.length];

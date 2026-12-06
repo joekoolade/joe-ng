@@ -137,6 +137,12 @@ public final class Heap implements Uninterruptible
      * fixed cell the compiled code can name, beside the allocator's.
      */
     public static final long STOP_CELL = 0x03FF_0218L;
+    /**
+     * Each core's nursery bump pointer and the limit of its current gap: core c's pair is the two words at
+     * {@code NURSERY_CELLS + c*16} (cur, then lim). Raw cells at a fixed address, not a Java array, so code that is
+     * not Java -- an allocation stub -- can load the pair with one {@code ldp}. Owned by {@link Nursery}.
+     */
+    public static final long NURSERY_CELLS = 0x03FF_0240L;
     /** Per-TASK x19..x28 images for the exception unwinder (O2-3): task t's ten words at
      *  {@code CALLEE_SAVED_CELLS + t*80}, VM.MAX_TASKS (40) of them in the unused 0x03FF_0300..0x03FF_0F80 stretch
      *  of this page. Per task, not per core: an unwind can block (the loader lock) and resume on another core. */
@@ -415,6 +421,8 @@ public final class Heap implements Uninterruptible
         {
             Address.fromLong(PTR_CELL + c * 8L).store(arenaBase(c));
             Address.fromLong(FREE_CELL + c * 8L).store(0L);
+            Address.fromLong(NURSERY_CELLS + c * 16L).store(0L);         // no nursery gap: cur = lim = 0, so
+            Address.fromLong(NURSERY_CELLS + c * 16L + 8L).store(0L);    //   nothing bumps until Nursery.arm
             clearSizeLists(c);
             c += 1;
         }
