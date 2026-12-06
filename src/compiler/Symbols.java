@@ -158,6 +158,11 @@ public interface Symbols
     /** {@link #ALLOC_FAST} for {@code newarray}/{@code anewarray}: x0 = the length (checked non-negative), x1 = the
      *  element size; the array (element-size word, length, zeroed) or 0 out; the same clobbers. */
     int ALLOC_FAST_ARRAY = 75;  // vm.AllocStub.arrayAddr (generated with ALLOC_FAST)
+    /** A shared throw path (the opt tier's {@code A64Select.sharedThrow}): called from a failed check's throw block,
+     *  allocates the exception and throws it from the CALL SITE (x30 - 4, the caller's sp) -- one {@code bl} in place
+     *  of the block's allocate / capture-trace / unwind sequence. Never returns. */
+    int THROW_NPE = 76;         // vm/VM.throwNpe()V
+    int THROW_AIOOBE = 77;      // vm/VM.throwAioobe()V
     /** The largest block {@link #ALLOC_FAST} takes: one nursery card (vm.Nursery.CARD_SHIFT = 12), so a block
      *  spans at most one card start and the stub's crossing-map update is a single store. */
     int ALLOC_FAST_MAX = 4096;

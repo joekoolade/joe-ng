@@ -1571,6 +1571,36 @@ public final class VM
     }
 
     /**
+     * {@link compiler.Symbols#THROW_NPE}: an opt body's failed null check calls this from its throw block, which is
+     * then one {@code bl} instead of an allocation, a trace capture and an unwind (~14 words). Thrown from the call
+     * site -- x30 - 4 in the caller's frame, as {@link #stackOverflowEntry} -- so the caller's maps at that call (GC,
+     * bci, inline sites, handler ranges) are the throw's. HotSpot shares its implicit-exception stubs the same way.
+     */
+    static void throwNpe()
+    {
+        Address lr = Address.fromLong(Magic.readLR());          // first: the caller's return address
+        Address callerSp = Address.fromLong(Magic.readSP() + frameSizeAt(Address.fromLong(throwNpeAddr)));
+        if (npeTrace != 0)
+        {
+            Uart.write(Magic.bytes("NPE TRACE (shared throw)"));
+            npeWalk(lr.toLong() - 4L, callerSp.toLong());
+        }
+        ObjectReference e = ObjectReference.fromLong(RuntimeEntrypoints.newNpe());
+        VMUnwind.captureTrace(e, lr.minus(4L), callerSp);
+        VMUnwind.unwind(e, lr.minus(4L), callerSp);
+    }
+
+    /** {@link compiler.Symbols#THROW_AIOOBE}: {@link #throwNpe} for a failed bounds check. */
+    static void throwAioobe()
+    {
+        Address lr = Address.fromLong(Magic.readLR());
+        Address callerSp = Address.fromLong(Magic.readSP() + frameSizeAt(Address.fromLong(throwAioobeAddr)));
+        ObjectReference e = ObjectReference.fromLong(newAioobe());
+        VMUnwind.captureTrace(e, lr.minus(4L), callerSp);
+        VMUnwind.unwind(e, lr.minus(4L), callerSp);
+    }
+
+    /**
      * {@link compiler.Symbols#STOP_POLL}: a stoppable program's loop header asks this, only while
      * {@link Heap#STOP_CELL} says some task has a stop pending. The error this task is to throw, or 0.
      */
@@ -2198,6 +2228,8 @@ public final class VM
         if (ctorRefInit0 == 0L) { ctorRefInit(-1L); }                 // a constructor reference's <clinit> (JVMS 5.5)
         if (newArithAddr == 0L) { long u = newArith(); }
         if (soeEntryAddr == 0L) { stackOverflowEntry(); }               // never reached: keeps the tail target
+        if (throwNpeAddr == 0L) { throwNpe(); }                         // never reached: keeps the shared throw paths
+        if (throwAioobeAddr == 0L) { throwAioobe(); }
         if (stopPollAddr == 0L) { long u = stopPoll(); }
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
         if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
@@ -4849,6 +4881,8 @@ public final class VM
     static long newAioobeAddr;         // VM.newAioobe()J — a java/lang/ArrayIndexOutOfBoundsException
     static long newAioobeIndexAddr;    // VM.newAioobeIndex(JJ)J — ... with stock's index/length message
     static long soeEntryAddr;          // VM.stackOverflowEntry()V — a Baseline stack-check tail's target
+    static long throwNpeAddr;          // VM.throwNpe()V — an opt throw block's shared NullPointerException path
+    static long throwAioobeAddr;       // VM.throwAioobe()V — ... and ArrayIndexOutOfBoundsException path
     static long newArithAddr;          // VM.newArith()J  — a java/lang/ArithmeticException (divide by zero)
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)

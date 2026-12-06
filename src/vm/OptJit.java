@@ -210,6 +210,8 @@ final class OptJit
         VM.printDec(compiler.opt.A64Select.exactTests);
         Uart.write(Magic.bytes(" castsElided="));
         VM.printDec(compiler.opt.A64Select.castsElided);
+        Uart.write(Magic.bytes(" sharedThrows="));
+        VM.printDec(compiler.opt.A64Select.sharedThrows);
         Uart.write(Magic.bytes(" foreign="));
         VM.printDec(BoardCallees.inlinedForeign);
         Uart.write(Magic.bytes(" needsPool="));

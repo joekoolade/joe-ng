@@ -508,10 +508,49 @@ public final class A64Select
         from.link(ok);
         from.link(thr);
         cur = thr;
+        throwNew(helper, args, pos);
+        cur = ok;
+    }
+
+    /** Throw blocks that took a shared throw path, over every compile (a statistic). */
+    public static int sharedThrows;
+
+    /**
+     * End the current block by throwing the exception {@code helper} allocates from {@code args}. When no handler of
+     * this method covers {@code pos}, and the exception has a shared throw path ({@link Symbols#THROW_NPE},
+     * {@link Symbols#THROW_AIOOBE}), the block is that one call: the helper throws from the call site, where the
+     * unwinder's pre-walk and search see exactly what {@link #throwValue}'s unwind would (an inlined body's block
+     * keeps its cover, so the caller's handlers still apply). Otherwise allocate here and {@link #throwValue}.
+     * MEASURED why: 83 throw blocks were ~1100 of Json readValue's 2346 words (2026-12-06), at ~14 words each.
+     */
+    private void throwNew(int helper, int[] args, int pos)
+    {
+        int shared = helper == Symbols.NEW_NPE ? Symbols.THROW_NPE
+                   : helper == Symbols.NEW_AIOOBE ? Symbols.THROW_AIOOBE : -1;
+        if (shared >= 0 && args.length == 0 && captureTraces && !coveredHere(pos))
+        {
+            sharedThrows += 1;
+            callInstr(HCALL, -1, args, shared, 0, pos);
+            MInstr halt = emit(HALT, -1, null, pos);
+            halt.term = true;
+            return;
+        }
         int exc = valueVreg(Kind.A);
         callInstr(HCALL, exc, args, helper, 0, pos);
         throwValue(exc, pos);
-        cur = ok;
+    }
+
+    /** Whether an exception-table entry of the method being selected covers bci {@code pos}. */
+    private boolean coveredHere(int pos)
+    {
+        for (int e = 0; e < g.exCount; e++)
+        {
+            if (g.exStart[e] <= pos && pos < g.exEnd[e])
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code to} (laid out after {@code from}) takes over {@code from}'s successors, keeping each successor's
@@ -586,9 +625,7 @@ public final class A64Select
         from.link(ok);
         from.link(thr);
         cur = thr;
-        int exc = valueVreg(Kind.A);
-        callInstr(HCALL, exc, args, helper, 0, pos);
-        throwValue(exc, pos);
+        throwNew(helper, args, pos);
         cur = ok;
     }
 

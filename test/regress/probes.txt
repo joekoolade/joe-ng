@@ -215,6 +215,7 @@ InstanceOfProbe                           # inline instanceof (null/exact/displa
 StoreCheckProbe                           # inline aastore check (null/Object[]/exact/display) vs the runtime's answers
 Latin1EqualsProbe                         # hand-baked StringLatin1.equals: lengths 0..40, one-byte flips at every position, tails
 FinalTypeTestProbe                        # final-class type tests by exact Type; checkcasts dropped after a passing instanceof
+SharedThrowProbe                          # opt throw blocks as one call to a shared throw path: caller/inlined/own-try handlers, live values, top frames
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe

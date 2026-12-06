@@ -411,6 +411,26 @@ public final class OptDiff implements OptTier.Diff
                 e.unsupported = error;
                 return;
             }
+            if (key.startsWith("vm/VM.throwNpe(") || key.startsWith("vm/VM.throwAioobe("))
+            {
+                // a shared throw path (A64Select.throwNew): Baseline's allocate / captureTrace / unwind in one call,
+                // simulated as those three -- the exception newNpe/newAioobe would answer, thrown at this call
+                calls += 2;
+                String alloc = key.startsWith("vm/VM.throwNpe(") ? "vm/VM.newNpe()J" : "vm/VM.newAioobe()J";
+                long h = alloc.hashCode();
+                trace = trace * 31 + h;
+                long exc = result('J', h);
+                trace = trace * 31 + exc * 5;
+                if (ctx != null)
+                {
+                    ctx.exc = exc;
+                    e.redirect = A64Emu.THROWN;
+                    return;
+                }
+                trace = trace * 31 + exc;
+                unwind(e, exc, word, e.x[31]);
+                return;
+            }
             if (key.startsWith("vm/VMUnwind.unwind(") && ctx != null)
             {
                 // the nested callee threw: end its run, and let runInlined search the caller's frame
@@ -1212,7 +1232,31 @@ public final class OptDiff implements OptTier.Diff
     private static String typeCheckSubset(String k, java.util.List<String> x, java.util.List<String> y)
     {
         java.util.List<String> rest = new java.util.ArrayList<>(x);
-        for (String key : y)
+        java.util.List<String> opt = new java.util.ArrayList<>(y);
+        if (k.equals("calls"))
+        {
+            // A shared throw path stands for Baseline's allocate, captureTrace and unwind at that check
+            for (String key : y)
+            {
+                String alloc = key.startsWith("vm/VM.throwNpe(") ? "vm/VM.newNpe()J"
+                             : key.startsWith("vm/VM.throwAioobe(") ? "vm/VM.newAioobe()J" : null;
+                if (alloc == null)
+                {
+                    continue;
+                }
+                opt.remove(key);
+                String[] three = { alloc, "vm/VMUnwind.captureTrace(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V",
+                                   "vm/VMUnwind.unwind(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V" };
+                for (String t : three)
+                {
+                    if (!rest.remove(t))
+                    {
+                        return k + " baseline " + x + " opt " + y + " (" + key + " without Baseline's " + t + ")";
+                    }
+                }
+            }
+        }
+        for (String key : opt)
         {
             boolean present = rest.remove(key);
             if (!present)
