@@ -59,6 +59,9 @@ public final class AllocStub implements Uninterruptible
     /** The array entry's address ({@link compiler.Symbols#ALLOC_FAST_ARRAY}), built with {@link #addr}. */
     static long arrayAddr;
 
+    /** The tenured entry's address ({@link compiler.Symbols#ALLOC_FAST_OLD}), built with {@link #addr}. */
+    static long oldAddr;
+
     /** {@code fastalloc=0} in {@code /etc/init}: compiled code calls {@code Heap.alloc} as before (A/B). */
     static int off;
 
@@ -93,6 +96,17 @@ public final class AllocStub implements Uninterruptible
         return arrayAddr;
     }
 
+    /** The tenured entry: x0 = the rounded size; the block, carved from this core's tenured buffer
+     *  ({@link Heap#OLD_CELLS}), or 0, and the site calls Heap.allocTenured. */
+    static long oldStub()
+    {
+        if (addr == 0L)
+        {
+            build();
+        }
+        return oldAddr;
+    }
+
     private static int put(Address buf, int w, int insn)
     {
         buf.plus((long) w * 4L).store(insn);
@@ -112,7 +126,7 @@ public final class AllocStub implements Uninterruptible
 
     private static void build()
     {
-        Address buf = Heap.allocCode(512);
+        Address buf = Heap.allocCode(1024);
         Heap.pinCodeAt(buf);                                   // reached only by branches: the sweep must keep it
         long base = buf.toLong();
         int w = bump(buf, 0, false);
@@ -136,7 +150,12 @@ public final class AllocStub implements Uninterruptible
         w = bump(buf, w, true);
         arrStart = base + (long) rStart * 4L;
         arrCommit = base + (long) rCommit * 4L;
+        long old = base + (long) w * 4L;
+        w = oldBump(buf, w);
+        oldStart = base + (long) rStart * 4L;
+        oldCommit = base + (long) rCommit * 4L;
         Heap.publishCode(buf, buf.plus((long) w * 4L));
+        oldAddr = old;
         arrayAddr = arr;
         addr = buf.toLong();
     }
@@ -209,6 +228,53 @@ public final class AllocStub implements Uninterruptible
         return w;
     }
 
+    /**
+     * The tenured buffer's bump, from word {@code w}: x0 = the rounded size in, x0 = the block or 0 out. The buffer
+     * lives in the MATURE heap, which a full collection walks block by block, so it must be walkable at every
+     * instruction: the space past {@code cur} is always one unnamed block {TIB 0, size} (Heap.olabCarve keeps the
+     * same rule). The sequence writes the NEW rest's header at the block's end first, then zeroes the body, then
+     * stores the block's size over the old rest's status -- one store turns "one rest" into "block + rest" -- and
+     * commits {@code cur}. No crossing map: the mature heap has none. No birth log: the object is filled by its
+     * constructor's putfields, whose barriers log it (an old object storing any heap reference is logged).
+     */
+    private static int oldBump(Address buf, int w)
+    {
+        rStart = w;
+        w = put(buf, w, A64Enc.mrs(16, A64Enc.MPIDR_EL1));
+        w = put(buf, w, A64Enc.andLowBits(16, 16, 2));         // x16 = core
+        w = putAll(buf, w, A64Enc.loadImm64(1, Heap.OLD_CELLS));
+        w = put(buf, w, A64Enc.addRegLsl(1, 1, 16, 4));        // x1 = &this core's {cur, lim}
+        w = put(buf, w, A64Enc.ldrx(2, 1, 0));                 // x2 = cur: the block
+        w = put(buf, w, A64Enc.ldrx(3, 1, 8));                 // x3 = lim (0 0: no buffer, every call misses)
+        w = put(buf, w, A64Enc.addReg(4, 2, 0));               // x4 = cur + size: the block's end
+        w = put(buf, w, A64Enc.addImm(5, 4, ObjectModel.HEADER_SIZE));
+        w = put(buf, w, A64Enc.cmpReg(5, 3));
+        int fMiss = w;
+        w = put(buf, w, 0);                                    // b.hi miss: less than a header would remain
+        w = put(buf, w, A64Enc.strx(31, 4, ObjectModel.TIB_OFFSET));      // the new rest: TIB 0,
+        w = put(buf, w, A64Enc.subReg(5, 3, 4));
+        w = put(buf, w, A64Enc.strx(5, 4, ObjectModel.STATUS_OFFSET));    //   status = lim - end
+        w = put(buf, w, A64Enc.addImm(5, 2, ObjectModel.HEADER_SIZE));    // x5 = the body
+        // Two words a store; an odd count's overrun is the new rest's TIB word, which is 0 already.
+        w = put(buf, w, A64Enc.cmpReg(5, 4));
+        int fEmpty = w;
+        w = put(buf, w, 0);                                    // b.hs zeroed: no body
+        int loop = w;
+        w = put(buf, w, A64Enc.stpPostX(31, 31, 5, 16));
+        w = put(buf, w, A64Enc.cmpReg(5, 4));
+        w = put(buf, w, A64Enc.bcond(A64Enc.LO, loop - w));
+        buf.plus((long) fEmpty * 4L).store(A64Enc.bcond(A64Enc.HS, w - fEmpty));
+        w = put(buf, w, A64Enc.strx(0, 2, ObjectModel.STATUS_OFFSET));    // the block's size (its TIB word is the
+        rCommit = w;                                                       //   old rest's 0 until the caller's)
+        w = put(buf, w, A64Enc.strx(4, 1, 0));                 // THE COMMIT: cur = the block's end
+        w = put(buf, w, A64Enc.movReg(0, 2));
+        w = put(buf, w, A64Enc.ret());
+        buf.plus((long) fMiss * 4L).store(A64Enc.bcond(A64Enc.HI, w - fMiss));
+        w = put(buf, w, A64Enc.movz(0, 0, 0));
+        w = put(buf, w, A64Enc.ret());
+        return w;
+    }
+
     /** The last {@link #bump}'s restartable range, as word indices: its first word and its commit store. */
     private static int rStart;
     private static int rCommit;
@@ -218,6 +284,8 @@ public final class AllocStub implements Uninterruptible
     private static long objCommit;
     private static long arrStart;
     private static long arrCommit;
+    private static long oldStart;
+    private static long oldCommit;
 
     /** Interrupts that found an allocation in its range and restarted it (approximate: per-core races). */
     static long restarts;
@@ -245,6 +313,11 @@ public final class AllocStub implements Uninterruptible
         else if (pc > arrStart && pc <= arrCommit)
         {
             elr.store(arrStart);
+            restarts += 1L;
+        }
+        else if (pc > oldStart && pc <= oldCommit)
+        {
+            elr.store(oldStart);
             restarts += 1L;
         }
     }

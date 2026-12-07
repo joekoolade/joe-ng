@@ -4,6 +4,29 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **PRETENURED NEWS BUMP A PER-CORE TENURED BUFFER: HAVLAK 30.3 -> 26.7 S, BUT STILL NOT A WIN, SO STILL OPT-IN
+  (2026-12-07).** The backlog's "make the old allocation fast" after #716. A pretenured `new` called `Heap.allocOld`:
+  IRQs masked, a first-fit walk of the mature free list, a split, a birth log -- ~8 M calls in a Havlak run at
+  ~500 ns each, while the collector's own time had FALLEN. Built:
+  - `Heap`: each core has a tenured buffer in the mature heap, `{cur, lim}` at `OLD_CELLS` (0x03FF_0280). It is
+    refilled (`allocTenured` -> `olabRefill`) with a free-list block taken whole by first fit, else 32 KiB bumped
+    off the arena; the old rest goes back to the free list. The space past `cur` is ALWAYS one unnamed block
+    {TIB 0, size}, so the heap stays walkable; a full collection drops every buffer before it marks
+    (`dropOldBuffers`) and the sweep reclaims the rests.
+  - `AllocStub`: a third, restartable entry (`Symbols.ALLOC_FAST_OLD`), the nursery bump's twin: it writes the new
+    rest's header at the block's end, zeroes the body, then turns "rest" into "block + rest" with ONE store of the
+    block's size, then commits `cur`. No birth log: the constructor's putfield barriers log an old object that
+    stores any heap reference. `allocOld` (the baked-immediate path, which raw stores can fill) is unchanged.
+  - `A64Select`: a flagged `new` tries the stub and calls `HEAP_ALLOC_OLD` (now `Heap.allocTenured`) only on a miss.
+  - Pi, `gcpretenure=1`, Havlak on a fresh boot: 26.7 s (slow path 30.3, #715 without pretenuring 25.9);
+    promoted 1.17 GB (1.46 without), drain 3.78 s (5.18), remembered set 4.34 s (3.39), minor pauses 8.18 s (8.94);
+    but 41 full collections vs 37 and total pause 8.19 s vs 7.19 (one run each). 287 buffers taken, 614 tenured
+    news through the free list. Suite vs #715: Havlak +0.3% (was +4.9%), geomean +1.1% within this rig's day-to-day
+    noise on the untouched benchmarks (Towers -5.4%, Storage +3.6%). Still opt-in: what is left is the remembered set
+    and the full collections, not the allocation.
+  - Virt: `PretenureProbe` passes with `gcpretenure=1` alone, with `optjit=1`, `gcnursery=2`, and both (102 tested
+    `new`s); 23/23 GC/opt probes with `optjit=1` + `gcpretenure=1` and by default; `make test` passes.
+
 - **PRETENURING BY TYPE, BUILT AND MEASURED: A NET LOSS AS IT STANDS, SO OPT-IN (`gcpretenure=1`) (2026-12-07).**
   The backlog's next GC step after #715. A census first (virt, Havlak, per Type, allocated vs promoted over 300 minor
   phases): `UnionFindNode` 93%, `IdentityDictionary$IdEntry` 93%, `SimpleLoop` 99%, `Set` 93%, `IdentitySet` 100%

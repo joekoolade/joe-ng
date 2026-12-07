@@ -143,6 +143,9 @@ public final class Heap implements Uninterruptible
      * not Java -- an allocation stub -- can load the pair with one {@code ldp}. Owned by {@link Nursery}.
      */
     public static final long NURSERY_CELLS = 0x03FF_0240L;
+    /** Each core's tenured buffer (a pretenured {@code new}'s, {@link #allocTenured}): core c's {cur, lim} at
+     *  {@code OLD_CELLS + c*16}, read by the generated stub ({@link AllocStub#oldStub}). 0 0: no buffer. */
+    public static final long OLD_CELLS = 0x03FF_0280L;
     /** Per-TASK x19..x28 images for the exception unwinder (O2-3): task t's ten words at
      *  {@code CALLEE_SAVED_CELLS + t*80}, VM.MAX_TASKS (40) of them in the unused 0x03FF_0300..0x03FF_0F80 stretch
      *  of this page. Per task, not per core: an unwind can block (the loader lock) and resume on another core. */
@@ -424,6 +427,8 @@ public final class Heap implements Uninterruptible
             Address.fromLong(FREE_CELL + c * 8L).store(0L);
             Address.fromLong(NURSERY_CELLS + c * 16L).store(0L);         // no nursery gap: cur = lim = 0, so
             Address.fromLong(NURSERY_CELLS + c * 16L + 8L).store(0L);    //   nothing bumps until Nursery.arm
+            Address.fromLong(OLD_CELLS + c * 16L).store(0L);             // no tenured buffer
+            Address.fromLong(OLD_CELLS + c * 16L + 8L).store(0L);
             clearSizeLists(c);
             c += 1;
         }
@@ -1839,6 +1844,141 @@ public final class Heap implements Uninterruptible
             t.plus(ObjectModel.STATUS_OFFSET).store(plabEnd - plabCur);
         }
         return p;
+    }
+
+    // ---- the tenured buffer (2026-12-07) --------------------------------------------------------------------------
+    // A pretenured new (Nursery's census flags its Type) used to call allocOld: allocAs with IRQs masked, a first-fit
+    // walk of the core's free list, a split, the birth log. MEASURED (AWFY Havlak on the Pi, gcpretenure=1): Havlak
+    // 25.9 -> 30.3 s while the collector's own time FELL ~0.5 s -- ~8 M old allocations at ~500 ns each. Now each
+    // core bumps a buffer in the mature heap, as it bumps its nursery gap: compiled code through AllocStub's tenured
+    // entry, the miss here. The buffer is a free-list block taken whole (first fit, so it fills holes) or, failing
+    // that, OLAB_BYTES bumped off the arena.
+    //   WALKABLE: the space past cur is always one block {TIB 0, size}; the stub and olabCarve write the new rest's
+    // header before they turn the old rest into "block + rest" with the block's status store. A refill hands the
+    // old rest back to the free list; a full collection drops every buffer before it marks (dropOldBuffers), and
+    // the sweep reclaims the rest as the garbage it is (nothing names it).
+
+    static final int OLAB_BYTES = 32 * 1024;
+    /** Buffers taken, and tenured news the buffer could not serve (they took allocAs), for /gc. */
+    static long olabRefills;
+    static long olabSlow;
+
+    /** A pretenured {@code new} ({@link compiler.Symbols#HEAP_ALLOC_OLD}): {@code size} bytes from this core's
+     *  tenured buffer, refilled when short, else {@link #allocAs}. */
+    public static Address allocTenured(int size)
+    {
+        long a = ((long) size + 7L) & -8L;
+        if (a < (long) ObjectModel.HEADER_SIZE)
+        {
+            a = (long) ObjectModel.HEADER_SIZE;
+        }
+        if (Nursery.on != 0 && noCollect == 0 && a <= (long) PLAB_MAX_OBJ)
+        {
+            long daif = Magic.readDaif();
+            Magic.disableIrq();                        // the cells are per core: no switch or migration mid-carve
+            int core = (int) (Magic.readMPIDR() & 3L);
+            Address p = olabCarve(core, a);
+            if (p.isZero() && olabRefill(core, a))
+            {
+                p = olabCarve(core, a);
+            }
+            if ((daif & 0x80L) == 0L)
+            {
+                Magic.enableIrq();
+            }
+            if (!p.isZero())
+            {
+                return p;
+            }
+        }
+        olabSlow = olabSlow + 1L;
+        return allocAs(size, OLD_SITE);
+    }
+
+    /** {@code a} bytes from core {@code core}'s tenured buffer, the stub's sequence in Java; zero when fewer than
+     *  {@code a} + a header remain. IRQs masked. */
+    private static Address olabCarve(int core, long a)
+    {
+        Address cell = Address.fromLong(OLD_CELLS + (long) core * 16L);
+        long c = cell.loadLong();
+        long lim = cell.plus(8).loadLong();
+        long end = c + a;
+        if (lim == 0L || end + (long) ObjectModel.HEADER_SIZE > lim)
+        {
+            return Address.zero();
+        }
+        Address.fromLong(end).plus(ObjectModel.TIB_OFFSET).store(0L);
+        Address.fromLong(end).plus(ObjectModel.STATUS_OFFSET).store(lim - end);
+        long q = c + (long) ObjectModel.HEADER_SIZE;
+        while (q < end)
+        {
+            Address.fromLong(q).store(0L);
+            q = q + 8L;
+        }
+        Address.fromLong(c).plus(ObjectModel.STATUS_OFFSET).store(a);
+        cell.store(end);
+        return Address.fromLong(c);
+    }
+
+    /** A new tenured buffer for core {@code core} that holds {@code a} bytes and a rest; the old one's rest goes
+     *  back to the free list. False -- the caller takes allocAs -- when the volume trigger is due (allocLocked
+     *  collects) or the arena is full. IRQs masked. */
+    private static boolean olabRefill(int core, long a)
+    {
+        if (core == 0 && volumeTrigger())
+        {
+            return false;
+        }
+        long need = a + (long) ObjectModel.HEADER_SIZE;
+        Address chunk = takeFirstFit(core, (int) need, false);
+        long bytes;
+        if (!chunk.isZero())
+        {
+            bytes = chunk.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;   // whole: the block's own size
+        }
+        else
+        {
+            bytes = (long) OLAB_BYTES;
+            Address bp = Address.fromLong(PTR_CELL + core * 8L);
+            Address q = bp.loadAddress();
+            if (q.plus(OLAB_BYTES).GT(arenaLimit(core)))
+            {
+                return false;
+            }
+            bp.store(q.plus(OLAB_BYTES));
+            allocSinceGc = allocSinceGc + bytes;
+            if (core == 0)
+            {
+                servedSinceGc = servedSinceGc + bytes;
+            }
+            chunk = q;
+        }
+        Address cell = Address.fromLong(OLD_CELLS + (long) core * 16L);
+        long c = cell.loadLong();
+        long lim = cell.plus(8).loadLong();
+        if (lim != 0L && lim > c)
+        {
+            addFreeTo(core, Address.fromLong(c), lim - c);   // the old rest: at least a header, by the carve rule
+        }
+        chunk.plus(ObjectModel.TIB_OFFSET).store(0L);          // a free block's first word was its list link
+        chunk.plus(ObjectModel.STATUS_OFFSET).store(bytes);
+        cell.plus(8).store(chunk.toLong() + bytes);
+        cell.store(chunk);
+        olabRefills = olabRefills + 1L;
+        return true;
+    }
+
+    /** Every core's tenured buffer dropped (a full collection, world stopped, before it marks): each rest is an
+     *  unnamed block the sweep reclaims, and the next tenured new refills. */
+    static void dropOldBuffers()
+    {
+        int c = 0;
+        while (c < 4)
+        {
+            Address.fromLong(OLD_CELLS + (long) c * 16L).store(0L);
+            Address.fromLong(OLD_CELLS + (long) c * 16L + 8L).store(0L);
+            c += 1;
+        }
     }
 
     /** Hand the promotion buffer's unused rest back to its arena's free list (end of a minor phase's copying). */

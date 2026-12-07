@@ -2230,7 +2230,10 @@ public final class VM
         if (soeEntryAddr == 0L) { stackOverflowEntry(); }               // never reached: keeps the tail target
         if (throwNpeAddr == 0L) { throwNpe(); }                         // never reached: keeps the shared throw paths
         if (throwAioobeAddr == 0L) { throwAioobe(); }
-        if (allocOldAddr == 0L) { Address u = Heap.allocOld(16); }      // keeps the pretenured new's target
+        if (allocOldAddr == 0L)
+        {
+            Address u = Heap.allocTenured(16);                  // keeps the pretenured new's target
+        }
         if (stopPollAddr == 0L) { long u = stopPoll(); }
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
         if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
@@ -4934,7 +4937,7 @@ public final class VM
     static long soeEntryAddr;          // VM.stackOverflowEntry()V — a Baseline stack-check tail's target
     static long throwNpeAddr;          // VM.throwNpe()V — an opt throw block's shared NullPointerException path
     static long throwAioobeAddr;       // VM.throwAioobe()V — ... and ArrayIndexOutOfBoundsException path
-    static long allocOldAddr;          // Heap.allocOld(I) — a pretenured class's new (Nursery census)
+    static long allocOldAddr;          // Heap.allocTenured(I) — a pretenured class's new (Nursery census)
     static long newArithAddr;          // VM.newArith()J  — a java/lang/ArithmeticException (divide by zero)
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)

@@ -250,12 +250,13 @@ Constraints that hold across all phases:
   (3) **Live-range splitting in `LinearScan`** -- intervals are hulls in layout order, so `ColdLayout` cannot move
   a throw block past its values' last hot use without lengthening their intervals (unbounded: Json 1.86 -> 1.74 s
   but Permute +13.5%, geomean +0.6%). With splitting, the unbounded layout costs no registers. The largest change.
-- **Pretenuring: make the old allocation fast (2026-12-07).** Pretenuring by Type is in, opt-in (`gcpretenure=1`;
-  STATUS "PRETENURING BY TYPE"): it cut Havlak's promoted bytes 1.46 -> 1.13 GB but lost overall (25.9 -> 30.3 s)
-  because `Heap.allocOld` is the masked free-list path and the remembered set grew. Needed: a mutator-side old
-  bump buffer per core (the nursery stub's twin, refilled from the mature free list) and a birth log that does not
-  make each new old object a whole-object remembered-set scan. Then per-site tracking for the mixed Types
-  (`Object[]`, `Vector`).
+- **Pretenuring: what is left after the fast old allocation (2026-12-07).** Pretenuring by Type is opt-in
+  (`gcpretenure=1`). The tenured buffer (STATUS "PRETENURED NEWS BUMP A PER-CORE TENURED BUFFER") took Havlak from
+  30.3 to 26.7 s, against 25.9 s without pretenuring. What still costs: the remembered set (3.39 -> 4.34 s: a
+  pretenured object is logged by its constructor's stores of young references and scanned whole until they are
+  promoted) and more full collections (37 -> 41, one run each; unexplained -- measure several runs first, then the
+  free-list shape the whole-block refills leave). Then per-site tracking for the mixed Types (`Object[]`,
+  `Vector`).
 - **Allocation-site pretenuring (2026-12-07).** AWFY Havlak promotes 1.46 GB per run in 29.8 M copies whatever the
   nursery size (8/16/32 MiB per core: 408/215/115 minors, same bytes promoted; STATUS "MINOR COLLECTIONS"): its
   graph lives for a whole iteration, so the nursery only adds a copy, plus the remembered-set scans of the arrays
