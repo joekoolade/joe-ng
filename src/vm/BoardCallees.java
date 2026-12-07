@@ -663,7 +663,8 @@ final class BoardCallees implements CalleeBodies
     private static boolean poolOp(int op)
     {
         return op == A64Select.CALL || op == A64Select.STATICADDR || op == A64Select.LDCSTR
-                || op == A64Select.LDCCLASS || op == A64Select.TIBSTORE || op == A64Select.TAGARRAY
+                || op == A64Select.LDCCLASS || op == A64Select.TIBSTORE || op == A64Select.LAMBDATIB
+                || op == A64Select.TAGARRAY
                 || op == A64Select.TAGUNBOXED || op == A64Select.TYPEADDR || op == A64Select.DESCADDR
                 || op == A64Select.ICALL || op == A64Select.ITARGET || op == A64Select.CALLR;
     }

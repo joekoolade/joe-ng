@@ -218,6 +218,7 @@ FinalTypeTestProbe                        # final-class type tests by exact Type
 SharedThrowProbe                          # opt throw blocks as one call to a shared throw path: caller/inlined/own-try handlers, live values, top frames
 ArraycopyFastProbe                        # System.arraycopy fast path: every primitive width, offsets 0..9, lengths 0..40, overlap both ways, the fallbacks
 LiteralEqualsProbe                        # s.equals("lit") compared at the site: Latin-1 0..8, high chars, NUL, UTF-16, near misses, null receiver
+OptLambdaProbe                            # lambdas made by opt code: every capture kind, many, this, method refs, churn with lambdas holding young objects
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe
