@@ -4,6 +4,16 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **`optinlinetop=<bytes>`: A BIGGER CAP AT THE METHOD'S OWN CALL SITES ONLY, OFF BY DEFAULT (2026-12-06).** An A/B of
+  whether inlining `String.equals` (56 bytes, over the cap of 35) pays when only depth 0 may take bigger callees
+  (nested levels keep 35). Pi, `optinlinetop=64` vs #711, two suite runs each: geomean -0.9% -- Queens -28.9% (it
+  gains from every bigger cap), but Json +10.4% (steady ~1.31 -> ~1.53 s) and List +16.3%. Json's core: branch
+  mispredicts 38 M -> 277 M with FEWER instructions; the profile moves `String.equals` 6.6% -> 0.9% (inlined) but
+  `StringLatin1.equals` 3.1% -> 8.8%, `read()` 2.8% -> 8.0%. The hand-baked intrinsic's length and byte branches,
+  once reached from one `String.equals` body, are now reached from dozens of inlined sites comparing different
+  literals (the pre-#709 cap-64 runs showed the same mispredict jump). Kept as an A/B switch; the cap stays 35.
+  Next: compare against a short literal inline at the site.
+
 - **`System.arraycopy`: SAME-TYPE PRIMITIVE COPIES IN ONE FRAME (2026-12-06).** A virt profile of Json after #710 put
   ~44% of the Json core in the arraycopy chain -- `VMNatives.arraycopy` -> `ArrayCopy.arraycopy` (two `typeOf`,
   `isArrayType`) -> `copySameType` -> `checkBounds` -> `RawCopy.copy` -> a `moveOne` call per element -- for
