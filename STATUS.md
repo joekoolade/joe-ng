@@ -4,6 +4,24 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **INTERFACE TYPE TESTS INLINE BY THE IMPLEMENTS BITMAP: CD -30.9%, SUITE -3.3% (2026-12-07).** A Pi profile of
+  the whole suite (default image, 19,615 samples) put 1.4% of busy samples in `VM.castOk`/`instanceOf`/
+  `typeAssignable`, and every named caller was CD's `RedBlackTree` (`findNode`, `treeInsert`): a
+  `checkcast java/lang/Comparable` before each `compareTo`. The opt tier tested class targets inline by the display
+  (#708) but sent EVERY interface target to the helper. Now `A64Select.ifaceTest` does `VM.typeAssignable`'s O(1)
+  interface path inline, in the board checkcast, the image checkcast and instanceof: the target is an interface
+  (depth -1) with an ID 1..127 (`TYPE_IMPLEMENTS_OFFSET`), the object's Type is no array Type (every array is a
+  Cloneable and a Serializable, which its bitmap does not say) and has a computed bitmap (bit 0); then bit `id` of
+  the two-word bitmap is the answer (one `lsrv` indexes either word). Anything else still asks the helper; a
+  clear bit is a definite no (instanceof 0, checkcast to the helper, which throws).
+  - Pi, suite x2 from fresh boots vs #715: CD 9.7 -> 6.7 s (-30.9%), geomean -3.3%; the rest within noise
+    (Towers -5.8%, Richards +2.5%).
+  - New `IfaceTypeTestProbe` (140 interfaces so IDs land in both bitmap words and past 127; through a
+    superinterface and a superclass; arrays vs Cloneable/Serializable; null, lambdas, failing casts): passes by
+    default, `optjit=1`, `gcnursery=2`, and both. 16 type-check/opt probes pass in the three modes on virt.
+  - The rest of that profile, for next: `Heap.allocAs` 3.7% leaf (collection time by IRQ skid, known);
+    `Arrays.copyOfRange` under `String.substring` (Json) 1.8% in `VMNatives.arraycopy`/`RawCopy`.
+
 - **PRETENURED NEWS BUMP A PER-CORE TENURED BUFFER: HAVLAK 30.3 -> 26.7 S, BUT STILL NOT A WIN, SO STILL OPT-IN
   (2026-12-07).** The backlog's "make the old allocation fast" after #716. A pretenured `new` called `Heap.allocOld`:
   IRQs masked, a first-fit walk of the mature free list, a split, a birth log -- ~8 M calls in a Havlak run at
