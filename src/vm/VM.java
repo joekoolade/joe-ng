@@ -2630,6 +2630,24 @@ public final class VM
             Heap.noVolumeTrigger = 1;
             Uart.write(Magic.bytes("gcvolume: off, collections only when an arena is full\n"));
         }
+        else if (n > 0)
+        {
+            long mb = 0L;                                  // gcvolume=<MB>: the volume trigger's threshold
+            int k = 0;
+            while (k < n)
+            {
+                int c = v.toAddress().plus(k).loadUnsignedByte();
+                if (c >= 0x30 && c <= 0x39)
+                {
+                    mb = mb * 10L + (long) (c - 0x30);
+                }
+                k += 1;
+            }
+            Heap.gcTriggerBytes = mb << 20;
+            Uart.write(Magic.bytes("gcvolume: collect after this many MB "));
+            VM.printDec((int) mb);
+            Uart.putc(0x0A);
+        }
     }
 
     /** {@code gcroots=0}: the conservative stack-root scan instead of the precise walk ({@link StackRoots}), an A/B

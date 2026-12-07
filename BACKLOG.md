@@ -250,6 +250,18 @@ Constraints that hold across all phases:
   (3) **Live-range splitting in `LinearScan`** -- intervals are hulls in layout order, so `ColdLayout` cannot move
   a throw block past its values' last hot use without lengthening their intervals (unbounded: Json 1.86 -> 1.74 s
   but Permute +13.5%, geomean +0.6%). With splitting, the unbounded layout costs no registers. The largest change.
+- **Allocation-site pretenuring (2026-12-07).** AWFY Havlak promotes 1.46 GB per run in 29.8 M copies whatever the
+  nursery size (8/16/32 MiB per core: 408/215/115 minors, same bytes promoted; STATUS "MINOR COLLECTIONS"): its
+  graph lives for a whole iteration, so the nursery only adds a copy, plus the remembered-set scans of the arrays
+  that hold young objects. HotSpot's answer is per-site survival statistics and allocating a site's objects old once
+  most survive. Here: a site id per `new` in opt code (or per Baseline call site), a promoted-bytes counter per site
+  at minor collections, and an old-space allocation path for a site past a threshold. Measure Havlak's minor pauses
+  (8.5 s of ~26 s) and full collections (7.4 s) before and after.
+- **Full collections on a secondary core (2026-12-07).** Havlak on core 1-3 runs ~37 full collections per run at
+  ~200-250 ms each (~77 MB live): its arena is 64 MiB (`Heap.ARENA_SLOT`) against core 0's 192 MiB, and a full
+  arena collects whatever the volume trigger says (`gcvolume=128` only took it to 24). Options: larger secondary
+  arenas (the log bitmap covers below `LOG_SPAN` = 0x1E00_0000, so this moves the map), promotion into core 0's
+  arena before the secondary's fills, or a faster mark (each full collection re-marks the same ~77 MB).
 - **Raw copies held across an allocation (found in O4-3a, 2026-12-01).** `long x = ref.toLong(); // a raw copy;
   ref keeps the block alive` keeps the block alive but not its ADDRESS: if anything between allocates, a minor
   collection moves a young object and the raw copy names the old one. Two were live bugs (`RuntimeEntrypoints.newExc`,

@@ -4,6 +4,27 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **MINOR COLLECTIONS: THE PROMOTION BUMP AND THE WORKLIST PUSH INLINE IN `forward`, THE YOUNG TEST INLINE IN THE
+  ARRAY SCAN (2026-12-07).** After #714 a Pi profile put `Heap.allocAs` at 12.5% of AWFY Havlak -- collection time
+  the IRQ-masked allocator is charged with -- and `/gc` showed one Havlak run doing 409 minor collections (9.3 s of
+  pauses) and 38 full ones (7.6 s), promoting 1.46 GB in 29.8 M objects. `Nursery.forward` now bumps the promotion
+  buffer itself (`Heap.allocInGc`'s first case, which also lost the two counter reads that timed every copy) and
+  pushes the worklist inline; `scanSlots` tests a reference array's elements against [BASE, END) inline and calls
+  only for a young one (`fwdYoung`) -- the remembered set's logged arrays were 52.9 M slots per run.
+  - Pi, Havlak on a fresh boot: minor pauses 9.31 -> 8.57 s, mature allocation for the copies 1.06 s -> 0.03 s,
+    wall 26.8 -> 26.1 s. AWFY suite vs #714, two runs each: geomean -1.0% (Havlak -3.7%, Json -4.9%, CD -3.8%).
+  - **A bigger nursery does not help, MEASURED:** the nursery moved to 0x2300_0000 with 32 MiB reserved per core (an
+    experiment, reverted), Havlak at `nursery=` 8/16/32 MiB per core: 408/215/115 minor collections but 1.460/1.461/
+    1.453 GB promoted -- Havlak's objects genuinely survive an iteration -- so minor pauses only 8.48 -> 7.41 s, wall
+    25.8 -> 24.5 s, and the longest minor pause 37 -> 177 ms. The copying is the cost; allocation-site pretenuring
+    (BACKLOG) is what would remove it.
+  - **The full-collection volume trigger, MEASURED:** `gcvolume=<MB>` in `/etc/init` now sets `Heap.gcTriggerBytes`
+    (16 MB, unchanged; `gcvolume=0` is still "off"). Havlak at 16/64/128 MB: 37/31/24 full collections, full pauses
+    7.43/6.95/5.78 s, longest pause 268/270/362 ms, wall 25.9/25.4/24.6 s -- not in proportion, because the core
+    Havlak runs on has a 64 MiB arena and collects when it fills. Suite with `gcvolume=128` vs this change: geomean
+    +0.2% (Havlak -5.4%, DeltaBlue -9.2%, but Bounce, List, Towers, Richards +4-5%). The default stays.
+  - Virt 16/16 GC/allocation probes, normally and with `gcnursery=2` (verify: no reference left into evacuated space).
+
 - **THE OPT TIER MAKES LAMBDAS: A `LambdaMetafactory` INVOKEDYNAMIC NO LONGER KEEPS A METHOD ON BASELINE
   (2026-12-06).** A Pi profile of AWFY Havlak (the suite's largest, ~29 s of ~119) showed its hot loop finder still
   on Baseline -- `findLoops`, `processEdges`, `stepD`, `stepEProcessNonBackPreds` and its lambda,
