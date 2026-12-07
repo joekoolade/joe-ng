@@ -163,6 +163,9 @@ public interface Symbols
      *  of the block's allocate / capture-trace / unwind sequence. Never returns. */
     int THROW_NPE = 76;         // vm/VM.throwNpe()V
     int THROW_AIOOBE = 77;      // vm/VM.throwAioobe()V
+    /** A {@code new} of a class whose objects nearly all survive their first minor collection (the board's census,
+     *  vm.Nursery): straight into the mature heap, no copy later. */
+    int HEAP_ALLOC_OLD = 78;    // vm/Heap.allocOld(I)Lmagic/Address;
     /** The largest block {@link #ALLOC_FAST} takes: one nursery card (vm.Nursery.CARD_SHIFT = 12), so a block
      *  spans at most one card start and the stub's crossing-map update is a single store. */
     int ALLOC_FAST_MAX = 4096;
@@ -277,6 +280,15 @@ public interface Symbols
      * {@code literalEquals}): {@code (value << 32) | coder}, or 0 when unknown (the writer's answer).
      */
     default long stringFieldOffsets()
+    {
+        return 0L;
+    }
+
+    /**
+     * The address of the class at {@code classCp}'s pretenuring flag word, or 0 (none: the writer, or the census off).
+     * A compiled {@code new} loads it at each allocation and calls {@link #HEAP_ALLOC_OLD} when it is set.
+     */
+    default long pretenureFlag(int classCp)
     {
         return 0L;
     }

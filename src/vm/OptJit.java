@@ -210,6 +210,10 @@ final class OptJit
         VM.printDec(compiler.opt.A64Select.exactTests);
         Uart.write(Magic.bytes(" castsElided="));
         VM.printDec(compiler.opt.A64Select.castsElided);
+        Uart.write(Magic.bytes(" oldNews="));
+        VM.printDec(compiler.opt.A64Select.pretenuredNews);
+        Uart.write(Magic.bytes(" pretenuredTypes="));
+        VM.printDec(Nursery.pretenuredTypes);
         Uart.write(Magic.bytes(" lambdas="));
         VM.printDec(compiler.opt.A64Select.lambdas);
         Uart.write(Magic.bytes(" litEq="));

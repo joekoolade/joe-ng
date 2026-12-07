@@ -219,6 +219,7 @@ SharedThrowProbe                          # opt throw blocks as one call to a sh
 ArraycopyFastProbe                        # System.arraycopy fast path: every primitive width, offsets 0..9, lengths 0..40, overlap both ways, the fallbacks
 LiteralEqualsProbe                        # s.equals("lit") compared at the site: Latin-1 0..8, high chars, NUL, UTF-16, near misses, null receiver
 OptLambdaProbe                            # lambdas made by opt code: every capture kind, many, this, method refs, churn with lambdas holding young objects
+PretenureProbe                            # pretenuring by Type: old Cells allocated by opt code, young objects held only through the barrier, churn
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe

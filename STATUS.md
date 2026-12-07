@@ -4,6 +4,29 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **PRETENURING BY TYPE, BUILT AND MEASURED: A NET LOSS AS IT STANDS, SO OPT-IN (`gcpretenure=1`) (2026-12-07).**
+  The backlog's next GC step after #715. A census first (virt, Havlak, per Type, allocated vs promoted over 300 minor
+  phases): `UnionFindNode` 93%, `IdentityDictionary$IdEntry` 93%, `SimpleLoop` 99%, `Set` 93%, `IdentitySet` 100%
+  survival -- 30% of the 1.14 GB promoted -- while `Object[]` (68%) and `Vector` (41%) are mixed (only per-site
+  tracking could split them). Built:
+  - `vm.Nursery`: one minor phase in 16 walks the nurseries first (allocated bytes per Type) and counts promoted bytes
+    per Type in `forward`; a class Type with >= 1 MB allocated in those phases and >= 90% promoted is flagged. The
+    table is held by a DataReference static (a raw-long first cut had a full collection free it and the next
+    allocation overwrite its rows); zeroed when made.
+  - `A64Select` (board): every `new` loads its Type's flag word (`Symbols.pretenureFlag`, `Nursery.flagCell` -- rows
+    never move, so the address is a constant) and, set, calls `Heap.allocOld` (`Symbols.HEAP_ALLOC_OLD`). Tested at
+    each allocation: deciding at compile time did NOTHING on the Pi (still 1.46 GB promoted), because Havlak's hot
+    code compiles before the census has seen enough.
+  - Pi, Havlak on a fresh boot, vs #715: promoted 1.46 -> 1.13 GB, drain 5.18 -> 3.56 s -- but the remembered set
+    3.39 -> 4.65 s (an old object is logged at birth and then holds young ones) and every pretenured object paid
+    `allocOld`'s IRQ-masked free-list path instead of a nursery bump: Havlak 25.9 -> 30.3 s; suite +0.2% (Havlak
+    +4.9%). So `gcpretenure=1` turns it on (census and flag tests); by default neither runs. `gccensus=1` prints
+    the table every 128 minor phases.
+  - New `PretenureProbe` (1.44 M long-lived Cells, a method first called after the flag so compiled with the test,
+    young objects held only through the barrier, churn): passes by default, with `optjit=1`, with `gcnursery=2`, and
+    with `--init-extra 'optjit=1\ngcpretenure=1'` (102 tested `new`s, 3 Types flagged). Virt 23/23 GC/opt probes in
+    three modes; `make test` 0 failures.
+
 - **MINOR COLLECTIONS: THE PROMOTION BUMP AND THE WORKLIST PUSH INLINE IN `forward`, THE YOUNG TEST INLINE IN THE
   ARRAY SCAN (2026-12-07).** After #714 a Pi profile put `Heap.allocAs` at 12.5% of AWFY Havlak -- collection time
   the IRQ-masked allocator is charged with -- and `/gc` showed one Havlak run doing 409 minor collections (9.3 s of

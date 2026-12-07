@@ -149,6 +149,17 @@ class MetalSymbols implements Symbols
         return stringFields;
     }
 
+    /** The class's row in the census (Nursery), created if need be: its flag word's address, or 0. */
+    public long pretenureFlag(int classCp)
+    {
+        int r = ClassRegistry.classRegOf(classCp);
+        if (r < 0 || ClassRegistry.clTab[r] == null || ClassRegistry.clTab[r].type.isZero())
+        {
+            return 0L;
+        }
+        return Nursery.flagCell(ClassRegistry.clTab[r].type.toLong());
+    }
+
     public boolean exactVirtual(int methodCp)
     {
         Address callerBase = Loader.gView.base.toAddress();
@@ -897,6 +908,10 @@ class MetalSymbols implements Symbols
         if (helper == Symbols.THROW_AIOOBE)
         {
             return VM.throwAioobeAddr;
+        }
+        if (helper == Symbols.HEAP_ALLOC_OLD)
+        {
+            return VM.allocOldAddr;
         }
         if (helper == Symbols.YIELDPOINT)
         {

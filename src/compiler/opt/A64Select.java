@@ -1805,6 +1805,32 @@ public final class A64Select
                 want = ObjectModel.HEADER_SIZE;
             }
             MBlock join = null;
+            // Pretenuring (vm.Nursery's census): the class's flag word is tested at EACH allocation, so a Type the
+            // census flags after this compile -- the usual order: hot code compiles in the first iteration, the
+            // census decides a few minor phases later -- allocates old from then on. Set: Heap.allocOld.
+            long flag = uninterruptible ? 0L : syms.pretenureFlag(cp);
+            MBlock oldJoin = null;
+            if (flag != 0L)
+            {
+                pretenuredNews += 1;
+                MBlock from = cur;
+                MBlock oldB = subBlock(from);
+                MBlock youngB = subBlock(oldB);
+                oldJoin = subBlock(youngB);
+                moveSuccs(from, oldJoin);
+                int fa = temp();
+                MInstr fk = emit(LIMM, fa, null, x);
+                fk.imm = flag;
+                int fv = load(fa, 0, x);
+                condTo(CBZ, new int[] { fv }, 0, 0L, from, youngB, oldB, x);
+                cur = oldB;
+                int osz = temp();
+                MInstr ok = emit(LIMM, osz, null, x);
+                ok.imm = bytes;
+                callInstr(HCALL, d, new int[] { osz }, Symbols.HEAP_ALLOC_OLD, 0, x);
+                jumpTo(oldJoin, x);
+                cur = youngB;
+            }
             if (syms.fastAlloc() && !uninterruptible && want <= Symbols.ALLOC_FAST_MAX)
             {
                 // The nursery fast path (Baseline.lowerNew's): d = the block, or 0, which takes the slow arm -- the
@@ -1825,6 +1851,11 @@ public final class A64Select
             {
                 jumpTo(join, x);
                 cur = join;
+            }
+            if (oldJoin != null)
+            {
+                jumpTo(oldJoin, x);
+                cur = oldJoin;
             }
             MInstr t = emit(TIBSTORE, -1, new int[] { d }, x);
             t.aux = cp;
@@ -3003,6 +3034,9 @@ public final class A64Select
     }
 
     /** {@link #ALLOCF} for {@code new}: d = a nursery block of {@code want} bytes, or 0. */
+    /** {@code new}s compiled with the pretenuring test ({@link Symbols#pretenureFlag}; a statistic). */
+    public static int pretenuredNews;
+
     /** Lambdas created by opt bodies (a statistic). */
     public static int lambdas;
 

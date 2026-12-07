@@ -14,6 +14,7 @@ package vm;
 import board.Uart;
 import compiler.Symbols;
 import magic.Address;
+import magic.DataReference;
 import magic.Magic;
 import magic.Uninterruptible;
 import objectmodel.ObjectModel;
@@ -153,6 +154,19 @@ final class Nursery implements Uninterruptible
      *  filler over each nursery, clear the log bitmap (nothing logged before can name a young object). */
     static void arm(int mode, long kb)
     {
+        if (pretenureOff == 0)
+        {
+            // Held by a DataReference static, a root: as a raw long only, a full collection freed the block and the
+            // next allocation wrote over the rows (keys like 0x1000 in a census, 2026-12-07).
+            cenRef = Heap.allocData(CEN_N * CEN_ROW);
+            cenTab = cenRef.toAddress().toLong();      // data: never moved, never scanned
+            long z = 0L;
+            while (z < (long) CEN_N * CEN_ROW)
+            {
+                Address.fromLong(cenTab + z).store(0L);   // empty rows: allocData does not promise zeroes
+                z += 8L;
+            }
+        }
         if (kb >= 64L && kb * 1024L <= SLOT_MAX)
         {
             slot = (kb * 1024L) & -4096L;
@@ -352,6 +366,11 @@ final class Nursery implements Uninterruptible
     {
         long t0 = Magic.readCNTPCT_EL0();
         seal();
+        cenActive = cenTab != 0L && (minors & (CEN_EVERY - 1L)) == 0L;
+        if (cenActive)
+        {
+            censusWalk();                              // what each Type allocated since the last minor phase
+        }
         workSp = WORK;
         pinN = 0;
         long copied0 = copiedBytes;
@@ -416,6 +435,15 @@ final class Nursery implements Uninterruptible
             slowCopied = copiedBytes - copied0;
         }
         minors = minors + 1L;
+        if (cenActive)
+        {
+            cenActive = false;
+            censusDecide();
+            if (census != 0 && ((minors - 1L) & 127L) == 0L)
+            {
+                censusPrint();
+            }
+        }
         survivedLast = copiedBytes - copied0;
         minorTicks = minorTicks + (Magic.readCNTPCT_EL0() - t0);
     }
@@ -656,6 +684,10 @@ final class Nursery implements Uninterruptible
             push(w);
             return w;
         }
+        if (cenActive)
+        {
+            cenAdd(cenKey(o.loadLong()), 0L, size);    // promoted: this Type's survivors
+        }
         n.store(o.loadLong());                         // the TIB
         long k = (long) ObjectModel.HEADER_SIZE;       // the status word is the allocator's (the size handed out)
         Magic.copyWords(n.toLong() + k, w + k, size - k);   // ldp/stp, not a word at a time (S7-4d'''')
@@ -677,6 +709,234 @@ final class Nursery implements Uninterruptible
         Address.fromLong(workSp).store(n.toLong());    // push, inline
         workSp = workSp + 8L;
         return n.toLong();
+    }
+
+    // ---- pretenuring by Type ----------------------------------------------------------------------------------
+    // One minor phase in CEN_EVERY walks the nurseries first and counts, per Type, the bytes allocated since the last
+    // phase, then the bytes its copies promote. A Type with CEN_MIN_ALLOC allocated in those phases and at least
+    // CEN_PCT% of it promoted is PRETENURED: every `new` of it the board's opt tier compiled tests the Type's flag
+    // word (flagCell) and, set, calls Heap.allocOld (A64Select, Symbols.HEAP_ALLOC_OLD), so its objects never take a
+    // copy. Tested at each allocation, not decided at compile time: hot code compiles before the census has seen
+    // enough (MEASURED: decided at compile time, Havlak on the Pi promoted the same 1.46 GB). HotSpot and V8 pretenure by allocation
+    // site; by Type is the first step. MEASURED why (virt, AWFY Havlak, 2026-12-07): UnionFindNode, IdentityDictionary
+    // $IdEntry, SimpleLoop, Set and IdentitySet survive 93-100% and were 30% of the 1.14 GB promoted; Object[] (68%)
+    // and Vector (41%) are mixed and stay young. A flag is never cleared. Rows: {key, allocated, promoted, flag};
+    // key = the Type, or a raw array's element size. OFF BY DEFAULT: gcpretenure=1 turns it on, gccensus=1 also
+    // prints the table. MEASURED on the Pi (Havlak, 2026-12-07): promoted 1.46 -> 1.13 GB and the drain 5.18 -> 3.56
+    // s, but the remembered set 3.39 -> 4.65 s (old objects logged at birth, then holding young ones) and every
+    // pretenured object paid Heap.allocOld's masked free-list path instead of a nursery bump: Havlak 25.9 -> 30.3 s.
+    // What would make it pay: a mutator-side old bump buffer (the nursery stub's twin) and a cheaper birth log.
+    static int census;
+    static int pretenureOff = 1;                 // off unless gcpretenure=1: MEASURED a net loss as it stands (below)
+    static int pretenuredTypes;
+    private static DataReference cenRef;
+    private static long cenTab;
+    private static boolean cenActive;
+    private static final int CEN_N = 2048;
+    private static final int CEN_ROW = 32;
+    private static final long CEN_EVERY = 16L;
+    private static final long CEN_MIN_ALLOC = 1L << 20;          // in the sampled phases: ~16 MB allocated in all
+    private static final long CEN_PCT = 90L;
+
+    /**
+     * The address of Type {@code type}'s flag word -- its census row, made now if it has none -- or 0 (census off,
+     * table full). Compiled code loads it at each {@code new}: rows never move, so the address is a constant.
+     */
+    static long flagCell(long type)
+    {
+        if (cenTab == 0L || on == 0 || type == 0L)
+        {
+            return 0L;
+        }
+        cenAdd(type, 0L, 0L);
+        int h = (int) ((type >>> 3) * 0x9E3779B1L) & (CEN_N - 1);
+        int probes = 0;
+        while (probes < CEN_N)
+        {
+            long row = cenTab + (long) h * CEN_ROW;
+            if (Address.fromLong(row).loadLong() == type)
+            {
+                return row + 24L;
+            }
+            h = (h + 1) & (CEN_N - 1);
+            probes += 1;
+        }
+        return 0L;
+    }
+
+    /** After a census phase: flag each class Type (not an array, not raw) that has earned it. */
+    private static void censusDecide()
+    {
+        int i = 0;
+        while (i < CEN_N)
+        {
+            Address row = Address.fromLong(cenTab + (long) i * CEN_ROW);
+            long key = row.loadLong();
+            if (key > (long) ObjectModel.MAX_RAW_ARRAY_TIB && row.plus(24).loadLong() == 0L)
+            {
+                long al = row.plus(8).loadLong();
+                long pr = row.plus(16).loadLong();
+                boolean array = (Address.fromLong(key).loadLong() & ObjectModel.ARRAY_TYPE_TAG_MASK)
+                                == ObjectModel.ARRAY_TYPE_TAG;
+                if (!array && al >= CEN_MIN_ALLOC && pr * 100L >= al * CEN_PCT)
+                {
+                    row.plus(24).store(1L);
+                    pretenuredTypes += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /** A block's census key from its TIB word, or 0 when the word is no TIB (scanSlots' checks): never a guess. */
+    private static long cenKey(long tib)
+    {
+        if (tib <= (long) ObjectModel.MAX_RAW_ARRAY_TIB)
+        {
+            return tib;
+        }
+        if (tib < VMGc.META_LOW || tib >= VMGc.META_HIGH || (tib & 7L) != 0L)
+        {
+            return 0L;
+        }
+        long type = Address.fromLong(tib).plus(ObjectModel.TIB_TYPE_SLOT * ObjectModel.WORD).loadLong();
+        if (type < VMGc.META_LOW || type >= VMGc.META_HIGH || (type & 7L) != 0L)
+        {
+            return 0L;
+        }
+        return type;
+    }
+
+    private static void cenAdd(long key, long alloc, long prom)
+    {
+        if (key == 0L)
+        {
+            return;
+        }
+        int h = (int) ((key >>> 3) * 0x9E3779B1L) & (CEN_N - 1);
+        int probes = 0;
+        while (probes < CEN_N)
+        {
+            Address row = Address.fromLong(cenTab + (long) h * CEN_ROW);
+            long k = row.loadLong();
+            if (k == key || k == 0L)
+            {
+                row.store(key);
+                row.plus(8).store(row.plus(8).loadLong() + alloc);
+                row.plus(16).store(row.plus(16).loadLong() + prom);
+                return;
+            }
+            h = (h + 1) & (CEN_N - 1);
+            probes += 1;
+        }
+    }
+
+    /** Walk each core's nursery from its base to its bump pointer, block by block, counting what was allocated. */
+    private static void censusWalk()
+    {
+        int c = 0;
+        while (c < 4)
+        {
+            long a = BASE + (long) c * SLOT_MAX;
+            long e = cur(c);
+            while (a < e)
+            {
+                long st = Address.fromLong(a).plus(ObjectModel.STATUS_OFFSET).loadLong();
+                long size = st & -8L;
+                if (size < (long) ObjectModel.HEADER_SIZE || size > slot)
+                {
+                    break;                             // not a block start: stop this core's walk
+                }
+                if ((st & (FILLER | RESIDENT | FWD)) == 0L)
+                {
+                    cenAdd(cenKey(Address.fromLong(a).loadLong()), size, 0L);
+                }
+                a = a + size;
+            }
+            c += 1;
+        }
+    }
+
+    /** The 20 Types that promoted the most, with what they allocated (no allocation: printing only). */
+    private static void censusPrint()
+    {
+        Uart.write(Magic.bytes("\ngccensus after minor "));
+        VM.printDec((int) minors);
+        Uart.write(Magic.bytes(": promotedKB allocatedKB survival% Type\n"));
+        long done = 0L;                                // bit per printed row is too many: mark by negating
+        int n = 0;
+        while (n < 20)
+        {
+            int best = -1;
+            long bestP = 0L;
+            int i = 0;
+            while (i < CEN_N)
+            {
+                Address row = Address.fromLong(cenTab + (long) i * CEN_ROW);
+                long p = row.plus(16).loadLong();
+                if (row.loadLong() != 0L && p > bestP)
+                {
+                    best = i;
+                    bestP = p;
+                }
+                i += 1;
+            }
+            if (best < 0)
+            {
+                break;
+            }
+            Address row = Address.fromLong(cenTab + (long) best * CEN_ROW);
+            long key = row.loadLong();
+            long al = row.plus(8).loadLong();
+            VM.printDec((int) (bestP >> 10));
+            Uart.putc(0x20);
+            VM.printDec((int) (al >> 10));
+            Uart.putc(0x20);
+            VM.printDec(al == 0L ? -1 : (int) (bestP * 100L / al));
+            Uart.write(row.plus(24).loadLong() != 0L ? Magic.bytes(" OLD ") : Magic.bytes(" "));
+            if (key <= (long) ObjectModel.MAX_RAW_ARRAY_TIB)
+            {
+                Uart.write(Magic.bytes("raw-array/"));
+                VM.printDec((int) key);
+            }
+            else
+            {
+                long el = Address.fromLong(key).plus(ObjectModel.ARRAY_TYPE_ELEMENT_OFFSET).loadLong();
+                long isz = Address.fromLong(key).loadLong();
+                if ((isz & ObjectModel.ARRAY_TYPE_TAG_MASK) == ObjectModel.ARRAY_TYPE_TAG)
+                {
+                    if (el != 0L)
+                    {
+                        Loader.printTypeName(Address.fromLong(el));
+                    }
+                    else
+                    {
+                        Uart.write(Magic.bytes("prim/"));
+                        VM.printDec((int) (isz & 0xFFFFL));
+                    }
+                    Uart.write(Magic.bytes("[]"));
+                }
+                else
+                {
+                    Loader.printTypeName(Address.fromLong(key));
+                }
+            }
+            Uart.putc(0x0A);
+            row.plus(16).store(-bestP);                // printed: out of the next pick
+            done = done + 1L;
+            n += 1;
+        }
+        int i = 0;
+        while (i < CEN_N)
+        {
+            Address row = Address.fromLong(cenTab + (long) i * CEN_ROW);
+            long p = row.plus(16).loadLong();
+            if (p < 0L)
+            {
+                row.plus(16).store(-p);
+            }
+            i += 1;
+        }
     }
 
     private static void push(long b)
