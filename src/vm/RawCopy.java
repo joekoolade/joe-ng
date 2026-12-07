@@ -12,6 +12,7 @@
 package vm;
 
 import magic.Address;
+import objectmodel.ObjectModel;
 import magic.ObjectReference;
 import magic.Uninterruptible;
 
@@ -61,6 +62,130 @@ final class RawCopy implements Uninterruptible
         if (refs)
         {
             WriteBarrier.log(dst.toLong());             // references stored raw: log the destination (S7-2)
+        }
+    }
+
+    /**
+     * {@code System.arraycopy}'s common case in one frame, with no call: both arrays non-null with the SAME typed TIB,
+     * that TIB's Type a primitive array Type (the tag, no element Type, none of the data/code/reference flags), and
+     * both ranges inside their arrays. Copies and answers true; anything else answers false and leaves every check,
+     * message and reference copy to {@link ArrayCopy#arraycopy}. Here, not in the native, because the copy runs over
+     * raw addresses and must have no safepoint (this class is {@link Uninterruptible}).
+     *
+     * <p>MEASURED why (AWFY Json on virt, 2026-12-06): after #710 the Json core spent ~44% in the arraycopy chain
+     * (VMNatives.arraycopy, ArrayCopy.arraycopy, copySameType, checkBounds, typeOf, isArrayType, RawCopy.copy, a
+     * moveOne call per element) -- mostly one-byte copies from {@code String.substring} -> {@code Arrays.copyOfRange}.
+     * HotSpot intrinsifies the same case.
+     */
+    static boolean primFast(long src, int srcPos, long dst, int dstPos, int len)
+    {
+        if (src == 0L || dst == 0L || (srcPos | dstPos | len) < 0)
+        {
+            return false;
+        }
+        long tib = Address.fromLong(src).loadLong();
+        if (tib <= (long) ObjectModel.MAX_RAW_ARRAY_TIB || Address.fromLong(dst).loadLong() != tib)
+        {
+            return false;
+        }
+        Address type = Address.fromLong(tib).loadAddress();
+        long w = type.loadLong();
+        if ((w & 0xFFFF_FFFF_FFFF_0000L) != ObjectModel.ARRAY_TYPE_TAG
+                || type.plus(ObjectModel.ARRAY_TYPE_ELEMENT_OFFSET).loadLong() != 0L)
+        {
+            return false;                               // not an array Type, a flagged one, or a reference element
+        }
+        long es = w & 0xFFFFL;
+        long sl = Address.fromLong(src).plus(ObjectModel.ARRAY_LENGTH_OFFSET).loadLong();
+        long dl = Address.fromLong(dst).plus(ObjectModel.ARRAY_LENGTH_OFFSET).loadLong();
+        if ((long) srcPos + (long) len > sl || (long) dstPos + (long) len > dl)
+        {
+            return false;                               // out of bounds: ArrayCopy throws with stock's message
+        }
+        long n = (long) len * es;
+        long from = src + (long) ObjectModel.ARRAY_BASE_OFFSET + (long) srcPos * es;
+        long to = dst + (long) ObjectModel.ARRAY_BASE_OFFSET + (long) dstPos * es;
+        boolean forward = to <= from || to >= from + n;
+        long align = from | to | n;
+        if ((align & 7L) == 0L)
+        {
+            copyWords(from, to, n, forward);
+        }
+        else if ((align & 3L) == 0L && es <= 4L)
+        {
+            copyInts(from, to, n, forward);
+        }
+        else if (es == 1L)
+        {
+            copyBytes(from, to, n, forward);
+        }
+        else
+        {
+            return false;                               // no unit as wide as the element: no torn element here
+        }
+        return true;
+    }
+
+    /** {@code n} bytes, all three of {@code from}, {@code to}, {@code n} multiples of 4, an int at a time. */
+    private static void copyInts(long from, long to, long n, boolean forward)
+    {
+        if (forward)
+        {
+            long i = 0L;
+            while (i < n)
+            {
+                Address.fromLong(to + i).store(Address.fromLong(from + i).loadInt());
+                i += 4L;
+            }
+            return;
+        }
+        long i = n;
+        while (i > 0L)
+        {
+            i -= 4L;
+            Address.fromLong(to + i).store(Address.fromLong(from + i).loadInt());
+        }
+    }
+
+    /** {@code n} bytes, all three of {@code from}, {@code to}, {@code n} multiples of 8, a word at a time. */
+    private static void copyWords(long from, long to, long n, boolean forward)
+    {
+        if (forward)
+        {
+            long i = 0L;
+            while (i < n)
+            {
+                Address.fromLong(to + i).store(Address.fromLong(from + i).loadLong());
+                i += 8L;
+            }
+            return;
+        }
+        long i = n;
+        while (i > 0L)
+        {
+            i -= 8L;
+            Address.fromLong(to + i).store(Address.fromLong(from + i).loadLong());
+        }
+    }
+
+    /** {@code n} bytes of a {@code byte[]}/{@code boolean[]}, a byte at a time. */
+    private static void copyBytes(long from, long to, long n, boolean forward)
+    {
+        if (forward)
+        {
+            long i = 0L;
+            while (i < n)
+            {
+                Address.fromLong(to + i).store((byte) Address.fromLong(from + i).loadUnsignedByte());
+                i += 1L;
+            }
+            return;
+        }
+        long i = n;
+        while (i > 0L)
+        {
+            i -= 1L;
+            Address.fromLong(to + i).store((byte) Address.fromLong(from + i).loadUnsignedByte());
         }
     }
 

@@ -4,6 +4,32 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **`System.arraycopy`: SAME-TYPE PRIMITIVE COPIES IN ONE FRAME (2026-12-06).** A virt profile of Json after #710 put
+  ~44% of the Json core in the arraycopy chain -- `VMNatives.arraycopy` -> `ArrayCopy.arraycopy` (two `typeOf`,
+  `isArrayType`) -> `copySameType` -> `checkBounds` -> `RawCopy.copy` -> a `moveOne` call per element -- for
+  mostly ONE-byte copies (`String.substring` -> `Arrays.copyOfRange`, once per character the parser reads).
+  `RawCopy.primFast`, first thing in the native: both arrays non-null with the same typed TIB, its Type a primitive
+  array Type (the tag, no element Type, none of the data/code/reference flags), both ranges in bounds -- then the
+  copy with no further call, by words, ints or bytes as `from|to|n` allow and never in a unit narrower than the
+  element (a char/short copy not 4-aligned goes to the general path: no torn element). Forward, or backward when
+  the destination overlaps above. Anything else -- null, out of bounds, references, raw arrays -- is the unchanged
+  `ArrayCopy` path with stock's messages. In `RawCopy` because the copy is over raw addresses and must have no
+  safepoint (`Uninterruptible`). HotSpot intrinsifies the same case.
+  - Pi, Json 10 iterations: steady state ~1.47 -> ~1.325 s. AWFY suite vs #710, two runs each: Json -9.6%,
+    geomean 0.0%; List +7.6% (no arraycopy in it, and its two runs differ by 11%), the rest within ±4.5%.
+  - Inline cap 64 measured again on #710 (the suite ran on it by accident): steady Json ~1.64 s vs cap 35's ~1.47
+    s; suite vs cap 35 geomean -2.8% -- Queens -28.4%, Towers -18.6%, but Richards +8.6%, Json +7.6%. Cap 35 stays.
+  - **With it: image code allocates through the nursery stubs.** A Pi profile (board sampler) then put `Heap.allocAs`
+    at 6.5% self -- image code (the writer has no stub to branch to, and its opt bodies are never recompiled) reaches
+    `Heap.alloc`/`allocArray` for every object, and `allocAs` masks IRQs around a Java bump. Both now try the
+    restartable stub (`AllocStub.addr`/`arrayAddr`, a raw call) first when it exists, the nursery is on and nothing
+    forbids a collection; a miss is the old path. Pi: Json steady ~1.325 -> ~1.31 s; suite vs arraycopy alone
+    -0.4% geomean (noise); vs #710 Json -10.3%, geomean -0.4%. Virt 25/25 allocation/GC/race/library probes by
+    default and with `optjit=1`.
+  - New `ArraycopyFastProbe`: every primitive width, offsets 0..9, lengths 0..40, overlap both ways within one
+    array and between two, each against an element-by-element reference; the fallbacks' exception classes. Virt
+    21/21 arraycopy/String/collection probes by default and with `optjit=1`; `make test` 0 failures.
+
 - **AN INVOKEVIRTUAL OF A FINAL CLASS'S OWN METHOD IS A DIRECT CALL ON THE BOARD (2026-12-06).** After #709, Json's
   `readValue` (1434 words) still held 40 `String.equals` dispatches: a vtable load, Baseline's dispatch-target guard
   and its throw block, the call through a register and a lazy-link fallback, ~25 words each. String is final, so

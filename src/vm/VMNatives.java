@@ -333,6 +333,10 @@ final class VMNatives
      */
     static void arraycopy(long src, int srcPos, long dst, int dstPos, int len)
     {
+        if (RawCopy.primFast(src, srcPos, dst, dstPos, len))
+        {
+            return;                                     // same-type primitive arrays, in bounds: copied
+        }
         ArrayCopy.arraycopy(ObjectReference.fromLong(src), srcPos, ObjectReference.fromLong(dst), dstPos, len);
     }
 
