@@ -254,8 +254,11 @@ Constraints that hold across all phases:
   (`gcpretenure=1`). The tenured buffer (STATUS "PRETENURED NEWS BUMP A PER-CORE TENURED BUFFER") took Havlak from
   30.3 to 26.7 s, against 25.9 s without pretenuring. What still costs: the remembered set (3.39 -> 4.34 s: a
   pretenured object is logged by its constructor's stores of young references and scanned whole until they are
-  promoted) and more full collections (37 -> 41, one run each; unexplained -- measure several runs first, then the
-  free-list shape the whole-block refills leave). Then per-site tracking for the mixed Types (`Object[]`,
+  promoted) and more full collections: #715 without pretenuring 37 and 37, with it 38 (slow path), 41, 41 -- real,
+  not noise. NOT the whole-block refills: capping a refill at 32 KiB (the rest back to the free list, so promotions
+  could use it) left 41 collections and cost 287 -> 18,880 refills, Havlak 27.1 s (MEASURED 2026-12-07, reverted).
+  Next: count WHY each full collection fires (volume trigger vs promotion failure) and what fed allocSinceGc
+  (promotion buffers vs tenured buffers vs allocLocked bumps), with and without pretenuring. Then per-site tracking for the mixed Types (`Object[]`,
   `Vector`).
 - **Allocation-site pretenuring (2026-12-07).** AWFY Havlak promotes 1.46 GB per run in 29.8 M copies whatever the
   nursery size (8/16/32 MiB per core: 408/215/115 minors, same bytes promoted; STATUS "MINOR COLLECTIONS"): its
