@@ -262,6 +262,16 @@ public interface Symbols
         return false;
     }
 
+    /**
+     * Whether an invokevirtual of Methodref {@code methodCp} has one possible target for ever: the named class is final
+     * (as {@link #exactClass}) and declares the method itself, so a direct {@link #call} of the same Methodref binds
+     * what every dispatch would select. False when unsure.
+     */
+    default boolean exactVirtual(int methodCp)
+    {
+        return false;
+    }
+
     /** Load into {@code reg} the Class-mirror address for the CONSTANT_Class at {@code classCp} (a class literal). */
     void classLiteral(CodeBuffer cb, int reg, int classCp);
 

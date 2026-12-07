@@ -25,11 +25,40 @@ public final class FinalTypeTestProbe
     static class Base
     {
         int v = 1;
+
+        int kind()
+        {
+            return 10;
+        }
+
+        int inherited()
+        {
+            return 20 + v;
+        }
     }
 
     static final class Leaf extends Base
     {
         int w = 2;
+
+        @Override
+        int kind()
+        {
+            return 30 + w;
+        }
+
+        int own(int k)
+        {
+            return w * k + v;
+        }
+    }
+
+    /** Virtual calls on a FINAL receiver type: declared here (bound directly by the board), inherited (dispatched). */
+    static long finalCalls(Leaf l, String s, int k)
+    {
+        long r = l.kind() + l.own(k) + l.inherited();
+        r = r * 31 + s.length() + s.hashCode() + (s.equals("abc") ? 7 : 0) + s.indexOf('b');
+        return r;
     }
 
     static final class Lone
@@ -192,6 +221,14 @@ public final class FinalTypeTestProbe
                 sums[12] += (long) joined(o, false) * k;
             }
         }
+        long fc = 0;
+        Leaf leaf = new Leaf();
+        String[] strs = { "abc", "xbz", "", "abcabc" };
+        for (int r = 0; r < rounds; r++)
+        {
+            fc += finalCalls(leaf, strs[r & 3], r & 15);
+        }
+        System.out.println("finalCalls " + fc);
         String[] names = { "isString", "isInteger", "isLeaf", "isBase", "isLone", "castString", "castLeaf",
                            "patternLen", "patternLeaf", "otherClass", "otherValue", "joinedForced", "joined" };
         for (int j = 0; j < sums.length; j++)

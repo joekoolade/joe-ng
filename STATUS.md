@@ -4,6 +4,25 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **AN INVOKEVIRTUAL OF A FINAL CLASS'S OWN METHOD IS A DIRECT CALL ON THE BOARD (2026-12-06).** After #709, Json's
+  `readValue` (1434 words) still held 40 `String.equals` dispatches: a vtable load, Baseline's dispatch-target guard
+  and its throw block, the call through a register and a lazy-link fallback, ~25 words each. String is final, so
+  each had one possible target -- but the board's inliner cannot take an image class's body, and nothing bound the
+  call. `Symbols.exactVirtual` (board: `MetalSymbols`; the writer answers false): the named class is registered,
+  final, not an interface, and its vtable entry for the method was written by the class itself (the registry's
+  declaring blob, as CHA reads it). `A64Select` then lowers the invokevirtual as a direct CALL, like invokespecial
+  (the receiver's null check stays first) -- and a direct call of a LOADED class's method is one the inliner takes,
+  so final program classes' methods now inline without a profile or a CHA dependency. HotSpot binds a final
+  method's call statically the same way.
+  - `readValue` 1434 -> 616 words (2346 at #708), no indirect calls left.
+  - Pi, Json 10 iterations, Json's core: cycles 26.9 G -> 23.5 G, mispredicts 43 M -> 27 M, steady state ~1.715 ->
+    ~1.47 s. AWFY suite vs #709, two runs each: **geomean -10.0%**, suite 131 -> 120 s: Towers -28.9%, NBody
+    -24.7%, Permute -21.5%, Richards -20.0%, Json -19.5%, List -6.9%, Bounce -5.1%; Queens +4.7% (inside its noise),
+    the rest within ±4%.
+  - `FinalTypeTestProbe` gains virtual calls on a final receiver: an override it declares, a method it inherits
+    (dispatched), String's own methods. Virt 19/19 by default and with `optjit=1` (`devirt=` 374-1542 per batch);
+    `make test` 0 failures.
+
 - **SHARED THROW PATHS: AN OPT NULL/BOUNDS CHECK THROWS WITH ONE CALL (2026-12-06).** After #708, Json's largest
   hot body (`readValue`, 2346 words at cap 35) was half throw blocks: 83 of them (42 NPE, 40 AIOOBE), each
   allocate / `captureTrace` / `unwind` / halt, ~14 words. `A64Select.throwNew`: when no handler of the method being
