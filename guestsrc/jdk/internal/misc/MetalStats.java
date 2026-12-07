@@ -207,6 +207,8 @@ public final class MetalStats
         "frame lookups by stack walks, all collections",
         "... cache misses (each a frame-table search)",
         "... time resolving misses (us)",
+        "tenured buffers taken (pretenured news: a free block whole, or 32 KiB bumped)",
+        "... pretenured news the buffer could not serve (the mature free list)",
     };
 
     public static final String[] LOCKS_NAMES = {

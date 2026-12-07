@@ -165,7 +165,10 @@ public interface Symbols
     int THROW_AIOOBE = 77;      // vm/VM.throwAioobe()V
     /** A {@code new} of a class whose objects nearly all survive their first minor collection (the board's census,
      *  vm.Nursery): straight into the mature heap, no copy later. */
-    int HEAP_ALLOC_OLD = 78;    // vm/Heap.allocOld(I)Lmagic/Address;
+    int HEAP_ALLOC_OLD = 78;    // vm/Heap.allocTenured(I)Lmagic/Address;
+    /** {@link #ALLOC_FAST} into this core's tenured buffer (a pretenured {@code new}): x0 = the rounded size in, the
+     *  block or 0 out (then {@link #HEAP_ALLOC_OLD}); the same clobbers. */
+    int ALLOC_FAST_OLD = 79;    // vm.AllocStub.oldAddr (generated with ALLOC_FAST)
     /** The largest block {@link #ALLOC_FAST} takes: one nursery card (vm.Nursery.CARD_SHIFT = 12), so a block
      *  spans at most one card start and the stub's crossing-map update is a single store. */
     int ALLOC_FAST_MAX = 4096;

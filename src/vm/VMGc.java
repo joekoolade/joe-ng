@@ -187,6 +187,7 @@ final class VMGc implements Uninterruptible
             WriteBarrier.clearHeap();                 // the trace re-logs what still names a resident
             Nursery.fullTrace = 1;
         }
+        Heap.dropOldBuffers();                        // the tenured buffers' rests: garbage to this sweep
         GenCensus.source(GenCensus.SRC_ROOT);         // gcgen=1: what follows are root edges
         if (StackRoots.on != 0)
         {

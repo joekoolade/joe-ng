@@ -889,6 +889,10 @@ class MetalSymbols implements Symbols
         {
             return AllocStub.arrayStub();
         }
+        if (helper == Symbols.ALLOC_FAST_OLD)
+        {
+            return AllocStub.oldStub();
+        }
         if (helper == Symbols.OPT_HOT)
         {
             return VM.optHotAddr;

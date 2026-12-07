@@ -384,6 +384,8 @@ public final class VMStats
         i = put(arr, len, i, FrameMaps.lookups);                           // ... frame lookups, all collections
         i = put(arr, len, i, FrameMaps.misses);                            // ... cache misses
         i = put(arr, len, i, ticksToUs(FrameMaps.missTicks));              // ... time resolving misses (us)
+        i = put(arr, len, i, Heap.olabRefills);                            // 2026-12-07: tenured buffers taken
+        i = put(arr, len, i, Heap.olabSlow);                               // ... tenured news through allocAs
         return (long) i;
     }
 

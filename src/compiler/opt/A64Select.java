@@ -1824,6 +1824,18 @@ public final class A64Select
                 int fv = load(fa, 0, x);
                 condTo(CBZ, new int[] { fv }, 0, 0L, from, youngB, oldB, x);
                 cur = oldB;
+                if (syms.fastAlloc() && want <= Symbols.ALLOC_FAST_MAX)
+                {
+                    // The tenured buffer's stub (vm.AllocStub's old entry): a bump like the nursery's; 0 sends the
+                    // allocation to Heap.allocTenured, which refills the buffer.
+                    int osz0 = temp();
+                    MInstr ok0 = emit(LIMM, osz0, null, x);
+                    ok0.imm = want;
+                    fastAlloc(d, new int[] { osz0 }, Symbols.ALLOC_FAST_OLD, x);
+                    MBlock oldSlow = subBlock(oldB);
+                    condTo(CBNZ, new int[] { d }, 0, 0L, oldB, oldJoin, oldSlow, x);
+                    cur = oldSlow;
+                }
                 int osz = temp();
                 MInstr ok = emit(LIMM, osz, null, x);
                 ok.imm = bytes;
