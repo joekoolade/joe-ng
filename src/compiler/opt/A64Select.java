@@ -131,6 +131,7 @@ public final class A64Select
     public static final int COPYW = 78;      // Magic.copyWords: uses = dst, src, bytes -- copies that die here, since
                                              //   the loop advances and counts them down (Baseline.emitCopyWords)
     public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0] (bits; FSQRT through v0)
+    public static final int LAMBDATIB = 80;  // header.tib of uses[0] = the synthetic lambda class's TIB of indy cp aux (via x16)
     public static final int ALLOCF = 79;     // defs[0] = a nursery block, or 0: BL the vm/AllocStub entry aux
                                              //   (Symbols.ALLOC_FAST: uses = the size; ALLOC_FAST_ARRAY: the length,
                                              //   the element size) -- no call into Java, no map, a narrow clobber set
@@ -1496,7 +1497,12 @@ public final class A64Select
         int cp = (int) x.aux;
         if (x.aux2 == 0xBA)
         {
-            return R_DISPATCH;
+            if (syms.isLambdaIndy(cp))
+            {
+                nonLeaf = true;                              // a lambda: an allocation (lambda below)
+                return OK;
+            }
+            return R_DISPATCH;                               // concat, records, switches, other bootstraps
         }
         if (x.aux2 != 0xB7 && syms.isIntrinsicCall(cp))
         {
@@ -1980,6 +1986,11 @@ public final class A64Select
     private void call(Instr x, int d)
     {
         int cp = (int) x.aux;
+        if (x.aux2 == 0xBA)
+        {
+            lambda(x, d, cp);
+            return;
+        }
         if (x.aux2 == 0xB7 && syms.isSkippableInit(cp))
         {
             return;
@@ -2992,6 +3003,54 @@ public final class A64Select
     }
 
     /** {@link #ALLOCF} for {@code new}: d = a nursery block of {@code want} bytes, or 0. */
+    /** Lambdas created by opt bodies (a statistic). */
+    public static int lambdas;
+
+    /**
+     * A {@code LambdaMetafactory} invokedynamic, as Baseline's lowerLambda: allocate the synthetic lambda object
+     * ({@code new}'s nursery fast path, then {@code Heap.alloc}), store its TIB ({@link #LAMBDATIB}), then each captured
+     * value raw at {@code 16 + 8c}. No barrier, as Baseline: the object is new, and a block handed out mature is logged
+     * at birth (Heap.allocAs). MEASURED why: every method that made a lambda stayed on Baseline (R_DISPATCH) --
+     * AWFY Havlak's loop finder and the som collections' callers: findLoops, processEdges, stepD, UnionFindNode.findSet
+     * were Baseline in a Pi profile (2026-12-06).
+     */
+    private void lambda(Instr x, int d, int cp)
+    {
+        lambdas += 1;
+        int bytes = syms.lambdaSize(cp);
+        int want = (bytes + 7) & -8;
+        if (want < ObjectModel.HEADER_SIZE)
+        {
+            want = ObjectModel.HEADER_SIZE;
+        }
+        MBlock join = null;
+        if (syms.fastAlloc() && !uninterruptible && want <= Symbols.ALLOC_FAST_MAX)
+        {
+            fastNew(d, want, x);
+            MBlock from = cur;
+            MBlock slow = subBlock(from);
+            join = subBlock(slow);
+            moveSuccs(from, join);
+            condTo(CBNZ, new int[] { d }, 0, 0L, from, join, slow, x);
+            cur = slow;
+        }
+        int size = temp();
+        MInstr k = emit(LIMM, size, null, x);
+        k.imm = bytes;
+        callInstr(HCALL, d, new int[] { size }, Symbols.HEAP_ALLOC, 0, x);
+        if (join != null)
+        {
+            jumpTo(join, x);
+            cur = join;
+        }
+        MInstr t = emit(LAMBDATIB, -1, new int[] { d }, x);
+        t.aux = cp;
+        for (int c = 0; c < x.in.length; c++)
+        {
+            store(STRX, d, v(x.in[c]), 16 + 8 * c, false, x);
+        }
+    }
+
     private void fastNew(int d, int want, Instr x)
     {
         int sz = temp();

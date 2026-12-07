@@ -4,6 +4,22 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE OPT TIER MAKES LAMBDAS: A `LambdaMetafactory` INVOKEDYNAMIC NO LONGER KEEPS A METHOD ON BASELINE
+  (2026-12-06).** A Pi profile of AWFY Havlak (the suite's largest, ~29 s of ~119) showed its hot loop finder still
+  on Baseline -- `findLoops`, `processEdges`, `stepD`, `stepEProcessNonBackPreds` and its lambda,
+  `UnionFindNode.findSet`: `A64Select.screenCall` declined every invokedynamic (`R_DISPATCH`), and each of these
+  makes a lambda for a `forEach`. `A64Select.lambda`, as Baseline's lowerLambda: allocate `lambdaSize` bytes (new's
+  nursery fast path, then `Heap.alloc`), store the synthetic class's TIB (`LAMBDATIB`, `Symbols.lambdaTib`, a pool
+  op for the board's inlined bodies), then each captured value raw at `16 + 8c` -- no barrier, as Baseline: the
+  object is new and a block handed out mature is logged at birth. Only `isLambdaIndy` sites; concat, records, type
+  switches and other bootstraps still decline.
+  - Pi, AWFY suite vs #713, two runs each: Havlak -8.4%, DeltaBlue -8.8%, Bounce -6.7%, suite 119 -> 116 s; geomean
+    -0.3% because Json read +10% -- but Json's in-suite iterations are bimodal on BOTH images (~1.15 or ~1.30 s by
+    run); alone on this image its steady state is ~1.14 s (#713: ~1.177 s).
+  - New `OptLambdaProbe`: no captures, every kind, ten at once, `this`, a method reference, and lambdas holding the
+    only references to young objects through minor collections. Virt 20/20 lambda/stream/GC probes by default and
+    with `optjit=1` (`lambdas=` 3-89 per batch); `make test` 0 failures, OptDiff 0 mismatches both modes.
+
 - **`s.equals("lit")` AND `"lit".equals(o)` COMPARED AT THE SITE ON THE BOARD (2026-12-06).** #712 showed inlining
   `String.equals` costs more than it saves: the shared `StringLatin1.equals` body, reached from dozens of sites,
   mispredicted. `A64Select.literalEquals`: an invokevirtual of `java/lang/String.equals(Object)` (matched by an FNV

@@ -862,6 +862,11 @@ public final class A64Emit
             syms.tib(cb, SCRATCH, x.aux);                  // x16 = the class's TIB (relocated)
             cb.emit(A64Enc.strx(SCRATCH, a, ObjectModel.TIB_OFFSET));
         }
+        else if (op == A64Select.LAMBDATIB)
+        {
+            syms.lambdaTib(cb, SCRATCH, x.aux);            // x16 = the synthetic lambda class's TIB
+            cb.emit(A64Enc.strx(SCRATCH, a, ObjectModel.TIB_OFFSET));
+        }
         else if (op == A64Select.TAGARRAY)
         {
             syms.tagArray(cb, a, x.aux, x.imm != 0);
