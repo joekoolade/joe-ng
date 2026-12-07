@@ -50,6 +50,14 @@ final class BoardCallees implements CalleeBodies
     /** The cap in force: {@link #INLINE_MAX} unless {@code optinlinemax=<bytes>} in {@code /etc/init} (an A/B). */
     static int inlineMax = INLINE_MAX;
 
+    /**
+     * The cap for the compiled method's OWN call sites (depth 0), when above {@link #inlineMax}; nested levels keep
+     * {@link #inlineMax}. {@code optinlinetop=<bytes>} in {@code /etc/init}; 0 (the default) is no separate cap. An A/B
+     * of whether a bigger callee pays where the profile says the method is hot -- a global cap of 64 did not
+     * (2026-12-06: nested big bodies multiply the hot code).
+     */
+    static int inlineTop;
+
     static int inlined;           // callee bodies offered and taken
     static int inlinedVirtual;    // ... of them, invokevirtuals that bind statically
     static int inlinedForeign;    // ... of them, from another class (O4-3b)
@@ -544,7 +552,8 @@ final class BoardCallees implements CalleeBodies
     private MFunc body(FoundMethod f, int nameOff, boolean foreignCtx)
     {
         int len = ClassBytes.codeLength(f.code);
-        if (len > inlineMax || f.isSync != 0 || ClassBytes.u2(f.code + len) != 0)
+        int cap = depth == 0 && inlineTop > inlineMax ? inlineTop : inlineMax;
+        if (len > cap || f.isSync != 0 || ClassBytes.u2(f.code + len) != 0)
         {
             return null;                                // too big, a monitor, or handlers
         }

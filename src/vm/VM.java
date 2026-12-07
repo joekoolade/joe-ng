@@ -2911,6 +2911,26 @@ public final class VM
             VM.printDec(t);
             Uart.putc(0x0A);
         }
+        DataReference oitp = Heap.allocData(16);
+        int oitn = manifestValue(conf, flen, Magic.bytes("optinlinetop"), oitp.toAddress(), 8);
+        if (oitn > 0)
+        {
+            int t = 0;                                    // optinlinetop=<bytes>: the cap at the method's own sites
+            int k = 0;
+            while (k < oitn)
+            {
+                int c = oitp.toAddress().plus(k).loadUnsignedByte();
+                if (c >= 0x30 && c <= 0x39)
+                {
+                    t = t * 10 + (c - 0x30);
+                }
+                k += 1;
+            }
+            BoardCallees.inlineTop = t;
+            Uart.write(Magic.bytes("optinlinetop "));
+            VM.printDec(t);
+            Uart.putc(0x0A);
+        }
         DataReference ocl = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("optcold"), ocl.toAddress(), 8) > 0 && ocl.loadUnsignedByte() == 0x31)
         {
