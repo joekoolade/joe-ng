@@ -272,6 +272,15 @@ public interface Symbols
         return false;
     }
 
+    /**
+     * {@code java/lang/String}'s instance field offsets for the opt tier's literal compare ({@code A64Select}'s
+     * {@code literalEquals}): {@code (value << 32) | coder}, or 0 when unknown (the writer's answer).
+     */
+    default long stringFieldOffsets()
+    {
+        return 0L;
+    }
+
     /** Load into {@code reg} the Class-mirror address for the CONSTANT_Class at {@code classCp} (a class literal). */
     void classLiteral(CodeBuffer cb, int reg, int classCp);
 

@@ -128,6 +128,27 @@ class MetalSymbols implements Symbols
      * The named class is registered, final and not an interface, and its vtable entry for the method was written by
      * the class itself (the registry records each entry's declaring blob, as {@code BoardCallees.chaBody} reads it).
      */
+    /** String.value and String.coder's offsets, looked up once in the field registry. */
+    private static long stringFields;
+
+    public long stringFieldOffsets()
+    {
+        if (stringFields == 0L && ClassRegistry.clTab != null)
+        {
+            int s = ClassRegistry.classIndexByName(Magic.bytes("java/lang/String"));
+            if (s >= 0)
+            {
+                long v = FieldRegistry.instanceFieldOffset(s, Magic.bytes("value"));
+                long c = FieldRegistry.instanceFieldOffset(s, Magic.bytes("coder"));
+                if (v > 0L && c > 0L)
+                {
+                    stringFields = (v << 32) | c;
+                }
+            }
+        }
+        return stringFields;
+    }
+
     public boolean exactVirtual(int methodCp)
     {
         Address callerBase = Loader.gView.base.toAddress();
