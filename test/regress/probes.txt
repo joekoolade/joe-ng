@@ -216,6 +216,7 @@ StoreCheckProbe                           # inline aastore check (null/Object[]/
 Latin1EqualsProbe                         # hand-baked StringLatin1.equals: lengths 0..40, one-byte flips at every position, tails
 FinalTypeTestProbe                        # final-class type tests by exact Type; checkcasts dropped after a passing instanceof
 SharedThrowProbe                          # opt throw blocks as one call to a shared throw path: caller/inlined/own-try handlers, live values, top frames
+ArraycopyFastProbe                        # System.arraycopy fast path: every primitive width, offsets 0..9, lengths 0..40, overlap both ways, the fallbacks
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe

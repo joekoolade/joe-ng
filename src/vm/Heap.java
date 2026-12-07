@@ -1499,6 +1499,25 @@ public final class Heap implements Uninterruptible
      *  arena triggers a collection ({@link Magic#gc}) and one retry before halting out-of-memory. */
     public static Address alloc(int size)
     {
+        if (AllocStub.addr != 0L && noCollect == 0 && AllocStub.enabled())
+        {
+            // The nursery stub first (AllocStub): what compiled code's `new` does inline. Image code -- the writer
+            // has no stub to branch to, and its opt bodies are never recompiled -- reaches here for every object,
+            // and allocAs's IRQ masking around the Java bump was 6.5% of Json's Pi profile (2026-12-06).
+            long a = ((long) size + 7L) & -8L;
+            if (a < (long) ObjectModel.HEADER_SIZE)
+            {
+                a = (long) ObjectModel.HEADER_SIZE;
+            }
+            if (a <= (long) AllocStub.MAX_FAST)
+            {
+                long p = Magic.call2(AllocStub.addr, a, 0L);
+                if (p != 0L)
+                {
+                    return Address.fromLong(p);
+                }
+            }
+        }
         return allocAs(size, YOUNG);
     }
 
@@ -2287,6 +2306,16 @@ public final class Heap implements Uninterruptible
     public static Address allocArray(int length, int elemSize)
     {
         long site = Magic.readLR();                      // first: the calls below overwrite x30
+        if (AllocStub.arrayAddr != 0L && noCollect == 0 && AllocStub.enabled())
+        {
+            // The array stub first (see alloc): x0 = the length, x1 = the element size; it declines a length that is
+            // negative or too big for it, which arrayAs then reports or serves.
+            long p = Magic.call2(AllocStub.arrayAddr, (long) length, (long) elemSize);
+            if (p != 0L)
+            {
+                return Address.fromLong(p);
+            }
+        }
         return arrayAs(length, elemSize, site, YOUNG);
     }
 
