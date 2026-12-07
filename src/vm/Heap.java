@@ -300,7 +300,8 @@ public final class Heap implements Uninterruptible
      * list another core may be unlinking. Written only by core 0's allocator and reset by the collector.
      */
     public static long servedSinceGc;
-    private static final long GC_TRIGGER_BYTES = 16L * 1024L * 1024L;
+    /** The volume trigger's threshold; {@code gcvolume=<MB>} in {@code /etc/init} sets it (an A/B). */
+    static long gcTriggerBytes = 16L * 1024L * 1024L;
 
     /** True if enough has been allocated since the last collection to be worth collecting on volume. Promotions
      *  count too ({@link #allocInGc} bumps {@link #allocSinceGc}), so a minor phase asks this before it ends. */
@@ -314,10 +315,10 @@ public final class Heap implements Uninterruptible
         {
             return allocSinceGc >= gcStressBytes;
         }
-        return GC_TRIGGER_BYTES != 0L && allocSinceGc >= GC_TRIGGER_BYTES;
+        return gcTriggerBytes != 0L && allocSinceGc >= gcTriggerBytes;
     }
 
-    /** {@code gcmaps=2} in {@code /etc/init}: collect after this many bytes instead of {@link #GC_TRIGGER_BYTES},
+    /** {@code gcmaps=2} in {@code /etc/init}: collect after this many bytes instead of {@link #gcTriggerBytes},
      *  so the reference-map shadow check sees many more stacks (frames/GC arc S4). 0 = off. */
     static long gcStressBytes;
 
@@ -1760,8 +1761,8 @@ public final class Heap implements Uninterruptible
     static final int PLAB_BYTES = 64 * 1024;
     /** The largest copy carved from a buffer; larger ones take first fit, as before. */
     static final int PLAB_MAX_OBJ = 4 * 1024;
-    private static long plabCur;
-    private static long plabEnd;
+    static long plabCur;                          // package: Nursery.forward bumps it inline
+    static long plabEnd;
     private static int plabCore;
     /** Copies carved from a promotion buffer, and buffers taken (/gc). */
     static long promoPlab;

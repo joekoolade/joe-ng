@@ -577,6 +577,16 @@ final class Nursery implements Uninterruptible
         {
             return;
         }
+        fwdYoung(a, w);
+    }
+
+    /**
+     * {@link #fwdSlot} for a slot already read and found to name the nursery ({@code w} in [BASE, END)). The array
+     * scan tests the range inline and calls this only for a young slot: MEASURED (Pi, AWFY Havlak, 2026-12-06), the
+     * remembered set's logged arrays were 52.9 M slots over 409 minor phases, nearly all mature or null, each a call.
+     */
+    private static void fwdYoung(long a, long w)
+    {
         if (staticCheck)
         {
             checkStatic(a, w);
@@ -613,9 +623,31 @@ final class Nursery implements Uninterruptible
             corrupt(w, size);
             return w;
         }
-        long ta = Magic.readCNTPCT_EL0();
-        Address n = Heap.allocInGc((int) size);
-        tPromoteAlloc = tPromoteAlloc + (Magic.readCNTPCT_EL0() - ta);
+        // The promotion buffer's bump inline (Heap.allocInGc's first case, without the call); anything else -- the
+        // buffer spent, a block too big for one -- is the call, timed. MEASURED why (Pi, AWFY Havlak, 2026-12-06): 29.8 M
+        // copies in one run, each paying a call and two counter reads that were the timer for the call.
+        Address n;
+        long pc = Heap.plabCur;
+        long rest = Heap.plabEnd - pc - size;
+        if (rest >= 0L && size <= (long) Heap.PLAB_MAX_OBJ)
+        {
+            long want = rest == 8L ? size + 8L : size; // never leave an 8-byte rest
+            Heap.plabCur = pc + want;
+            Address.fromLong(pc + ObjectModel.STATUS_OFFSET).store(want);
+            if (Heap.plabCur < Heap.plabEnd)
+            {
+                Address.fromLong(Heap.plabCur).store(0L);   // the rest: one unnamed block, so a walk crosses it
+                Address.fromLong(Heap.plabCur + ObjectModel.STATUS_OFFSET).store(Heap.plabEnd - Heap.plabCur);
+            }
+            Heap.promoPlab = Heap.promoPlab + 1L;
+            n = Address.fromLong(pc);
+        }
+        else
+        {
+            long ta = Magic.readCNTPCT_EL0();
+            n = Heap.allocInGc((int) size);
+            tPromoteAlloc = tPromoteAlloc + (Magic.readCNTPCT_EL0() - ta);
+        }
         if (n.isZero())
         {
             st.store(s | RESIDENT);                    // promotion failed: it stays, scanned in place
@@ -638,7 +670,12 @@ final class Nursery implements Uninterruptible
         st.store(s | FWD);
         copiedBytes = copiedBytes + size;
         copiedObjects = copiedObjects + 1L;
-        push(n.toLong());
+        if (workSp >= WORK_END)
+        {
+            halt(Magic.bytes("nursery: copy worklist full"));
+        }
+        Address.fromLong(workSp).store(n.toLong());    // push, inline
+        workSp = workSp + 8L;
         return n.toLong();
     }
 
@@ -1074,9 +1111,14 @@ final class Nursery implements Uninterruptible
             long len = b.plus(ObjectModel.ARRAY_LENGTH_OFFSET).loadLong();
             long a = o + (long) ObjectModel.ARRAY_BASE_OFFSET;
             long e = a + len * 8L;
+            slotsSeen = slotsSeen + len;
             while (a < e)
             {
-                fwdSlot(a);
+                long w = Address.fromLong(a).loadLong();
+                if (w >= BASE && w < END)              // only a young slot is a call (fwdYoung)
+                {
+                    fwdYoung(a, w);
+                }
                 a += 8L;
             }
             return;
