@@ -2230,6 +2230,7 @@ public final class VM
         if (soeEntryAddr == 0L) { stackOverflowEntry(); }               // never reached: keeps the tail target
         if (throwNpeAddr == 0L) { throwNpe(); }                         // never reached: keeps the shared throw paths
         if (throwAioobeAddr == 0L) { throwAioobe(); }
+        if (allocOldAddr == 0L) { Address u = Heap.allocOld(16); }      // keeps the pretenured new's target
         if (stopPollAddr == 0L) { long u = stopPoll(); }
         if (yieldpointAddr == 0L) { VMScheduler.yieldpoint(); }      // every yieldpoint's slow path (S3)
         if (optHotAddr == 0L) { OptJit.hot(0L); }                      // a hotness counter at zero (O4-2)
@@ -2761,6 +2762,18 @@ public final class VM
         {
             AllocStub.off = 1;                         // fastalloc=0: compiled new calls Heap.alloc only (A/B)
             Uart.write(Magic.bytes("fastalloc: off\n"));
+        }
+        DataReference gcc = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("gccensus"), gcc.toAddress(), 8) == 1 && gcc.loadUnsignedByte() == 0x31)
+        {
+            Nursery.census = 1;                        // gccensus=1: print the pretenuring census
+            Uart.write(Magic.bytes("gccensus: on\n"));
+        }
+        DataReference gpt = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("gcpretenure"), gpt.toAddress(), 8) == 1 && gpt.loadUnsignedByte() == 0x31)
+        {
+            Nursery.pretenureOff = 0;                  // gcpretenure=1: the census, and pretenuring by Type (opt-in)
+            Uart.write(Magic.bytes("gcpretenure: on\n"));
         }
         GenCensus.on = 0;
         WriteBarrier.on = 0;
@@ -4921,6 +4934,7 @@ public final class VM
     static long soeEntryAddr;          // VM.stackOverflowEntry()V — a Baseline stack-check tail's target
     static long throwNpeAddr;          // VM.throwNpe()V — an opt throw block's shared NullPointerException path
     static long throwAioobeAddr;       // VM.throwAioobe()V — ... and ArrayIndexOutOfBoundsException path
+    static long allocOldAddr;          // Heap.allocOld(I) — a pretenured class's new (Nursery census)
     static long newArithAddr;          // VM.newArith()J  — a java/lang/ArithmeticException (divide by zero)
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)
     static long yieldpointAddr;        // VMScheduler.yieldpoint()V — a yieldpoint's slow path (Symbols.YIELDPOINT)
