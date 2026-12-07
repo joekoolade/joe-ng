@@ -2026,6 +2026,10 @@ public final class A64Select
         {
             nullCheck(v(x.in[0]), x);                        // a call on a null receiver (Baseline's order: first)
         }
+        if (x.aux2 == 0xB6 && literalEquals(x, d, cp))
+        {
+            return;
+        }
         if (x.aux2 == 0xB6 || (x.aux2 == 0xB9 && syms.isObjectPublicMethod(cp)))
         {
             if (virtualSpecial(x, d, cp))
@@ -2734,6 +2738,170 @@ public final class A64Select
         }
         int k = compiler.Unboxed.kindOfHash(h);
         return k == compiler.Unboxed.OBJECT_REFERENCE_ARRAY || k == compiler.Unboxed.DATA_REFERENCE_ARRAY;
+    }
+
+    /** {@code s.equals("lit")} sites compared inline (a statistic). */
+    public static int literalEquals;
+
+    private static long fnv(byte[] b, int utf8Off)
+    {
+        int n = classfile.ClassReader.u2(b, utf8Off);
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < n; i++)
+        {
+            h = h ^ (classfile.ClassReader.u1(b, utf8Off + 2 + i) & 0xFF);
+            h = h * 0x100000001b3L;
+        }
+        return h;
+    }
+
+    /**
+     * {@code s.equals("lit")} or {@code "lit".equals(o)} -- invokevirtual {@code java/lang/String.equals(Object)} with
+     * a String literal of 0..8 Latin-1 characters on either side -- compared at the site (with the literal as the
+     * receiver, {@code o} is first null-checked and type-checked: String is final, so its Type must be the literal's): the receiver's coder against the literal's, its
+     * value array's length against n, and its first word, masked to n bytes, against the literal's bytes as a
+     * constant (an array block is rounded to 8, so that word is inside it, as writer.BodyIntrinsics relies on). No
+     * call and no loop, and each site has its own branches. A literal that is not Latin-1 at run time (compact
+     * strings off) takes the ordinary call. The receiver's null check comes first, as for any invokevirtual.
+     *
+     * <p>MEASURED why (Pi, 2026-12-06): Json's hot code is {@code current.equals(" ")} and its kin; inlining
+     * String.equals there (optinlinetop=64) took branch mispredicts 38 M -> 277 M, all in the shared
+     * StringLatin1.equals body its many sites now reached. HotSpot inlines String.equals and folds the constant.
+     */
+    private boolean literalEquals(Instr x, int d, int cp)
+    {
+        if (x.in.length != 2 || d < 0)
+        {
+            return false;
+        }
+        // The literal is the argument (s.equals("lit")) or the receiver ("lit".equals(o), AWFY Json's form)
+        int li = x.in[1].op == Op.LDC && g.cpTag[(int) x.in[1].aux] == 8 ? 1
+               : (x.in[0].op == Op.LDC && g.cpTag[(int) x.in[0].aux] == 8 ? 0 : -1);
+        if (li < 0)
+        {
+            return false;
+        }
+        if (fnv(g.cls, classfile.ClassReader.refClassNameOff(g.cls, g.cpOff, cp)) != 0x9ba35cf574bbb092L
+                || fnv(g.cls, classfile.ClassReader.refNameOff(g.cls, g.cpOff, cp)) != 0x2fedf26ef08343d4L
+                || fnv(g.cls, classfile.ClassReader.refDescOff(g.cls, g.cpOff, cp)) != 0x657194d0360b27eeL)
+        {
+            return false;                                    // not java/lang/String.equals(Ljava/lang/Object;)Z
+        }
+        long lay = syms.stringFieldOffsets();
+        if (lay == 0L || !syms.exactVirtual(cp))
+        {
+            return false;
+        }
+        // The literal's characters (modified UTF-8), each Latin-1, at most 8
+        int u = classfile.ClassReader.stringUtf8Off(g.cls, g.cpOff, (int) x.in[li].aux);
+        int len = classfile.ClassReader.u2(g.cls, u);
+        long k = 0L;
+        int n = 0;
+        int i = 0;
+        while (i < len)
+        {
+            int b0 = classfile.ClassReader.u1(g.cls, u + 2 + i) & 0xFF;
+            int c;
+            if (b0 < 0x80)
+            {
+                c = b0;
+                i += 1;
+            }
+            else if ((b0 & 0xE0) == 0xC0 && i + 1 < len)
+            {
+                c = ((b0 & 0x1F) << 6) | (classfile.ClassReader.u1(g.cls, u + 3 + i) & 0x3F);
+                i += 2;
+            }
+            else
+            {
+                return false;                                // a 3-byte sequence: beyond Latin-1
+            }
+            if (c > 0xFF || n == 8)
+            {
+                return false;
+            }
+            k = k | ((long) c << (8 * n));
+            n += 1;
+        }
+        literalEquals += 1;
+        int valueOff = (int) (lay >>> 32);
+        int coderOff = (int) (lay & 0xFFFFFFFFL);
+        int recv = v(x.in[1 - li]);                          // the string compared against the literal
+        int lit = v(x.in[li]);
+        MBlock from = cur;
+        MBlock typeB = li == 0 ? subBlock(from) : null;      // "lit".equals(o): o must be a String first
+        MBlock tibB = li == 0 ? subBlock(typeB) : null;
+        MBlock first = li == 0 ? tibB : from;
+        MBlock litB = subBlock(first);
+        MBlock lenB = subBlock(litB);
+        MBlock wordB = n > 0 ? subBlock(lenB) : null;
+        MBlock zero = subBlock(n > 0 ? wordB : lenB);
+        MBlock one = n == 0 ? subBlock(zero) : null;         // only the empty literal matches on length alone
+        MBlock slow = subBlock(n == 0 ? one : zero);
+        MBlock join = subBlock(slow);
+        moveSuccs(from, join);
+        if (li == 0)
+        {
+            // String is final: o is a String iff o's Type is the literal's
+            condTo(CBZ, new int[] { recv }, 0, 0L, from, zero, typeB, x);              // null: false
+            cur = typeB;
+            int tib = load(recv, ObjectModel.TIB_OFFSET, x);
+            condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, typeB, zero, tibB, x);
+            cur = tibB;
+            int own = load(tib, 0, x);
+            int ltib = load(lit, ObjectModel.TIB_OFFSET, x);
+            int lty = load(ltib, 0, x);
+            MBlock coderB = subBlock(tibB);
+            condTo(BCMP, new int[] { own, lty }, asm.A64Enc.EQ, 0L, tibB, coderB, zero, x);
+            cur = coderB;
+            first = coderB;
+        }
+        int rc = load(recv, coderOff, x);
+        int lc = load(lit, coderOff, x);
+        condTo(BCMP, new int[] { rc, lc }, asm.A64Enc.EQ, 0L, first, litB, zero, x);  // coders differ: not equal
+        cur = litB;
+        condTo(CBZ, new int[] { lc }, 0, 0L, litB, lenB, slow, x);            // the literal is Latin-1 (compact)
+        cur = lenB;
+        int arr = load(recv, valueOff, x);
+        int al = load(arr, ObjectModel.ARRAY_LENGTH_OFFSET, x);
+        int kn = temp();
+        MInstr kl = emit(LIMM, kn, null, x);
+        kl.imm = n;
+        condTo(BCMP, new int[] { al, kn }, asm.A64Enc.EQ, 0L, lenB, n > 0 ? wordB : one, zero, x);
+        if (n > 0)
+        {
+            cur = wordB;
+            int w = load(arr, ObjectModel.ARRAY_BASE_OFFSET, x);
+            if (n < 8)
+            {
+                int m = temp();
+                MInstr a = emit(ANDLOW, m, new int[] { w }, x);
+                a.imm = 8L * n;
+                w = m;
+            }
+            int kk = temp();
+            MInstr kc = emit(LIMM, kk, null, x);
+            kc.imm = k;
+            MInstr cs = emit(CSET, d, new int[] { w, kk }, x);
+            cs.aux = asm.A64Enc.EQ;
+            jumpTo(join, x);
+        }
+        cur = zero;
+        MInstr z = emit(LIMM, d, null, x);
+        z.imm = 0L;
+        jumpTo(join, x);
+        if (n == 0)
+        {
+            cur = one;
+            MInstr o = emit(LIMM, d, null, x);
+            o.imm = 1L;
+            jumpTo(join, x);
+        }
+        cur = slow;
+        callInstr(CALL, d, new int[] { v(x.in[0]), v(x.in[1]) }, cp, 1, x);
+        jumpTo(join, x);
+        cur = join;
+        return true;
     }
 
     /** The invokevirtuals Baseline lowers to a helper or a constant rather than a dispatch; true if this was one. */

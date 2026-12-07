@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **`s.equals("lit")` AND `"lit".equals(o)` COMPARED AT THE SITE ON THE BOARD (2026-12-06).** #712 showed inlining
+  `String.equals` costs more than it saves: the shared `StringLatin1.equals` body, reached from dozens of sites,
+  mispredicted. `A64Select.literalEquals`: an invokevirtual of `java/lang/String.equals(Object)` (matched by an FNV
+  hash of class, name and descriptor) with a String literal of 0..8 Latin-1 characters on EITHER side is lowered to
+  the receiver's null check, then -- with the literal as the receiver -- the argument's null, raw-array and Type
+  checks (String is final: its Type must be the literal's), then coder against coder, the value array's length
+  against n, and one masked word against the literal's bytes as a constant (an array block is rounded to 8). No
+  call, no loop, each site's own branches. A literal that is not Latin-1 at run time (compact strings off) takes
+  the ordinary call. `Symbols.stringFieldOffsets` (board: the field registry; the writer answers 0).
+  - The first cut matched only the literal as the argument and was neutral on the Pi (Json ~1.32 s): AWFY Json is
+    written `" ".equals(current)` -- the literal is the RECEIVER in `isWhiteSpace`, `isDigit` and `read`.
+  - Pi, Json 10 iterations, Json's core: steady state ~1.31 -> ~1.177 s; cycles 20.8 G -> 19.1 G, instructions
+    34.0 G -> 28.7 G, mispredicts 38 M -> 25 M. AWFY suite vs #711, two runs each: Json -12.9%, geomean -1.7%,
+    the rest within ±4%.
+  - Profiling note: `Heap.allocAs` masks IRQs, so a tick that falls in it -- or in a minor collection under it --
+    is taken at the unmask and charged to it (6.5-9.5% self between profiles); virt counters showed `Heap.alloc`
+    called fewer than 2^20 times in a whole Json run.
+  - New `LiteralEqualsProbe`: both forms; non-interned equal receivers, one-byte misses at every position, prefixes,
+    longer/shorter, empty, UTF-16, high Latin-1 and NUL literals, lengths 7/8/9, non-String arguments, a null
+    receiver. Virt 18/18 string probes by default and with `optjit=1` (`litEq=` 18-114 per batch); `make test` 0
+    failures.
+
 - **`optinlinetop=<bytes>`: A BIGGER CAP AT THE METHOD'S OWN CALL SITES ONLY, OFF BY DEFAULT (2026-12-06).** An A/B of
   whether inlining `String.equals` (56 bytes, over the cap of 35) pays when only depth 0 may take bigger callees
   (nested levels keep 35). Pi, `optinlinetop=64` vs #711, two suite runs each: geomean -0.9% -- Queens -28.9% (it
