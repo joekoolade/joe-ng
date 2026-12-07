@@ -512,6 +512,14 @@ public final class A64Select
         cur = ok;
     }
 
+    /**
+     * Invokevirtuals bound as direct calls because the named class is final and declares the method
+     * ({@link Symbols#exactVirtual}), over every compile (a statistic). MEASURED why: Json's readValue kept 40
+     * {@code String.equals} dispatches -- a vtable load, Baseline's target guard and its throw block, a lazy-link
+     * fallback, ~25 words each -- because String is an image class the board's inliner cannot take the body of.
+     */
+    public static int devirtualized;
+
     /** Throw blocks that took a shared throw path, over every compile (a statistic). */
     public static int sharedThrows;
 
@@ -2039,6 +2047,10 @@ public final class A64Select
         {
             mop = ICALL;
             imm = syms.interfaceSlot(cp);
+        }
+        else if (x.aux2 == 0xB6 && syms.exactVirtual(cp))
+        {
+            devirtualized += 1;                              // a final class's own method: a direct call, as invokespecial
         }
         else if (x.aux2 == 0xB6 || x.aux2 == 0xB9)
         {

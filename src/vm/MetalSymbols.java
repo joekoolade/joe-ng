@@ -124,6 +124,27 @@ class MetalSymbols implements Symbols
         RVMClass c = ClassRegistry.clTab[r];
         return c != null && !c.isIface && (c.modifiers & 0x0010) != 0 && !c.type.isZero();
     }
+    /**
+     * The named class is registered, final and not an interface, and its vtable entry for the method was written by
+     * the class itself (the registry records each entry's declaring blob, as {@code BoardCallees.chaBody} reads it).
+     */
+    public boolean exactVirtual(int methodCp)
+    {
+        Address callerBase = Loader.gView.base.toAddress();
+        int c = ClassRegistry.classRegByNameAt(callerBase, Loader.refClassNameOff(methodCp));
+        if (c < 0)
+        {
+            return false;
+        }
+        RVMClass named = ClassRegistry.clTab[c];
+        if (named == null || named.isIface || (named.modifiers & 0x0010) == 0 || named.type.isZero())
+        {
+            return false;
+        }
+        int e = VtableLayout.vtEntryOf(named.base.toAddress(), named.nameOff, callerBase, Loader.mrefNameOff(methodCp),
+                                       callerBase, Loader.mrefDescOff(methodCp));
+        return e >= 0 && VtableLayout.vtNameBase.get(e).toLong() == named.base.toLong();
+    }
     public void interfaceType(CodeBuffer cb, int reg, int ifaceMethodCp)
     {
         emitData(cb, reg, InterfaceInvocation.ifaceTypeOfMethod(ifaceMethodCp));
