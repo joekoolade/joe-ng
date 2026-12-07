@@ -220,6 +220,7 @@ ArraycopyFastProbe                        # System.arraycopy fast path: every pr
 LiteralEqualsProbe                        # s.equals("lit") compared at the site: Latin-1 0..8, high chars, NUL, UTF-16, near misses, null receiver
 OptLambdaProbe                            # lambdas made by opt code: every capture kind, many, this, method refs, churn with lambdas holding young objects
 PretenureProbe                            # pretenuring by Type: old Cells allocated by opt code, young objects held only through the barrier, churn
+IfaceTypeTestProbe                        # interface instanceof/checkcast by the implements bitmap: both words, unnumbered IDs, arrays, lambdas, failing casts
 StackWalkerProbe         solo             # prints stack frames; a batch adds its own
 StaleBlockedProbe
 StockExceptionProbe

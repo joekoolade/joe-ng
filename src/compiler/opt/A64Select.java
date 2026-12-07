@@ -1025,7 +1025,7 @@ public final class A64Select
         condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, hold, resB, x);   // the exact Type holds
         cur = resB;
         condTo(CBZ, new int[] { ty }, 0, 0L, resB, slow, dispB, x);          // unresolved: castOk trusts the verifier
-        int ent = displayTest(dispB, own, ty, slow, slow, x);              // ... or a subclass by the display
+        int ent = displayTest(dispB, own, ty, slow, slow, hold, slow, x);  // ... or a subclass by the display
         condTo(BCMP, new int[] { ent, ty }, asm.A64Enc.EQ, 0L, cur, hold, slow, x);
         cur = slow;
         int ok = temp();
@@ -1111,7 +1111,7 @@ public final class A64Select
         condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, hold, resB, x);   // the exact Type holds
         cur = resB;
         condTo(CBZ, new int[] { ty }, 0, 0L, resB, slow, dispB, x);          // unresolved: the helper trusts it
-        int ent = displayTest(dispB, own, ty, slow, slow, x);
+        int ent = displayTest(dispB, own, ty, slow, slow, hold, slow, x);
         condTo(BCMP, new int[] { ent, ty }, asm.A64Enc.EQ, 0L, cur, hold, slow, x);
         cur = hold;
         MInstr m = MInstr.move(d, obj);
@@ -1161,7 +1161,7 @@ public final class A64Select
         cur = typeB;
         int own = load(tib, 0, x);                           // the object's Type
         condTo(BCMP, new int[] { own, ty }, asm.A64Enc.EQ, 0L, typeB, one, dispB, x);
-        int ent = displayTest(dispB, own, ty, slow, zero, x);
+        int ent = displayTest(dispB, own, ty, slow, zero, one, zero, x);
         MInstr cs = emit(CSET, d, new int[] { ent, ty }, x);
         cs.aux = asm.A64Enc.EQ;
         jumpTo(join, x);
@@ -1268,13 +1268,30 @@ public final class A64Select
      */
     private int displayTest(MBlock first, int own, int ty, MBlock slow, MBlock shallow, Instr x)
     {
+        return displayTest(first, own, ty, slow, shallow, null, null, x);
+    }
+
+    /**
+     * {@link #displayTest}, and for an INTERFACE target (no display) the implements-bitmap test
+     * ({@link #ifaceTest}) instead of the slow path when {@code ifacePass} is given: to {@code ifacePass} when the
+     * object's Type implements it, to {@code ifaceFail} when its bitmap says it does not.
+     */
+    private int displayTest(MBlock first, int own, int ty, MBlock slow, MBlock shallow, MBlock ifacePass,
+                            MBlock ifaceFail, Instr x)
+    {
         MBlock odispB = subBlock(first);
         MBlock arrB = subBlock(odispB);
         MBlock depthB = subBlock(arrB);
         MBlock last = subBlock(depthB);
+        MBlock ifaceB = ifacePass == null ? slow : subBlock(last);
         cur = first;
         int tdisp = load(ty, ObjectModel.TYPE_DISPLAY_OFFSET, x);
-        condTo(CBZ, new int[] { tdisp }, 0, 0L, first, slow, odispB, x);     // an interface target
+        condTo(CBZ, new int[] { tdisp }, 0, 0L, first, ifaceB, odispB, x);   // an interface target
+        if (ifacePass != null)
+        {
+            cur = ifaceB;
+            ifaceTest(ifaceB, own, ty, slow, ifacePass, ifaceFail, x);
+        }
         cur = odispB;
         int odisp = load(own, ObjectModel.TYPE_DISPLAY_OFFSET, x);
         condTo(CBZ, new int[] { odisp }, 0, 0L, odispB, slow, arrB, x);      // a Type with no display
@@ -1301,6 +1318,84 @@ public final class A64Select
         MInstr a = emit(ADDLSL, at, new int[] { odisp, tdep }, x);
         a.imm = 3L;
         return load(at, 0, x);                               // display[target.depth]
+    }
+
+    /** Interface type tests answered by the implements bitmap inline instead of a helper call (a statistic). */
+    public static int ifaceTests;
+
+    /**
+     * VM.typeAssignable's O(1) interface path, inline (CD's {@code checkcast Comparable} before every
+     * {@code compareTo} was ~1.4% of the Pi suite's busy samples in VM.castOk/typeAssignable, 2026-12-07): the target
+     * is an interface (depth -1) with a global ID 1..127 (TYPE_IMPLEMENTS_OFFSET holds it), the object's Type is no
+     * array Type (every array is a Cloneable and a Serializable, which its bitmap does not say -- the helper knows)
+     * and its doesImplement bitmap is computed (bit 0); then bit {@code id} of the two-word bitmap is the answer.
+     * Anything else goes to {@code slow}. Ends every block it makes; {@code cur} is undefined after.
+     */
+    private void ifaceTest(MBlock first, int own, int ty, MBlock slow, MBlock pass, MBlock fail, Instr x)
+    {
+        ifaceTests += 1;
+        MBlock idB = subBlock(first);
+        MBlock arrB = subBlock(idB);
+        MBlock bmB = subBlock(arrB);
+        MBlock selB = subBlock(bmB);
+        MBlock hiB = subBlock(selB);
+        MBlock loB = subBlock(hiB);
+        MBlock bitB = subBlock(loB);
+        cur = first;
+        int tdep = load(ty, ObjectModel.TYPE_DEPTH_OFFSET, x);
+        int m1 = temp();
+        MInstr k = emit(LIMM, m1, null, x);
+        k.imm = -1L;
+        condTo(BCMP, new int[] { tdep, m1 }, asm.A64Enc.NE, 0L, first, slow, idB, x);   // not an interface
+        cur = idB;
+        int id = load(ty, ObjectModel.TYPE_IMPLEMENTS_OFFSET, x);
+        int one = temp();
+        MInstr ko = emit(LIMM, one, null, x);
+        ko.imm = 1L;
+        int idm = temp();
+        emit(SUB, idm, new int[] { id, one }, x);
+        condTo(BCMP, new int[] { idm }, asm.A64Enc.HS, 127L, idB, slow, arrB, x);      // unnumbered (0) or out of range
+        cur = arrB;
+        int word = load(own, ObjectModel.TYPE_INSTANCE_SIZE_OFFSET, x);
+        int sh = temp();
+        MInstr ks = emit(LIMM, sh, null, x);
+        ks.imm = 16L;
+        int hi = temp();
+        emit(LSRV, hi, new int[] { word, sh }, x);
+        int tag = temp();
+        MInstr lo = emit(ANDLOW, tag, new int[] { hi }, x);
+        lo.imm = 16L;
+        int want = temp();
+        MInstr w = emit(LIMM, want, null, x);
+        w.imm = ObjectModel.ARRAY_TYPE_TAG >>> 16;
+        condTo(BCMP, new int[] { tag, want }, asm.A64Enc.EQ, 0L, arrB, slow, bmB, x);   // an array object
+        cur = bmB;
+        int b0 = load(own, ObjectModel.TYPE_IMPLEMENTS_OFFSET, x);
+        int mark = temp();
+        MInstr mk = emit(ANDLOW, mark, new int[] { b0 }, x);
+        mk.imm = 1L;
+        condTo(CBZ, new int[] { mark }, 0, 0L, bmB, slow, selB, x);                    // no computed bitmap
+        cur = selB;
+        condTo(BCMP, new int[] { id }, asm.A64Enc.LO, 64L, selB, loB, hiB, x);
+        // Either arm leaves the bitmap word holding bit id in `bits`; lsrv shifts by id mod 64, so the same
+        // register indexes both.
+        int bits = temp();
+        cur = hiB;
+        MInstr ldHi = emit(LDRX, bits, new int[] { own }, x);
+        ldHi.imm = ObjectModel.TYPE_IMPLEMENTS_OFFSET + 8;
+        jumpTo(bitB, x);
+        cur = loB;
+        MInstr mv = MInstr.move(bits, b0);
+        mv.bci = x.bci;
+        cur.add(mv);
+        jumpTo(bitB, x);
+        cur = bitB;
+        int sv = temp();
+        emit(LSRV, sv, new int[] { bits, id }, x);
+        int bit = temp();
+        MInstr bb = emit(ANDLOW, bit, new int[] { sv }, x);
+        bb.imm = 1L;
+        condTo(CBNZ, new int[] { bit }, 0, 0L, bitB, pass, fail, x);
     }
 
     /** End the current block with a jump to {@code to} -- an arm of a lowering that rejoins (as Inliner's arms do,
