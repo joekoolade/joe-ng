@@ -259,19 +259,50 @@ final class VMGc implements Uninterruptible
         fullStacksTicks = fullStacksTicks + (tD - tC);
         fullStaticsTicks = fullStaticsTicks + (tE - tD);
         fullResidentsTicks = fullResidentsTicks + (tRoots - tE);
+        long marks0 = marksAll;                        // the trace's own counts (for /gc, 2026-12-08)
+        long exact0 = exactMarks;
+        long edges0 = nurseryEdges;
+        long falls0 = PreciseTrace.fallbacks;
+        traceCounting = 1;
+        if (GenCensus.on == 0 && HeapShadow.on == 0 && HeapShadow.rescan == 0 && heapCensus == 0 && verifyExact == 0)
+        {
+            markFastOk = 1;                           // markFast's checks-off path (switches never change mid-trace)
+        }
+        if (Pmu.gcInitStub != 0L)
+        {
+            Pmu.gcBegin();                            // gcpmu=1
+        }
         drainMarkStack();                             // trace: scan each newly marked block exactly ONCE
+        if (Pmu.gcInitStub != 0L)
+        {
+            Pmu.gcEnd();
+        }
+        long tT1 = Magic.readCNTPCT_EL0();
         hcCat = HC_ROOT;
         GenCensus.source(GenCensus.SRC_ROOT);
         markGcMaps();                                 // JIT reference maps live as long as their frame entry
+        long tT2 = Magic.readCNTPCT_EL0();
         hcCat = HC_ROOT;
         GenCensus.source(GenCensus.SRC_CODE);         // gcgen=1: addresses baked into compiled code
         codeOnly = markCodeRoots();                   // ... then the addresses only compiled code holds
+        long tT3 = Magic.readCNTPCT_EL0();
         drainMarkStack();
         if (markOverflow != 0)
         {
             overflows = overflows + 1L;
             traceFixpoint();                          // stack ran out: fall back to re-scanning the heap
         }
+        long tT4 = Magic.readCNTPCT_EL0();
+        traceCounting = 0;
+        markFastOk = 0;
+        traceDrain1Ticks = traceDrain1Ticks + (tT1 - tRoots);
+        traceMapsTicks = traceMapsTicks + (tT2 - tT1);
+        traceCodeRootsTicks = traceCodeRootsTicks + (tT3 - tT2);
+        traceDrain2Ticks = traceDrain2Ticks + (tT4 - tT3);
+        traceMarks = traceMarks + (marksAll - marks0);
+        traceExact = traceExact + (exactMarks - exact0);
+        traceEdges = traceEdges + (nurseryEdges - edges0);
+        traceFallbacks = traceFallbacks + (PreciseTrace.fallbacks - falls0);
         censusPrint();
         if (HeapShadow.on != 0)
         {
@@ -306,7 +337,9 @@ final class VMGc implements Uninterruptible
         {
             WriteBarrier.afterTrace();                // gcbarrier=1: count the logged objects, clear for the next cycle
         }
+        long tT5 = Magic.readCNTPCT_EL0();
         IdentityHash.purge();                         // S7-1: a hashed block the sweep frees loses its entry first
+        tracePurgeTicks = tracePurgeTicks + (Magic.readCNTPCT_EL0() - tT5);
         Nursery.fullTrace = 0;
         afterTrace(scanFrom, stackTop, gcT0, tRoots, reaped, daif);
     }
@@ -411,7 +444,9 @@ final class VMGc implements Uninterruptible
         // used to run before the overflow fallback, so an overflowed pass swept code against a half-finished
         // mark: any method reachable only through an object the fixpoint had yet to discover was freed while
         // live, and (since #134) zeroed, so the next call to it executes zeros.
+        long tCl = Magic.readCNTPCT_EL0();
         measureCodeLiveness();                        // how much compiled code is still reachable at all
+        traceCodeLiveTicks = traceCodeLiveTicks + (Magic.readCNTPCT_EL0() - tCl);
         if (sweepCode != 0 && STALE_PROBES)
         {
             // Off by default: each pass rescans the stack, the statics and the JIT tables per collection,
@@ -868,6 +903,11 @@ final class VMGc implements Uninterruptible
     static void census(int cat, long size, long scanned)
     {
         hcCat = cat;
+        if (traceCounting != 0)
+        {
+            traceBlocks[cat] = traceBlocks[cat] + 1L;  // always on, the full trace only (for /gc, 2026-12-08)
+            traceBytes[cat] = traceBytes[cat] + size;
+        }
         if (heapCensus != 0)
         {
             hcBlocks[cat] = hcBlocks[cat] + 1L;
@@ -1149,6 +1189,25 @@ final class VMGc implements Uninterruptible
      */
     static int idleGc;
 
+    /** The full trace, split (for /gc, 2026-12-08): the first drain (from the roots), the JIT maps, the code roots, the
+     *  second drain (+ any overflow fixpoint), the identity-hash purge, the code-liveness pass; blocks marked, exact
+     *  marks tried, references into a nursery, blocks scanned conservatively; blocks and bytes scanned by shape. */
+    static long traceDrain1Ticks;
+    static long traceMapsTicks;
+    static long traceCodeRootsTicks;
+    static long traceDrain2Ticks;
+    static long tracePurgeTicks;
+    static long traceCodeLiveTicks;
+    static long traceMarks;
+    static long traceExact;
+    static long traceEdges;
+    static long traceFallbacks;
+    static long marksAll;
+    static long nurseryEdges;
+    static int traceCounting;
+    static final long[] traceBlocks = new long[9];
+    static final long[] traceBytes = new long[9];
+
     /**
      * The trace worklist: a block is pushed the moment it is marked ({@link #tryMark}), and scanned once
      * when popped. Scanning pushes whatever it discovers, so the drain ends exactly when the reachable set
@@ -1417,7 +1476,12 @@ final class VMGc implements Uninterruptible
                 Uart.write(Magic.bytes("  marked from "));
                 StackTrace.printFrameAt(Address.fromLong(Magic.readLR())); // which scan handed us this word
                 Uart.putc(0x0A);
-                if (exactFrom != 0L)
+                if (exactFrom == -1L)
+                {
+                    Uart.write(Magic.bytes("  an EXACT mark, from the precise heap trace (VMGc.markFast)"));
+                    Uart.putc(0x0A);
+                }
+                else if (exactFrom != 0L)
                 {
                     Uart.write(Magic.bytes("  an EXACT mark, from "));
                     StackTrace.printFrameAt(Address.fromLong(exactFrom - 4L));
@@ -1449,6 +1513,7 @@ final class VMGc implements Uninterruptible
                     hcMarksData[hcCat] = hcMarksData[hcCat] + 1L;
                 }
             }
+            marksAll = marksAll + 1L;
             if (markSp < MARK_STACK_END)           // ... and queue it for scanning exactly once
             {
                 Address.fromLong(markSp).store(block);
@@ -1462,6 +1527,57 @@ final class VMGc implements Uninterruptible
         }
         return false;
     }
+
+    /**
+     * The precise trace's exact mark, fast (2026-12-08): what {@link #markExact} does, without its calls for the two
+     * common cases -- a heap block already marked (about half of Havlak's 15 M exact marks per run), and an unmarked
+     * block whose status word is sound, which is marked and queued here. Anything else -- 0 aside, a word outside the
+     * managed heap (a nursery resident, code, the image), a free block, a size that does not fit its region, a full
+     * queue, or any census or check switched on -- takes {@link #tryMarkExact} with its guards and reports.
+     *
+     * <p>Why: {@code gcpmu=1} counted Havlak's first drain at 9.1 G instructions for 7.4 M marked blocks (IPC 1.96,
+     * 2.4 L2 refills a block) -- bound by instructions, not misses. Each slot went markExact (Baseline: its
+     * readLR keeps it off the opt tier, so a 96-byte frame and a spill) -> tryMarkExact -> Nursery.contains,
+     * regionTopFor -> markBlock, past five debug-switch loads.
+     */
+    static void markFast(long w)
+    {
+        if (w == 0L)
+        {
+            return;
+        }
+        if (markFastOk == 0 || w < Heap.BASE || w >= MANAGED_END || (w & 7L) != 0L)
+        {
+            exactFrom = -1L;                           // the reports: from the precise heap trace
+            boolean ignored = tryMarkExact(w);
+            return;
+        }
+        Address sw = Address.fromLong(w + 8L);
+        long st = sw.loadLong();
+        if ((st & 1L) != 0L)
+        {
+            exactMarks = exactMarks + 1L;              // marked already: nothing to do
+            return;
+        }
+        long top = regionTopFor(w);
+        long size = st & -8L;
+        if ((st & Heap.FREE_FLAG) != 0L || top == 0L || size < 16L || w + size > top || markSp >= MARK_STACK_END)
+        {
+            exactFrom = -1L;
+            boolean ignored = tryMarkExact(w);         // a dangling, false or unqueueable word: the checked path
+            return;
+        }
+        exactMarks = exactMarks + 1L;
+        sw.store(st + 1L);                             // the mark bit
+        marksAll = marksAll + 1L;
+        Address.fromLong(markSp).store(w);             // ... and queued, to be scanned exactly once
+        markSp = markSp + 8L;
+    }
+
+    /** 1 while {@link #markFast} may skip the checked path: the full trace's drains, with no census, shadow or check on. */
+    static int markFastOk;
+    /** The end of core 3's arena: no managed block lies at or above it. */
+    private static final long MANAGED_END = Heap.LARGE_LIMIT + 3L * Heap.ARENA_SLOT - Heap.ARENA_BITMAP_BYTES;
 
     /** Mark {@code w}, a word a precise trace knows is a reference (0, or a block base): {@link #tryMarkExact}. */
     static void markExact(long w)
@@ -1487,6 +1603,7 @@ final class VMGc implements Uninterruptible
         }
         if (Nursery.fullTrace != 0 && Nursery.contains(w))
         {
+            nurseryEdges = nurseryEdges + 1L;
             Nursery.fullEdge(w);                       // S7-4a: a resident -- not this region's to mark
             return false;
         }
@@ -1554,7 +1671,11 @@ final class VMGc implements Uninterruptible
                     printHex(-exactSrc);
                 }
                 Uart.write(Magic.bytes("\n  marked from "));
-                if (from != 0L)
+                if (from == -1L)
+                {
+                    Uart.write(Magic.bytes("the precise heap trace (VMGc.markFast)"));
+                }
+                else if (from != 0L)
                 {
                     StackTrace.printFrameAt(Address.fromLong(from - 4L));
                 }

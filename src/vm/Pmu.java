@@ -78,6 +78,53 @@ final class Pmu implements Uninterruptible
         }
     }
 
+    // ---- gcpmu=1 (2026-12-08): the full trace's drain, counted ------------------------------------------------------
+    // Is the trace bound by instructions or by memory? The collecting core runs with IRQs masked, so the sampling
+    // profiler only sees its skid; these counters are programmed and read around the drain itself, on that core.
+    /** Events: 0x08 INST_RETIRED, 0x03 L1D_CACHE_REFILL, 0x17 L2D_CACHE_REFILL, 0x05 L1D_TLB_REFILL. */
+    private static final int[] GC_EVENTS = { 0x08, 0x03, 0x17, 0x05 };
+    /** Nonzero when gcpmu=1 built its stubs (at boot: never allocate code inside a collection). */
+    static long gcInitStub;
+    private static long gcReadStub;
+    private static final long[] gcLast = new long[N];
+    /** Cycles, instructions, L1D refills, L2D refills, L1D TLB refills, over every counted drain. */
+    static final long[] gcSum = new long[N];
+
+    /** gcpmu=1: build the drain's counter stubs. */
+    static void armGc()
+    {
+        gcInitStub = stubs(GC_EVENTS);
+        gcReadStub = stubRead;
+    }
+
+    /** Program this core's counters for the drain and note where they start. */
+    static void gcBegin()
+    {
+        Magic.call0(gcInitStub);
+        int k = 0;
+        while (k < N)
+        {
+            gcLast[k] = Magic.call0(gcReadStub + (long) k * 8L);
+            k += 1;
+        }
+    }
+
+    /** Add what the counters moved since {@link #gcBegin}. */
+    static void gcEnd()
+    {
+        int k = 0;
+        while (k < N)
+        {
+            long d = Magic.call0(gcReadStub + (long) k * 8L) - gcLast[k];
+            if (k > 0)
+            {
+                d = d & 0xFFFF_FFFFL;                          // a 32-bit event counter: modulo 2^32
+            }
+            gcSum[k] = gcSum[k] + d;
+            k += 1;
+        }
+    }
+
     private static int put(Address buf, int w, int insn)
     {
         buf.plus((long) w * 4L).store(insn);
@@ -87,6 +134,16 @@ final class Pmu implements Uninterruptible
     /** The stubs in one pinned buffer: init (program and start the counters), then one read function per counter. */
     private static void build()
     {
+        initStub = stubs(EVENTS);
+        readStub = stubRead;
+    }
+
+    /** The read functions of the buffer {@link #stubs} built last. */
+    private static long stubRead;
+
+    /** One pinned buffer: init (program {@code events}, start the counters), then one read function per counter. */
+    private static long stubs(int[] events)
+    {
         Address buf = Heap.allocCode(256);
         Heap.pinCodeAt(buf);
         int w = 0;
@@ -94,7 +151,7 @@ final class Pmu implements Uninterruptible
         int e = 0;
         while (e < 4)
         {
-            w = put(buf, w, A64Enc.movz(0, EVENTS[e], 0));
+            w = put(buf, w, A64Enc.movz(0, events[e], 0));
             w = put(buf, w, A64Enc.msr(A64Enc.pmevtyper(e), 0));
             e += 1;
         }
@@ -118,8 +175,8 @@ final class Pmu implements Uninterruptible
             e += 1;
         }
         Heap.publishCode(buf, buf.plus((long) w * 4L));
-        readStub = read;
-        initStub = buf.toLong();
+        stubRead = read;
+        return buf.toLong();
     }
 
     /** This core's timer tick, while profiling: {@code busy} when the interval just ended was a task's, not idle. */

@@ -270,6 +270,7 @@ public final class A64Select
                 }
             }
         }
+        countFusedCompares();
         homeSlot = new int[3 * g.maxLocals];
         for (int i = 0; i < homeSlot.length; i++)
         {
@@ -1841,7 +1842,10 @@ public final class A64Select
         }
         else if (op == Op.CMP)
         {
-            emit(LCMP, d, new int[] { v(x.in[0]), v(x.in[1]) }, x);
+            if (!cmpFused[x.id])
+            {
+                emit(LCMP, d, new int[] { v(x.in[0]), v(x.in[1]) }, x);   // else every use is a fused branch
+            }
         }
         else if (op == Op.CONV)
         {
@@ -3514,11 +3518,110 @@ public final class A64Select
 
     private static final int[] CONDS = { 0, 1, 11, 10, 12, 13 };     // eq ne lt ge gt le (A64Enc codes)
 
+    /**
+     * {@code lcmp} then {@code if<cond>} on its -1/0/1 (2026-12-08): {@code lcmp(a, b) <cond> 0} is {@code a <cond> b},
+     * so the branch compares the two longs itself -- one {@code cmp} and a {@code b.cond}, where the lcmp's
+     * {@code cmp; cset; csinv} and then a {@code cmp} or {@code cbz} of its result took four or five instructions. The
+     * collector's trace compares longs on every slot it scans (Havlak's first drain: 6.8 G instructions).
+     */
+    private static boolean fusedIf(Instr x)
+    {
+        return x.op == Op.IF && x.in.length == 1 && x.aux2 >= 0x99 && x.aux2 <= 0x9E && x.in[0].op == Op.CMP
+               && x.in[0].aux2 == 0x94;
+    }
+
+    /** Per value: an lcmp whose every use -- operands, phis and deopt frame states alike -- is a {@link #fusedIf}, so
+     *  it needs no register of its own. */
+    private boolean[] cmpFused;
+
+    private void countFusedCompares()
+    {
+        int n = g.instrCount();
+        int[] uses = new int[n];
+        int[] fused = new int[n];
+        for (int b = 0; b < g.nBlocks; b++)
+        {
+            Block blk = g.blocks[b];
+            for (int i = 0; i < blk.nPhis; i++)
+            {
+                countUses(blk.phis[i], uses);
+            }
+            for (int i = 0; i < blk.nCode; i++)
+            {
+                Instr x = blk.code[i];
+                countUses(x, uses);
+                if (fusedIf(x))
+                {
+                    fused[x.in[0].id] += 1;
+                }
+            }
+        }
+        cmpFused = new boolean[n];
+        for (int i = 0; i < n; i++)
+        {
+            cmpFused[i] = fused[i] > 0 && fused[i] == uses[i];
+        }
+    }
+
+    private static void countUses(Instr x, int[] uses)
+    {
+        if (x.in != null)
+        {
+            for (Instr in : x.in)
+            {
+                countUse(in, uses);
+            }
+        }
+        if (x.state != null)
+        {
+            for (Instr in : x.state.locals)
+            {
+                countUse(in, uses);
+            }
+            for (Instr in : x.state.stack)
+            {
+                countUse(in, uses);
+            }
+        }
+    }
+
+    private static void countUse(Instr in, int[] uses)
+    {
+        Instr v = in;
+        while (v != null && v.forward != null)
+        {
+            v = v.forward;
+        }
+        if (v != null)
+        {
+            uses[v.id] += 1;
+        }
+        if (in != null && in != v)
+        {
+            uses[in.id] += 1;                          // the forwarded name too: never fuse what a stale use names
+        }
+    }
+
     private void branch(Instr x)
     {
         int op = x.aux2;
         MInstr m;
-        if (op == 0xC6 || op == 0xC7 || op == 0x99 || op == 0x9A)
+        if (fusedIf(x))
+        {
+            Instr c = x.in[0];
+            Instr rhs = c.in[1];
+            if (rhs.op == Op.CONST && rhs.kind == Kind.J && rhs.aux >= 0 && rhs.aux < 4096)
+            {
+                m = emit(BCMP, -1, new int[] { v(c.in[0]) }, x);   // cmp against the immediate
+                m.imm = rhs.aux;
+            }
+            else
+            {
+                m = emit(BCMP, -1, new int[] { v(c.in[0]), v(c.in[1]) }, x);
+            }
+            m.aux = CONDS[op - 0x99];
+        }
+        else if (op == 0xC6 || op == 0xC7 || op == 0x99 || op == 0x9A)
         {
             boolean eq = op == 0xC6 || op == 0x99;
             m = emit(eq ? CBZ : CBNZ, -1, new int[] { v(x.in[0]) }, x);

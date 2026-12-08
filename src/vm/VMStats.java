@@ -425,6 +425,29 @@ public final class VMStats
             i = put(arr, len, i, VMGc.crossBadSeen[cb]);
             cb += 1;
         }
+        i = put(arr, len, i, ticksToUs(VMGc.traceDrain1Ticks));
+        i = put(arr, len, i, ticksToUs(VMGc.traceMapsTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.traceCodeRootsTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.traceDrain2Ticks));
+        i = put(arr, len, i, ticksToUs(VMGc.tracePurgeTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.traceCodeLiveTicks));
+        i = put(arr, len, i, VMGc.traceMarks);
+        i = put(arr, len, i, VMGc.traceExact);
+        i = put(arr, len, i, VMGc.traceEdges);
+        i = put(arr, len, i, VMGc.traceFallbacks);
+        int pk = 0;
+        while (pk < 5)
+        {
+            i = put(arr, len, i, Pmu.gcSum[pk]);
+            pk += 1;
+        }
+        int tk = 0;
+        while (tk < 9)
+        {
+            i = put(arr, len, i, VMGc.traceBlocks[tk]);
+            i = put(arr, len, i, VMGc.traceBytes[tk]);
+            tk += 1;
+        }
         return (long) i;
     }
 

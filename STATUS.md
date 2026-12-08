@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE TRACE: AN EXACT-MARK FAST PATH, AND LCMP+IF FUSED IN THE OPT TIER: HAVLAK -10.8% (2026-12-08).** `/gc` now
+  splits the full trace (first drain, JIT maps, code roots, second drain, identity-hash purge, code liveness), counts
+  blocks marked, exact marks, nursery edges and conservative blocks, and blocks/bytes scanned by shape; `gcpmu=1`
+  reads the Pi's performance monitors around the first drain on the collecting core (`Pmu.armGc`: cycles,
+  instructions, L1D/L2 refills, L1D TLB refills) -- the sampling profiler only sees the collector's IRQ skid.
+  - Havlak, 30 full collections: the trace 3.35 s, 93% the first drain (3.11 s; code liveness 166 ms, code roots
+    69 ms). 7.4 M blocks marked, 15.2 M exact marks, no conservative block. gcpmu: 9.13 G instructions in 4.67 G
+    cycles (IPC 1.96), 17.7 M L2 refills -- ~1,230 instructions per marked block: bound by INSTRUCTIONS, not misses.
+  - `VMGc.markFast` (PreciseTrace's slots and TIBs): an already-marked block (half the attempts) returns after one
+    status load; an unmarked block with a sound status is marked and queued inline; anything else (free, a size that
+    does not fit, a full queue, a word outside the managed heap, any census/shadow/verify on) takes `tryMarkExact`,
+    whose reports now say "from the precise heap trace". `markExact` stays Baseline (its `readLR`), so each slot used
+    to pay a Baseline frame and three more calls. Drain 3.11 -> 2.35 s, 9.13 -> 6.83 G instructions.
+  - `A64Select`: `if<cond>` on an `lcmp` is one `cmp` (or `cmp #imm`) and `b.cond` -- `lcmp(a,b) <cond> 0` is
+    `a <cond> b` -- and the lcmp is not emitted when every use (operands, phis, deopt frame states) is such a branch.
+    It was `cmp; cset; csinv` then `cmp`/`cbz`, ~10 times on the trace's slot path. Image -20 KB. Drain 2.35 ->
+    1.90 s, 5.23 G instructions; trace 3.35 -> 2.11 s; Havlak 24.7 -> 22.3 s.
+  - Pi suite x2 from fresh boots vs main: Havlak -10.8%, DeltaBlue -4.8%, Storage -3.5%, geomean -1.0%; List +4.9%
+    (both runs) and Json +3.4% / Towers +3.9% (noisy) -- List's is worth a look.
+  - Virt: 27 GC/race/deopt/OSR/inline/compare probes pass by default, `gcnursery=2` and `optjit=1`; `make test` 0
+    failures.
+
 - **A CROSSING MAP FOR THE HEAP: A CONSERVATIVE PROBE FILLS ONE 4 KIB WINDOW, NOT THE WHOLE BLOCK-START BITMAP
   (2026-12-08).** After #721 the rest of Havlak's stack-walk time was the whole-heap bitmap build, asked for by the
   tasks stopped outside a safepoint (scanned whole, conservatively): 20 builds, 0.73 s over 30 full collections.
