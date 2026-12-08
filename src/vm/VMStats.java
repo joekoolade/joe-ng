@@ -386,6 +386,34 @@ public final class VMStats
         i = put(arr, len, i, ticksToUs(FrameMaps.missTicks));              // ... time resolving misses (us)
         i = put(arr, len, i, Heap.olabRefills);                            // 2026-12-07: tenured buffers taken
         i = put(arr, len, i, Heap.olabSlow);                               // ... tenured news through allocAs
+        i = put(arr, len, i, VMGc.fullN);                                  // 2026-12-07: full collections' phases
+        i = put(arr, len, i, ticksToUs(VMGc.fullRootTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullCodeClrTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullMinorTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullStacksTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullStaticsTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullResidentsTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullTraceTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullSweepTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullResetTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullWalkTicks));
+        i = put(arr, len, i, VMGc.fullWalked);
+        i = put(arr, len, i, VMGc.fullFreed);
+        i = put(arr, len, i, VMGc.fullRuns);
+        i = put(arr, len, i, ticksToUs(VMGc.fullLargeTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.fullArenasTicks));
+        i = put(arr, len, i, ticksToUs(VMGc.bitmapTicks));
+        i = put(arr, len, i, ticksToUs(StackRoots.tCode));
+        i = put(arr, len, i, ticksToUs(StackRoots.tOwn));
+        i = put(arr, len, i, ticksToUs(StackRoots.tUnwind));
+        i = put(arr, len, i, ticksToUs(StackRoots.tSuspended));
+        i = put(arr, len, i, StackRoots.consWordsFull);
+        int bc = 0;
+        while (bc < 16)
+        {
+            i = put(arr, len, i, VMGc.bitmapCause[bc]);
+            bc += 1;
+        }
         return (long) i;
     }
 

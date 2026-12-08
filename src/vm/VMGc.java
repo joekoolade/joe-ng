@@ -53,6 +53,30 @@ final class VMGc implements Uninterruptible
     static long phaseTraceTicks;
     static long phaseSweepTicks;
 
+    /**
+     * The FULL collections' phases split, summed over the boot in ticks (for /gc; 2026-12-07). A minor-only
+     * collection adds nothing here. The root phase holds the code-bitmap clear, the minor phase that begins every
+     * collection, the stacks, the statics and the nursery residents; the sweep holds the free-list reset, core 0's
+     * walk by size, the large region and cores 1-3's arenas. Why: a full pause was ~200 ms on the Pi (root 71, trace
+     * 73, sweep 114 at the suite's last), and Havlak pays 31 of them.
+     */
+    static long fullN;
+    static long fullRootTicks;
+    static long fullTraceTicks;
+    static long fullSweepTicks;
+    static long fullCodeClrTicks;
+    static long fullMinorTicks;
+    static long fullStacksTicks;
+    static long fullStaticsTicks;
+    static long fullResidentsTicks;
+    static long fullResetTicks;
+    static long fullWalkTicks;
+    static long fullLargeTicks;
+    static long fullArenasTicks;
+    static long fullWalked;
+    static long fullFreed;
+    static long fullRuns;
+
     static void gcCollect(long scanFrom)
     {
         // ANY CORE MAY COLLECT (frames/GC arc S5a): cores 1-3's arenas are collected now, so a core whose arena is
@@ -123,6 +147,7 @@ final class VMGc implements Uninterruptible
         {
             recheckStaleSlots();                      // ... before this collection changes anything
         }
+        long tA = Magic.readCNTPCT_EL0();
         Address cz = Address.fromLong(CODE_BITMAP);   // clear the code-reachability bitmap for this pass
         Address czEnd = Address.fromLong(CODE_BITMAP_END);
         while (cz.LT(czEnd))
@@ -160,6 +185,7 @@ final class VMGc implements Uninterruptible
             }
         }
         scanSrc = 0L;
+        long tB = Magic.readCNTPCT_EL0();
         if (Nursery.on != 0)
         {
             long failedBefore = Nursery.promotionFailures;
@@ -187,6 +213,7 @@ final class VMGc implements Uninterruptible
             WriteBarrier.clearHeap();                 // the trace re-logs what still names a resident
             Nursery.fullTrace = 1;
         }
+        long tC = Magic.readCNTPCT_EL0();
         Heap.dropOldBuffers();                        // the tenured buffers' rests: garbage to this sweep
         GenCensus.source(GenCensus.SRC_ROOT);         // gcgen=1: what follows are root edges
         if (StackRoots.on != 0)
@@ -199,6 +226,7 @@ final class VMGc implements Uninterruptible
         {
             conservativeStacks(scanFrom, stackTop, me);   // gcroots=0: the scan every collection made before S5
         }
+        long tD = Magic.readCNTPCT_EL0();
         if (PreciseTrace.on != 0 && staticsMap != 0L)
         {
             PreciseTrace.markStatics(staticsStart, staticsEnd, staticsMap);   // S6d: by the writer's kind maps
@@ -208,6 +236,7 @@ final class VMGc implements Uninterruptible
             markRange(Address.fromLong(staticsStart), Address.fromLong(staticsEnd));
         }
         staticsScans = staticsScans + 1L;             // did the root scan for statics actually run this pass?
+        long tE = Magic.readCNTPCT_EL0();
         if (Nursery.fullTrace != 0)
         {
             Nursery.markResidents();                  // S7-4a: blocks pinned in the nursery are live, and roots
@@ -217,6 +246,13 @@ final class VMGc implements Uninterruptible
         rootProbes = probes;                          // split the metric: everything above is ROOT scanning
         long tRoots = Magic.readCNTPCT_EL0();
         phaseRootTicks = tRoots - tStopped;
+        fullN = fullN + 1L;
+        fullRootTicks = fullRootTicks + phaseRootTicks;
+        fullCodeClrTicks = fullCodeClrTicks + (tB - tA);
+        fullMinorTicks = fullMinorTicks + (tC - tB);
+        fullStacksTicks = fullStacksTicks + (tD - tC);
+        fullStaticsTicks = fullStaticsTicks + (tE - tD);
+        fullResidentsTicks = fullResidentsTicks + (tRoots - tE);
         drainMarkStack();                             // trace: scan each newly marked block exactly ONCE
         hcCat = HC_ROOT;
         GenCensus.source(GenCensus.SRC_ROOT);
@@ -388,11 +424,15 @@ final class VMGc implements Uninterruptible
                                                       //  exactly "what nothing else kept alive")
         long tTraced = Magic.readCNTPCT_EL0();
         phaseTraceTicks = tTraced - tRoots;
+        fullTraceTicks = fullTraceTicks + phaseTraceTicks;
         collections = collections + 1L;
         Heap.allocSinceGc = 0L;                        // ANY collection resets the volume trigger, or a
         Heap.servedSinceGc = 0L;                       //   (and Runtime.freeMemory's since-collection count)
                                                        //   boundary collection leaves it armed and refires
         Heap.resetFreeList();                          // sweep
+        long tW = Magic.readCNTPCT_EL0();
+        fullResetTicks = fullResetTicks + (tW - tTraced);
+        long runs = 0L;
         reclaimed = 0L;
         liveBytes = 0L;
         long walked = 0L;
@@ -423,6 +463,7 @@ final class VMGc implements Uninterruptible
                 {
                     if (runSize != 0L)                     // a survivor ends the run of dead blocks
                     {
+                        runs = runs + 1L;
                         Heap.addFreeTo(0, runStart, runSize);
                         runStart = Address.zero();
                         runSize = 0L;
@@ -446,15 +487,24 @@ final class VMGc implements Uninterruptible
         }
         if (runSize != 0L)                             // the heap ended on dead blocks
         {
+            runs = runs + 1L;
             Heap.addFreeTo(0, runStart, runSize);
         }
+        long tL = Magic.readCNTPCT_EL0();
+        fullWalkTicks = fullWalkTicks + (tL - tW);
+        fullWalked = fullWalked + walked;
+        fullFreed = fullFreed + freedN;
+        fullRuns = fullRuns + runs;
         sweepLargeRegion();
+        long tR = Magic.readCNTPCT_EL0();
+        fullLargeTicks = fullLargeTicks + (tR - tL);
         int ac = 1;
         while (ac < 4)
         {
             sweepArena(ac);                           // cores 1-3's arenas, into their own free lists
             ac += 1;
         }
+        fullArenasTicks = fullArenasTicks + (Magic.readCNTPCT_EL0() - tR);
         if (gcLog != 0)
         {
             Uart.write(Magic.bytes("  [gc walked="));
@@ -492,6 +542,7 @@ final class VMGc implements Uninterruptible
             Uart.write(Magic.bytes("]\n"));
         }
         phaseSweepTicks = Magic.readCNTPCT_EL0() - tTraced;
+        fullSweepTicks = fullSweepTicks + phaseSweepTicks;
         startTheWorld();                              // the heap is consistent again: let the other cores run
         releaseGcLock();
         VMStats.gcPause(Magic.readCNTPCT_EL0() - gcT0);
@@ -1521,6 +1572,11 @@ final class VMGc implements Uninterruptible
     /** 1 once this collection has built the block-start bitmap; how many collections built it, over the boot. */
     private static int bitmapBuilt;
     static long bitmapBuilds;
+    /** Ticks spent building it, over the boot (for /gc, 2026-12-07). */
+    static long bitmapTicks;
+    /** Builds by the conservative probe that asked: index StackRoots.part (0 outside the stack walk), +8 when the
+     *  word lies in a core 1-3 arena. */
+    static final long[] bitmapCause = new long[16];
 
     /** Build the block-start bitmap if this collection has not yet: a conservative probe needs it. */
     private static void ensureBitmap()
@@ -1529,7 +1585,9 @@ final class VMGc implements Uninterruptible
         {
             bitmapBuilt = 1;
             bitmapBuilds = bitmapBuilds + 1L;
+            long t0 = Magic.readCNTPCT_EL0();
             buildBlockBitmap(Address.fromLong(Heap.PTR_CELL).loadAddress());
+            bitmapTicks = bitmapTicks + (Magic.readCNTPCT_EL0() - t0);
         }
     }
 
@@ -2339,6 +2397,15 @@ final class VMGc implements Uninterruptible
 
     private static boolean isBlockBase(long w)
     {
+        if (bitmapBuilt == 0)
+        {
+            int k = StackRoots.part;                  // who asks for the build (for /gc, 2026-12-07)
+            if (w >= Heap.LARGE_LIMIT)
+            {
+                k = k + 8;                            // ... for a word in a core 1-3 arena, which has its own bitmap
+            }
+            bitmapCause[k] = bitmapCause[k] + 1L;
+        }
         ensureBitmap();
         long bitmap = MARK_BITMAP;
         long origin = Heap.BASE;

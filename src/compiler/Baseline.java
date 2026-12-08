@@ -5175,10 +5175,15 @@ public final class Baseline
             // keeps values in x19..x28 across calls and saves its caller's copies in its frame (O2-3), so when
             // `nloc` is non-zero the unwinder hands the callee-saved registers the popped frames had saved: x19..x28
             // reload from `locBuf`. None of the operand registers below is one of them.
+            // Each word is ZEROED once loaded: locBuf is the task's VMUnwind cell, which the collector scans
+            // conservatively as "an unwind in flight". Left holding the last exception's registers, every task's cell
+            // named stale heap words for ever, and the first one a full collection met built core 0's whole
+            // block-start bitmap -- ~34 ms of each Havlak full collection (2026-12-07). Rt = 31 stores XZR.
             int skip = cb.emit(A64Enc.cbz(nloc, 0));
             for (int i = 0; i < 10; i++)
             {
                 cb.emit(A64Enc.ldrx(19 + i, locBuf, i * 8));
+                cb.emit(A64Enc.strx(31, locBuf, i * 8));
             }
             cb.set(skip, A64Enc.cbz(nloc, cb.wordCount() - skip));
             cb.emit(A64Enc.movReg(16, pc));                     // x16 = target (x9 gets clobbered below)

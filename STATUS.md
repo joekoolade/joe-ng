@@ -4,6 +4,21 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **STALE UNWIND REGISTER COPIES BUILT THE BLOCK-START BITMAP EVERY FULL COLLECTION; `/gc` SPLITS THE FULL
+  COLLECTION (2026-12-08).** Havlak spends 60% of its run in the collector (31 full collections, 7.2 s). New `/gc`
+  rows split a full collection into code-bitmap clear, minor phase, roots (stacks / statics / residents), trace and
+  sweep (core 0 walk / large region / cores 1-3 arenas), the stack walk into code ranges / own frames / unwind copies
+  / suspended tasks, and count block-start bitmap builds and which probe asked for each.
+  - Havlak, 30 full collections: the stack walk cost 1.04 s, and 1.03 s of it was the bitmap build
+    (`buildBlockBitmap` walks every arena by size); 28 of the 30 builds were asked by the UNWIND COPIES. `VMUnwind`
+    saves x19-x28 in a per-task cell for `Magic.resume`, and nothing cleared it, so every task's LAST exception left
+    heap-looking words there for ever: each full collection scanned them conservatively (and kept their objects).
+  - Fix: the RESUME lowering (`Baseline`) zeroes each cell word as it reloads it (`str xzr`), so a cell is non-zero
+    only while an unwind is in flight. Unwind copies 969 ms -> 0.5 ms; stacks 1.04 -> 0.78 s.
+  - What is left: 20 builds (0.73 s) now come from SUSPENDED tasks stopped outside a safepoint (754 over the boot),
+    scanned whole and conservatively. Next: a per-arena crossing map so a probe never needs the whole bitmap.
+  - Virt: 16 exception/deopt/stack/GC probes pass by default, `optjit=1` and `gcnursery=2`; `make test` 0 failures.
+
 - **SHORT BYTE `System.arraycopy` INLINE IN THE OPT TIER: JSON -19.2% (2026-12-07).** The suite profile's Json
   hotspot: `JsonPureStringParser.read()` takes a one-character `String.substring` per input character, i.e.
   `Arrays.copyOfRange` -> the `arraycopy` native -> `RawCopy.primFast` -> `copyBytes` for ONE byte. Two steps:

@@ -58,6 +58,17 @@ final class StackRoots implements Uninterruptible
     static long untypedStubs;        // ... stub frames whose descriptor could not be found (all args maybe refs)
     static long refs;                // non-null reference words marked by type
     static long consFrames;          // frames scanned conservatively: no map, or no site for the return address
+    /**
+     * A full collection's stack walk split (2026-12-07, for /gc), summed over the boot in ticks, and which part of it
+     * is running ({@link #part}: 1 the collecting task's code ranges, 2 its frames, 3 the unwind register copies, 4
+     * the suspended tasks), so the block-start bitmap build can say who asked for it ({@link VMGc#bitmapCause}).
+     */
+    static int part;
+    static long tCode;
+    static long tOwn;
+    static long tUnwind;
+    static long tSuspended;
+    static long consWordsFull;       // words scanned conservatively by full collections' walks
     static long consTails;           // stack tails scanned conservatively: a frame the tables do not know
     static long forced;              // suspended tasks stopped outside a safepoint, scanned whole
     static long idle;                // core idle tasks stopped outside a safepoint, scanned whole
@@ -107,19 +118,35 @@ final class StackRoots implements Uninterruptible
         }
         long gcFs = frameSizeAt(Address.fromLong(VM.gcCollect));
         long ret = Address.fromLong(scanFrom - gcFs).loadLong();
+        long cw0 = consWords;
+        long t0 = Magic.readCNTPCT_EL0();
+        part = 1;
         if (minor == 0)
         {
             VMGc.markCodeInRange(scanFrom, stackTop);
         }
+        long t1 = Magic.readCNTPCT_EL0();
+        part = 2;
         regsAt(scanFrom);                                   // this core's x19..x28: Magic.gc's save area
         walk(ret, scanFrom + 96L, stackTop);
+        long t2 = Magic.readCNTPCT_EL0();
+        part = 3;
         // Each unwind in flight keeps a COPY of x19..x28 in its task's cell (VMUnwind), outside any frame: it is
         // scanned conservatively -- pinned in a minor collection, marked in a full one -- so what a copy names
         // neither moves nor dies before resume reloads it.
         conservative(Heap.CALLEE_SAVED_CELLS, Heap.CALLEE_SAVED_CELLS + VM.MAX_TASKS * 80L);
+        long t3 = Magic.readCNTPCT_EL0();
+        part = 4;
+        if (minor == 0)
+        {
+            tCode = tCode + (t1 - t0);
+            tOwn = tOwn + (t2 - t1);
+            tUnwind = tUnwind + (t3 - t2);
+        }
         int me = curTask();
         if (taskSp == null || taskState == null)
         {
+            part = 0;
             return;
         }
         int t = 0;
@@ -137,6 +164,12 @@ final class StackRoots implements Uninterruptible
             }
             t += 1;
         }
+        if (minor == 0)
+        {
+            tSuspended = tSuspended + (Magic.readCNTPCT_EL0() - t3);
+            consWordsFull = consWordsFull + (consWords - cw0);
+        }
+        part = 0;
     }
 
     /**

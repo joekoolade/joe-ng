@@ -559,7 +559,8 @@ public final class Magic
      * operand-stack slot (x9), and branch to {@code pc}. Never returns — used by
      * the exception unwinder to transfer control to a catch block in a caller.
      * When {@code regLocals} is non-zero, x19..x28 are first reloaded from the ten words at {@code locBuf}: what the
-     * frames the unwind popped had saved of them (O2-3: opt code keeps values in callee-saved registers).
+     * frames the unwind popped had saved of them (O2-3: opt code keeps values in callee-saved registers). Each of
+     * those words is zeroed as it is loaded, so the buffer names nothing once the handler runs.
      */
     public static void resume(long pc, long sp, long exc, long regLocals, long locBuf)
     {
