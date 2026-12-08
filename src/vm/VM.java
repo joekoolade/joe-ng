@@ -2680,7 +2680,8 @@ public final class VM
         }
     }
 
-    /** {@code gcverify=1}: {@link VMGc#verifyExact} -- the block-start bitmap every collection, every exact mark checked. */
+    /** {@code gcverify=1}: {@link VMGc#verifyExact} -- the block-start bitmap every collection, every exact mark checked;
+     *  {@code gcverify=2} also checks every window the crossing map fills against it. */
     private static void armGcVerify(Address conf, int flen)
     {
         DataReference v = Heap.allocData(16);
@@ -2689,6 +2690,11 @@ public final class VM
         {
             VMGc.verifyExact = 1;
             Uart.write(Magic.bytes("gcverify: every exact mark checked against the block-start bitmap\n"));
+        }
+        if (n == 1 && v.loadUnsignedByte() == 0x32)
+        {
+            VMGc.verifyExact = 2;
+            Uart.write(Magic.bytes("gcverify: exact marks and every crossing-map window checked against the whole-heap bitmap\n"));
         }
     }
 
