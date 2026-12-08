@@ -42,8 +42,10 @@ import objectmodel.ObjectModel;
  * {@link Nursery#alloc} never leaves an 8-byte hole (no header fits one), and declining the exact-fit and near-fit
  * cases keeps that rule out of the stub. With the nursery off the cells hold 0/0 and every call declines.
  *
- * <p>Where HotSpot, Jikes RVM and OpenJ9 bump a THREAD-local buffer through a reserved thread register, this VM's
- * nursery is per core and it has no thread register; restarting is how a per-core bump stays atomic here.
+ * <p>Where HotSpot, Jikes RVM and OpenJ9 bump a THREAD-local buffer found through a thread register, this VM's
+ * nursery is per core and no register names a per-task allocation buffer: {@code TPIDR_EL1} is switched with each
+ * task ({@link VMScheduler}) but holds the task's stack limit ({@link StackGuard}), which every interruptible
+ * prologue compares with {@code sp}. Restarting is how a per-core bump stays atomic here.
  */
 public final class AllocStub implements Uninterruptible
 {
