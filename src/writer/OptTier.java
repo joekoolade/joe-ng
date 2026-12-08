@@ -802,8 +802,13 @@ final class OptTier
      * 10 iterations, solo on the Pi): 47.6 -> 41.3 s, minor phases 12.5 -> 9.3 s, full-collection pauses 9.4 ->
      * 7.0 s; it is half GC, and Baseline made every slot scanned a call. A collector body is inlined only into
      * another collector method, so its uninterruptible code never lands in an interruptible caller.
+     *
+     * <p>{@code vm/RawCopy} joins it (2026-12-07): the raw array copy behind {@code System.arraycopy}, uninterruptible
+     * only so no collection can fall between its address arithmetic and its stores -- not interrupt code. On Baseline
+     * its same-type fast path ({@code primFast}, {@code copyBytes}) was the top of AWFY Json's one-byte
+     * {@code String.substring} copies on the Pi suite profile.
      */
-    private static final String[] COLLECTOR = { "vm/Nursery", "vm/VMGc", "vm/PreciseTrace" };
+    private static final String[] COLLECTOR = { "vm/Nursery", "vm/VMGc", "vm/PreciseTrace", "vm/RawCopy" };
 
     /** Whether {@code keyOrOwner} (a method key {@code owner.name+desc}, or a class name) is the collector's. */
     static boolean collector(String keyOrOwner)

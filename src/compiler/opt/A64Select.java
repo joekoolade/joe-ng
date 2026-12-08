@@ -131,6 +131,8 @@ public final class A64Select
     public static final int COPYW = 78;      // Magic.copyWords: uses = dst, src, bytes -- copies that die here, since
                                              //   the loop advances and counts them down (Baseline.emitCopyWords)
     public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0] (bits; FSQRT through v0)
+    public static final int COPYB = 81;      // System.arraycopy's inline byte copy: uses = dst, src, bytes (> 0 or 0),
+                                             //   forward, a byte at a time -- copies that die here, as COPYW's
     public static final int LAMBDATIB = 80;  // header.tib of uses[0] = the synthetic lambda class's TIB of indy cp aux (via x16)
     public static final int ALLOCF = 79;     // defs[0] = a nursery block, or 0: BL the vm/AllocStub entry aux
                                              //   (Symbols.ALLOC_FAST: uses = the size; ALLOC_FAST_ARRAY: the length,
@@ -2159,6 +2161,7 @@ public final class A64Select
             emit(mh == compiler.Intrinsics.SMULH ? SMULH : UMULH, d, new int[] { v(x.in[0]), v(x.in[1]) }, x);
             return;
         }
+        MBlock copied = x.aux2 == 0xB8 && d < 0 && isArraycopy(cp) ? arraycopyInline(x) : null;
         if (deoptOk)
         {
             deoptCountdown(x);                               // O5-2 optdeopt=N: re-execute this invoke in Baseline
@@ -2216,6 +2219,123 @@ public final class A64Select
             return;
         }
         callInstr(mop, d, args, cp, imm, x);
+        if (copied != null)
+        {
+            jumpTo(copied, x);                               // the call was arraycopyInline's slow arm
+            cur = copied;
+        }
+    }
+
+    /** Sites whose System.arraycopy took {@link #arraycopyInline}'s inline byte copy. */
+    public static int arraycopyInlined;
+
+    /** The longest copy (bytes) the inline arm takes; a longer one calls the native, which copies a word at a time. */
+    static final int ARRAYCOPY_INLINE_MAX = 32;
+
+    /** {@code cp} names {@code java/lang/System.arraycopy(Object, int, Object, int, int)}. */
+    private boolean isArraycopy(int cp)
+    {
+        return fnv(g.cls, classfile.ClassReader.refClassNameOff(g.cls, g.cpOff, cp)) == 0x234c426372655006L
+               && fnv(g.cls, classfile.ClassReader.refNameOff(g.cls, g.cpOff, cp)) == 0x63fe1877cc6ad81bL
+               && fnv(g.cls, classfile.ClassReader.refDescOff(g.cls, g.cpOff, cp)) == 0x89d6d97ed3ba0f03L;
+    }
+
+    /**
+     * {@code System.arraycopy} of a short byte range between two DISTINCT arrays of the same one-byte primitive Type,
+     * copied at the site: the checks of {@code vm.RawCopy.primFast} (both non-null, the same typed TIB, its Type the
+     * untagged-flag array Type with element size 1 and no element Type, all three ints non-negative, both ranges in
+     * bounds), then {@link #COPYB}. Anything else -- the same array (an overlap), another Type, more than
+     * {@link #ARRAYCOPY_INLINE_MAX} bytes, a check that fails and must throw stock's exception -- takes the call
+     * unchanged. Leaves {@code cur} at that slow arm and answers the join, which {@link #call} branches to after it.
+     *
+     * <p>MEASURED why (Pi, 2026-12-07): AWFY Json's {@code String.substring} of one character copies one byte through
+     * {@code Arrays.copyOfRange}; the native, {@code primFast} and {@code copyBytes} were ~15% of Json's samples
+     * even with RawCopy opt-compiled. HotSpot intrinsifies arraycopy the same way.
+     */
+    private MBlock arraycopyInline(Instr x)
+    {
+        arraycopyInlined += 1;
+        int src = v(x.in[0]);
+        int dst = v(x.in[2]);
+        MBlock from = cur;
+        MBlock dstB = subBlock(from);
+        MBlock sameB = subBlock(dstB);
+        MBlock tibB = subBlock(sameB);
+        MBlock rawB = subBlock(tibB);
+        MBlock typeB = subBlock(rawB);
+        MBlock elemB = subBlock(typeB);
+        MBlock signB = subBlock(elemB);
+        MBlock maxB = subBlock(signB);
+        MBlock srcB = subBlock(maxB);
+        MBlock dstLenB = subBlock(srcB);
+        MBlock copyB = subBlock(dstLenB);
+        MBlock slow = subBlock(copyB);
+        MBlock join = subBlock(slow);
+        moveSuccs(from, join);
+        condTo(CBZ, new int[] { src }, 0, 0L, from, slow, dstB, x);
+        cur = dstB;
+        condTo(CBZ, new int[] { dst }, 0, 0L, dstB, slow, sameB, x);
+        cur = sameB;
+        condTo(BCMP, new int[] { src, dst }, asm.A64Enc.EQ, 0L, sameB, slow, tibB, x);   // one array: may overlap
+        cur = tibB;
+        int tib = load(src, ObjectModel.TIB_OFFSET, x);
+        int dtib = load(dst, ObjectModel.TIB_OFFSET, x);
+        condTo(BCMP, new int[] { tib, dtib }, asm.A64Enc.NE, 0L, tibB, slow, rawB, x);
+        cur = rawB;
+        condTo(BCMP, new int[] { tib }, asm.A64Enc.LS, ObjectModel.MAX_RAW_ARRAY_TIB, rawB, slow, typeB, x);
+        cur = typeB;
+        int ty = load(tib, 0, x);
+        int w = load(ty, 0, x);
+        int tag = temp();
+        MInstr kt = emit(LIMM, tag, null, x);
+        kt.imm = ObjectModel.ARRAY_TYPE_TAG | 1L;           // an array Type, no flags, one-byte elements
+        condTo(BCMP, new int[] { w, tag }, asm.A64Enc.NE, 0L, typeB, slow, elemB, x);
+        cur = elemB;
+        int el = load(ty, ObjectModel.ARRAY_TYPE_ELEMENT_OFFSET, x);
+        condTo(CBNZ, new int[] { el }, 0, 0L, elemB, slow, signB, x);
+        cur = signB;
+        int sp = temp();
+        emit(SXTW, sp, new int[] { v(x.in[1]) }, x);
+        int dp = temp();
+        emit(SXTW, dp, new int[] { v(x.in[3]) }, x);
+        int n = temp();
+        emit(SXTW, n, new int[] { v(x.in[4]) }, x);
+        int or1 = temp();
+        emit(ORR, or1, new int[] { sp, dp }, x);
+        int or2 = temp();
+        emit(ORR, or2, new int[] { or1, n }, x);
+        condTo(BCMP, new int[] { or2 }, asm.A64Enc.LT, 0L, signB, slow, maxB, x);
+        cur = maxB;
+        condTo(BCMP, new int[] { n }, asm.A64Enc.GT, ARRAYCOPY_INLINE_MAX, maxB, slow, srcB, x);
+        cur = srcB;
+        int sl = load(src, ObjectModel.ARRAY_LENGTH_OFFSET, x);
+        int se = temp();
+        emit(ADD, se, new int[] { sp, n }, x);
+        condTo(BCMP, new int[] { se, sl }, asm.A64Enc.GT, 0L, srcB, slow, dstLenB, x);
+        cur = dstLenB;
+        int dl = load(dst, ObjectModel.ARRAY_LENGTH_OFFSET, x);
+        int de = temp();
+        emit(ADD, de, new int[] { dp, n }, x);
+        condTo(BCMP, new int[] { de, dl }, asm.A64Enc.GT, 0L, dstLenB, slow, copyB, x);
+        cur = copyB;
+        int fa = temp();
+        emit(ADD, fa, new int[] { src, sp }, x);
+        int fb = temp();
+        MInstr af = emit(ADDI, fb, new int[] { fa }, x);
+        af.imm = ObjectModel.ARRAY_BASE_OFFSET;
+        int ta = temp();
+        emit(ADD, ta, new int[] { dst, dp }, x);
+        int tb = temp();
+        MInstr at = emit(ADDI, tb, new int[] { ta }, x);
+        at.imm = ObjectModel.ARRAY_BASE_OFFSET;
+        int cnt = temp();
+        MInstr mv = MInstr.move(cnt, n);
+        mv.bci = x.bci;
+        cur.add(mv);
+        emit(COPYB, -1, new int[] { tb, fb, cnt }, x);       // no safepoint inside: the raw addresses stay valid
+        jumpTo(join, x);
+        cur = slow;
+        return join;
     }
 
     /**

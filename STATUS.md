@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **SHORT BYTE `System.arraycopy` INLINE IN THE OPT TIER: JSON -19.2% (2026-12-07).** The suite profile's Json
+  hotspot: `JsonPureStringParser.read()` takes a one-character `String.substring` per input character, i.e.
+  `Arrays.copyOfRange` -> the `arraycopy` native -> `RawCopy.primFast` -> `copyBytes` for ONE byte. Two steps:
+  - `vm/RawCopy` is opt-compiled now (`OptTier.COLLECTOR`): `magic.Uninterruptible` had kept it on Baseline as
+    "interrupt code", which it is not -- it is uninterruptible only so no collection falls between its address
+    arithmetic and its stores, and the opt tier's uninterruptible mode keeps that. MEASURED alone: Json -2.5%,
+    geomean +0.6% -- noise. A Json-only Pi profile then showed why: the opt `primFast` is still ~110 instructions
+    (and a native frame, and a call) to move one byte; the chain stayed ~15% of Json's samples.
+  - `A64Select.arraycopyInline`: an invokestatic of `System.arraycopy` tests `primFast`'s fast case at the site --
+    both arrays non-null and DISTINCT (one array may overlap), the same typed TIB, its Type exactly
+    `ARRAY_TYPE_TAG | 1` (an array Type, no flags, one-byte elements) with no element Type, the three ints
+    non-negative, at most `ARRAYCOPY_INLINE_MAX` (32) bytes, both ranges in bounds -- and copies with the new
+    `COPYB` (a forward byte loop through x16 that consumes its three registers, as `COPYW` does; byte accesses
+    only, so never unaligned). Anything else is the call, unchanged, so every exception and longer copy is the
+    native's. HotSpot intrinsifies arraycopy the same way.
+  - Pi, suite x2 from fresh boots vs RawCopy alone: Json 12.4 -> 10.0 s (-19.2%), geomean -1.1%, the rest within
+    noise (CD +2.5%, List +2.8%). Vs #718: Json -21.3%, geomean -0.5%.
+  - Virt: 16 arraycopy/String/collection/GC probes pass by default, `optjit=1` and `gcnursery=2`
+    (`ArraycopyFastProbe`: every width, offsets 0..9, lengths 0..40, overlap both ways, the fallbacks'
+    exceptions); its JIT `bytes()` disassembled (`optdump=1`, `codemap=1`): the same-array site goes to the call
+    (`cmp x22, x22; b.eq`), the two-array site runs the inline loop. `make test` 0 failures.
+
 - **INTERFACE TYPE TESTS INLINE BY THE IMPLEMENTS BITMAP: CD -30.9%, SUITE -3.3% (2026-12-07).** A Pi profile of
   the whole suite (default image, 19,615 samples) put 1.4% of busy samples in `VM.castOk`/`instanceOf`/
   `typeAssignable`, and every named caller was CD's `RedBlackTree` (`findNode`, `treeInsert`): a

@@ -672,6 +672,23 @@ public final class A64Emit
         return f.loc[v];
     }
 
+    /**
+     * COPYB: {@code n} bytes from {@code src} to {@code dst}, forward, one at a time through x16 (the inline arm of
+     * System.arraycopy: distinct arrays, at most a few dozen bytes). CONSUMES its three registers, as COPYW does.
+     * Byte accesses only: never unaligned, whatever the offsets.
+     */
+    private void emitCopyBytes(int dst, int src, int n)
+    {
+        int skip = cb.emit(A64Enc.cbz(n, 0));
+        int loop = cb.emit(A64Enc.ldrb(16, src, 0));
+        cb.emit(A64Enc.strb(16, dst, 0));
+        cb.emit(A64Enc.addImm(src, src, 1));
+        cb.emit(A64Enc.addImm(dst, dst, 1));
+        cb.emit(A64Enc.subsImm(n, n, 1));
+        cb.emit(A64Enc.bcond(A64Enc.NE, loop - cb.wordCount()));
+        cb.set(skip, A64Enc.cbz(n, cb.wordCount() - skip));
+    }
+
     private void one(MInstr x, MBlock next)
     {
         if (x.pool == null)
@@ -786,6 +803,10 @@ public final class A64Emit
         else if (op == A64Select.COPYW)
         {
             compiler.Baseline.emitCopyWords(cb, a, b, r(x.uses[2]));
+        }
+        else if (op == A64Select.COPYB)
+        {
+            emitCopyBytes(a, b, r(x.uses[2]));
         }
         else if (op == A64Select.CSET)
         {
