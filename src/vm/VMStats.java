@@ -414,6 +414,17 @@ public final class VMStats
             i = put(arr, len, i, VMGc.bitmapCause[bc]);
             bc += 1;
         }
+        i = put(arr, len, i, VMGc.crossFills);
+        i = put(arr, len, i, VMGc.crossSteps);
+        i = put(arr, len, i, ticksToUs(VMGc.crossTicks));
+        i = put(arr, len, i, VMGc.crossFallbacks);
+        i = put(arr, len, i, VMGc.crossBad);
+        int cb = 0;
+        while (cb < 16)
+        {
+            i = put(arr, len, i, VMGc.crossBadSeen[cb]);
+            cb += 1;
+        }
         return (long) i;
     }
 

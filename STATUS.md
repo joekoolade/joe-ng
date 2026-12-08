@@ -4,6 +4,26 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A CROSSING MAP FOR THE HEAP: A CONSERVATIVE PROBE FILLS ONE 4 KIB WINDOW, NOT THE WHOLE BLOCK-START BITMAP
+  (2026-12-08).** After #721 the rest of Havlak's stack-walk time was the whole-heap bitmap build, asked for by the
+  tasks stopped outside a safepoint (scanned whole, conservatively): 20 builds, 0.73 s over 30 full collections.
+  - `VMGc`: a crossing map at `CROSS_MAP` (0x2100_0000, 768 KiB): per 4 KiB window of [Heap.BASE, end of core 3's
+    slot), a block base at or below the window's first byte, 0 = unknown. `isBlockBase` fills only the probed window's
+    bitmap words (once per collection, a filled-window bitset), walking by size from the entry -- or from the nearest
+    lower window that has one, learning entries on the way. A walk that meets a bad block falls back to the whole build.
+  - Why entries stay true between sweeps: no allocation path removes a block base (first fit, the size lists and the
+    large list split off the tail; the promotion and tenured buffers turn their rest's base into the new block), and
+    only the sweep merges blocks -- so the three sweeps rewrite every entry below the new top and forget those above.
+  - `Heap.init` zeroes the map: the Pi's RAM keeps the LAST boot's entries over a warm reboot (the first Pi run under
+    gcverify=2 found 1,352 wrong windows and 79 K walks into garbage; virt passed, its RAM starts zeroed).
+  - `gcverify=2`: the whole-heap build every collection AND every probed window filled and compared below the region's
+    top (above it the whole build leaves an arena's stale words, which no probe asks about). Pi, Havlak: 314,776
+    windows filled, 0 wrong, 0 fallbacks, 0 exact words refused. Virt: 16 GC/thread/race probes pass under it.
+  - Pi, Havlak, 30 full collections: stacks 0.78 s -> 31 ms, root phase 1.49 s (before #721) -> 0.48 s, whole-heap
+    builds 0; 1,464 window fills, 25 ms. Suite x2 from fresh boots vs main: geomean -1.5% (DeltaBlue -5.0%, CD -5.2%,
+    Json -5.9%, Havlak -1.7%; Bounce +4.5% noise). `make test` 0 failures.
+  - Next in the full collection: the trace (3.2 s) and the cores 1-3 arena sweep (1.5 s, swept every full collection).
+
 - **STALE UNWIND REGISTER COPIES BUILT THE BLOCK-START BITMAP EVERY FULL COLLECTION; `/gc` SPLITS THE FULL
   COLLECTION (2026-12-08).** Havlak spends 60% of its run in the collector (31 full collections, 7.2 s). New `/gc`
   rows split a full collection into code-bitmap clear, minor phase, roots (stacks / statics / residents), trace and

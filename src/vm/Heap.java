@@ -444,6 +444,16 @@ public final class Heap implements Uninterruptible
             pz.store(0L);                              // the pin bitmap persists across collections, so it
             pz = pz.plus(8);                           //   is cleared exactly once, here
         }
+        // The crossing map persists across collections too, and RAM keeps the LAST boot's entries over a warm reboot:
+        // a stale entry is a base that is not one here, so a window fill walks garbage (Pi, gcverify=2, 2026-12-08:
+        // 1,352 wrong windows; virt passed, its RAM starts zeroed). 0 = not known: a fill walks up from below.
+        Address xz = Address.fromLong(VMGc.CROSS_MAP);
+        Address xzEnd = Address.fromLong(VMGc.CROSS_MAP_END);
+        while (xz.LT(xzEnd))
+        {
+            xz.store(0L);
+            xz = xz.plus(8);
+        }
         // STATS is raw scratch that noteRequest read-modify-writes, and nothing ever initialised it. QEMU
         // hands out zeroed RAM so it looked right there; the Pi's DRAM comes up ALL-ONES, so every bucket
         // started at -1 and each count read one low, with an untouched bucket printing `16=-1`. Invisible

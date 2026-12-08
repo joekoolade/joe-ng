@@ -160,6 +160,7 @@ final class VMGc implements Uninterruptible
         // conservative probe builds it on first need (isBlockBase), so a collection with no fallback never walks
         // the heap for it. gcverify=1 builds it every collection and checks each exact mark against it.
         bitmapBuilt = 0;
+        crossResetFilled();
         if (verifyExact != 0)
         {
             ensureBitmap();
@@ -195,6 +196,11 @@ final class VMGc implements Uninterruptible
             // it then met -- the sweep freed them live, and the boot crashed right after launch (Pi and virt, AWFY
             // Havlak chase 2026-12-04). Rebuild from the heap as it stands now.
             bitmapBuilt = 0;
+            crossResetFilled();
+            if (verifyExact == 2)
+            {
+                ensureBitmap();                       // gcverify=2: the whole-heap bitmap is the windows' oracle
+            }
             // A minor phase only ever ADDS to the mature heap, and its copies never fire the volume trigger (the
             // world is stopped), so a run whose own allocations all land in the nursery reached a mature full
             // collection only when the arena ran out -- and then every copy of the next minor failed and the pin
@@ -440,6 +446,7 @@ final class VMGc implements Uninterruptible
         long freedN = 0L;
         Address o = Address.fromLong(Heap.BASE);
         Address ptrCell = Address.fromLong(Heap.PTR_CELL);
+        long oldTop = ptrCell.loadLong();
         Address stop = liveEndOf(ptrCell.loadAddress());      // everything above the highest survivor is
         trimmed = ptrCell.loadLong() - stop.toLong();         //   garbage in one contiguous run: give it
         reclaimed = reclaimed + trimmed;                      //   back by lowering the bump pointer, not
@@ -471,6 +478,10 @@ final class VMGc implements Uninterruptible
                     markedN = markedN + 1L;
                     liveBytes = liveBytes + size;   // what SURVIVED: the number that says whether a high heap
                     o.plus(8).store(size);          //   water mark is retention or just uncollected garbage
+                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
+                    {
+                        crossRecord(o.toLong(), size, o.toLong());   // the crossing map: a window starts in here
+                    }
                 }
                 else
                 {
@@ -481,6 +492,10 @@ final class VMGc implements Uninterruptible
                         runStart = o;                      //   this would grind the heap into fragments too
                     }                                      //   small to serve anything, since the sweep
                     runSize = runSize + size;              //   rebuilt the list one dead block at a time.
+                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
+                    {
+                        crossRecord(o.toLong(), size, runStart.toLong());   // ... inside the merged free block
+                    }
                 }
                 o = o.plus(size);
             }
@@ -490,6 +505,7 @@ final class VMGc implements Uninterruptible
             runs = runs + 1L;
             Heap.addFreeTo(0, runStart, runSize);
         }
+        crossForget(stoppedAt != 0L ? stoppedAt : stop.toLong(), oldTop);   // above the new top: nothing known
         long tL = Magic.readCNTPCT_EL0();
         fullWalkTicks = fullWalkTicks + (tL - tW);
         fullWalked = fullWalked + walked;
@@ -2104,6 +2120,7 @@ final class VMGc implements Uninterruptible
         Heap.clearCoreFreeLists(c);
         Address base = Heap.arenaBase(c);
         Address ptrCell = Address.fromLong(Heap.PTR_CELL + c * 8L);
+        long oldTop = ptrCell.loadLong();
         Address stop = liveEndIn(base, ptrCell.loadAddress());
         long trim = ptrCell.loadLong() - stop.toLong();
         arenaTrimmed = arenaTrimmed + trim;
@@ -2118,6 +2135,7 @@ final class VMGc implements Uninterruptible
             long size = st & -8L;
             if (size == 0L || o.plus(size).GT(stop) || o.plus(size).LE(o))
             {
+                crossForget(o.toLong(), stop.toLong());
                 o = stop;                              // corrupt: stop (the small heap's guard)
             }
             else
@@ -2133,6 +2151,10 @@ final class VMGc implements Uninterruptible
                     arenaLive = arenaLive + size;
                     liveBytes = liveBytes + size;
                     o.plus(8).store(size);             // clear the mark
+                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
+                    {
+                        crossRecord(o.toLong(), size, o.toLong());
+                    }
                 }
                 else
                 {
@@ -2143,6 +2165,10 @@ final class VMGc implements Uninterruptible
                         runStart = o;
                     }
                     runSize = runSize + size;
+                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
+                    {
+                        crossRecord(o.toLong(), size, runStart.toLong());
+                    }
                 }
                 o = o.plus(size);
             }
@@ -2151,6 +2177,7 @@ final class VMGc implements Uninterruptible
         {
             Heap.addFreeTo(c, runStart, runSize);
         }
+        crossForget(stop.toLong(), oldTop);
     }
 
     /**
@@ -2173,6 +2200,7 @@ final class VMGc implements Uninterruptible
             long size = st & -8L;
             if (size == 0L || o.plus(size).GT(top) || o.plus(size).LE(o))
             {
+                crossForget(o.toLong(), top.toLong());
                 o = top;                               // corrupt: stop, as the small sweep does
             }
             else
@@ -2187,6 +2215,7 @@ final class VMGc implements Uninterruptible
                     }
                     liveBytes = liveBytes + size;
                     o.plus(8).store(size);             // clear the mark
+                    crossRecord(o.toLong(), size, o.toLong());   // the crossing map (every block here is pages)
                 }
                 else
                 {
@@ -2196,6 +2225,7 @@ final class VMGc implements Uninterruptible
                         runStart = o;
                     }
                     runSize = runSize + size;
+                    crossRecord(o.toLong(), size, runStart.toLong());
                 }
                 o = o.plus(size);
             }
@@ -2214,6 +2244,7 @@ final class VMGc implements Uninterruptible
             // assumed: largeTrimmed says what it actually returns.
             Address.fromLong(Heap.LARGE_PTR_CELL).store(runStart);
             largeTrimmed = largeTrimmed + runSize;
+            crossForget(runStart.toLong(), top.toLong());
         }
         largeLive = liveBytes - liveBefore;            // this region's live set alone
     }
@@ -2397,16 +2428,6 @@ final class VMGc implements Uninterruptible
 
     private static boolean isBlockBase(long w)
     {
-        if (bitmapBuilt == 0)
-        {
-            int k = StackRoots.part;                  // who asks for the build (for /gc, 2026-12-07)
-            if (w >= Heap.LARGE_LIMIT)
-            {
-                k = k + 8;                            // ... for a word in a core 1-3 arena, which has its own bitmap
-            }
-            bitmapCause[k] = bitmapCause[k] + 1L;
-        }
-        ensureBitmap();
         long bitmap = MARK_BITMAP;
         long origin = Heap.BASE;
         if (w >= Heap.LARGE_LIMIT)
@@ -2415,7 +2436,258 @@ final class VMGc implements Uninterruptible
             bitmap = Heap.arenaBitmap(c);
             origin = Heap.arenaBase(c).toLong();
         }
+        if (bitmapBuilt == 0 || verifyExact == 2)
+        {
+            // THE WINDOW OF w ONLY (2026-12-08): fill the bitmap bits of w's 4 KiB window from the crossing map, once
+            // per collection, instead of walking every arena for the first conservative word. gcverify=2 fills
+            // windows over the whole-heap bitmap and compares (crossFill).
+            long win = (w - Heap.BASE) >> CROSS_SHIFT;
+            Address fw = Address.fromLong(CROSS_FILLED + ((win >> 6) << 3));
+            if ((fw.loadLong() & (1L << (int) (win & 63L))) == 0L && !crossFill(w, win, bitmap, origin)
+                && bitmapBuilt == 0)
+            {
+                int k = StackRoots.part;              // who asks for the whole-heap build (for /gc, 2026-12-07)
+                if (w >= Heap.LARGE_LIMIT)
+                {
+                    k = k + 8;                        // ... for a word in a core 1-3 arena, which has its own bitmap
+                }
+                bitmapCause[k] = bitmapCause[k] + 1L;
+                ensureBitmap();                       // a walk that met a bad block: the whole-heap build
+            }
+        }
         long idx = (w - origin) >> 3;
         Address word = Address.fromLong(bitmap + ((idx >> 6) << 3));
         return (word.loadLong() & (1L << (int) (idx & 63L))) != 0L;
-    }}
+    }
+
+    // ---- the heap's crossing map (2026-12-08) -------------------------------------------------------------------
+    // A conservative probe needs to know whether a word is a block base. The block-start bitmap answers that, and
+    // building it walked every block of every arena: ~25 ms per Havlak full collection, paid whenever ONE stack was
+    // scanned conservatively (a task stopped outside a safepoint) -- which was most of them. Now the bitmap is
+    // filled one 4 KiB window at a time, for the windows probes land in, by walking from the window's entry in
+    // this map: a block base at or below the window's first byte (0 = not known). Nursery.cross is the same idea.
+    //   WHY AN ENTRY STAYS TRUE: outside the sweep a block base never stops being one. Every allocation path keeps
+    // the base of the block it carves from (first fit, the size lists and the large list split off the TAIL; the
+    // promotion and tenured buffers turn their rest's base into the new block and write a new rest above it), and
+    // only the sweep merges blocks. So the sweep rewrites every entry below each region's new top (and clears those
+    // above it), and an entry learnt by a fill stays good until the next sweep. Windows bumped into since the
+    // sweep have no entry: a fill walks up from the nearest window below that has one (or the region's base).
+    //   CHECKED: gcverify=2 builds the whole-heap bitmap and also fills every probed window, comparing each filled
+    // window's words with the whole build's (crossBad).
+
+    /** One entry per 4 KiB window of [Heap.BASE, the end of core 3's slot). */
+    static final int CROSS_SHIFT = 12;
+    static final long CROSS_SPAN_END = Heap.LARGE_LIMIT + 3L * Heap.ARENA_SLOT;
+    static final long CROSS_MAP = 0x2100_0000L;
+    static final long CROSS_MAP_END = CROSS_MAP + ((CROSS_SPAN_END - Heap.BASE) >> CROSS_SHIFT) * 8L;   // 768 KiB
+    /** One bit per window: its block-start bits are filled for this collection. */
+    static final long CROSS_FILLED = CROSS_MAP_END;
+    static final long CROSS_FILLED_END = CROSS_FILLED + ((CROSS_SPAN_END - Heap.BASE) >> (CROSS_SHIFT + 3));   // 12 KiB
+    /** gcverify=2: a filled window's bitmap words as the whole-heap build left them. */
+    private static final long CROSS_SAVE = CROSS_FILLED_END;
+    static final long CROSS_SAVE_END = CROSS_SAVE + 64L;
+
+    /** Windows filled, blocks their walks stepped over, ticks spent; fills that met a bad block; gcverify=2
+     *  windows whose fill disagreed with the whole-heap build. All over the boot, for /gc. */
+    static long crossFills;
+    static long crossSteps;
+    static long crossTicks;
+    static long crossFallbacks;
+    static long crossBad;
+    private static int crossBadPrinted;
+    /** gcverify=2: the first four wrong windows -- {word's address, filled bits, whole-build bits, fill start} -- for
+     *  /gc (the UART line is unreadable on a headless Pi). */
+    static final long[] crossBadSeen = new long[16];
+    private static long crossFillStart;
+
+    /** No window filled yet: the start of a collection, and after its minor phase (which carved new blocks). */
+    private static void crossResetFilled()
+    {
+        Address z = Address.fromLong(CROSS_FILLED);
+        Address zEnd = Address.fromLong(CROSS_FILLED_END);
+        while (z.LT(zEnd))
+        {
+            z.store(0L);
+            z = z.plus(8);
+        }
+    }
+
+    /** The sweep: the block at {@code base} covers [o, o + size) -- record it for every window starting there. */
+    private static void crossRecord(long o, long size, long base)
+    {
+        long m = (o - Heap.BASE + (1L << CROSS_SHIFT) - 1L) >> CROSS_SHIFT;
+        long last = (o + size - 1L - Heap.BASE) >> CROSS_SHIFT;
+        while (m <= last)
+        {
+            Address.fromLong(CROSS_MAP + m * 8L).store(base);
+            m = m + 1L;
+        }
+    }
+
+    /** Forget every window starting in [lo, hi): a sweep lowered a top, or stopped on a bad block. */
+    private static void crossForget(long lo, long hi)
+    {
+        if (hi <= lo)
+        {
+            return;
+        }
+        crossRecord(lo, hi - lo, 0L);
+    }
+
+    /** Clear window {@code m}'s eight bitmap words (gcverify=2: saving them first). */
+    private static void crossClearBits(long m, long bitmap, long origin)
+    {
+        Address b = Address.fromLong(bitmap + (((Heap.BASE + (m << CROSS_SHIFT) - origin) >> 9) << 3));
+        int i = 0;
+        while (i < 8)
+        {
+            if (verifyExact == 2)
+            {
+                Address.fromLong(CROSS_SAVE + i * 8L).store(b.plus(i * 8).loadLong());
+            }
+            b.plus(i * 8).store(0L);
+            i += 1;
+        }
+    }
+
+    /** Window {@code m} is filled (gcverify=2: compare it with the words the whole-heap build had, below the region's
+     *  {@code top} -- the whole build clears a core 1-3 arena's bitmap only up to its top, so the words past it keep
+     *  an earlier build's bits, and no probe asks about them). */
+    private static void crossDone(long m, long bitmap, long origin, long top)
+    {
+        Address fw = Address.fromLong(CROSS_FILLED + ((m >> 6) << 3));
+        fw.store(fw.loadLong() | (1L << (int) (m & 63L)));
+        crossFills = crossFills + 1L;
+        if (verifyExact != 2)
+        {
+            return;
+        }
+        Address b = Address.fromLong(bitmap + (((Heap.BASE + (m << CROSS_SHIFT) - origin) >> 9) << 3));
+        int i = 0;
+        while (i < 8)
+        {
+            long wa = Heap.BASE + (m << CROSS_SHIFT) + i * 512L;   // the heap address of this word's bit 0
+            long keep = -1L;
+            if (top <= wa)
+            {
+                keep = 0L;
+            }
+            else if (top < wa + 512L)
+            {
+                keep = (1L << (int) ((top - wa) >> 3)) - 1L;
+            }
+            long want = Address.fromLong(CROSS_SAVE + i * 8L).loadLong() & keep;
+            long got = b.plus(i * 8).loadLong() & keep;
+            if (want != got)
+            {
+                crossBad = crossBad + 1L;
+                if (crossBadPrinted < 4)
+                {
+                    crossBadSeen[crossBadPrinted * 4] = Heap.BASE + (m << CROSS_SHIFT) + i * 512L;
+                    crossBadSeen[crossBadPrinted * 4 + 1] = got;
+                    crossBadSeen[crossBadPrinted * 4 + 2] = want;
+                    crossBadSeen[crossBadPrinted * 4 + 3] = crossFillStart;
+                }
+                if (crossBadPrinted < 8)
+                {
+                    crossBadPrinted += 1;
+                    Uart.write(Magic.bytes("\nGCVERIFY: crossing-map window "));
+                    printHex(Heap.BASE + (m << CROSS_SHIFT) + i * 512L);
+                    Uart.write(Magic.bytes(" bits "));
+                    printHex(got);
+                    Uart.write(Magic.bytes(" whole-heap build "));
+                    printHex(want);
+                }
+                b.plus(i * 8).store(want);            // keep the collection on the whole build's answer
+            }
+            i += 1;
+        }
+    }
+
+    /**
+     * Fill the block-start bits of window {@code win} (holding {@code w}) by walking blocks from the crossing map,
+     * learning the entries of the windows it walks into. False -- the caller builds the whole bitmap -- when the
+     * walk meets a block that cannot be one.
+     */
+    private static boolean crossFill(long w, long win, long bitmap, long origin)
+    {
+        long top = regionTopFor(w);
+        if (top == 0L)
+        {
+            return false;
+        }
+        long t0 = Magic.readCNTPCT_EL0();
+        long rb = Heap.BASE;                           // the region's base: a block base, and window-aligned
+        if (w >= Heap.LARGE_LIMIT)
+        {
+            rb = origin;
+        }
+        else if (w >= Heap.LARGE_BASE)
+        {
+            rb = Heap.LARGE_BASE;
+        }
+        long j = win;
+        long o = Address.fromLong(CROSS_MAP + j * 8L).loadLong();
+        while (o == 0L && Heap.BASE + (j << CROSS_SHIFT) > rb)
+        {
+            j = j - 1L;                                // bumped into since the sweep: start lower down
+            o = Address.fromLong(CROSS_MAP + j * 8L).loadLong();
+        }
+        if (o < rb)
+        {
+            o = rb;
+        }
+        long jStart = Heap.BASE + (j << CROSS_SHIFT);
+        crossFillStart = o;
+        long m = j;
+        long mEnd = jStart + (1L << CROSS_SHIFT);
+        long limit = Heap.BASE + ((win + 1L) << CROSS_SHIFT);
+        if (top < limit)
+        {
+            limit = top;
+        }
+        crossClearBits(m, bitmap, origin);
+        long steps = 0L;
+        while (o < limit)
+        {
+            long size = Address.fromLong(o).plus(8).loadLong() & -8L;
+            long next = o + size;
+            if (size == 0L || next > top || next <= o)
+            {
+                crossFallbacks = crossFallbacks + 1L;
+                crossTicks = crossTicks + (Magic.readCNTPCT_EL0() - t0);
+                if (verifyExact == 2)
+                {
+                    Address b = Address.fromLong(bitmap + (((Heap.BASE + (m << CROSS_SHIFT) - origin) >> 9) << 3));
+                    int i = 0;
+                    while (i < 8)
+                    {
+                        b.plus(i * 8).store(Address.fromLong(CROSS_SAVE + i * 8L).loadLong());   // the whole build's words
+                        i += 1;
+                    }
+                }
+                return false;
+            }
+            steps = steps + 1L;
+            if (o >= jStart)
+            {
+                long idx = (o - origin) >> 3;
+                Address bw = Address.fromLong(bitmap + ((idx >> 6) << 3));
+                bw.store(bw.loadLong() | (1L << (int) (idx & 63L)));
+            }
+            while (m < win && next >= mEnd)
+            {
+                crossDone(m, bitmap, origin, top);         // the walk leaves window m: the next one starts in this block
+                m = m + 1L;
+                Address.fromLong(CROSS_MAP + m * 8L).store(next == mEnd ? next : o);
+                crossClearBits(m, bitmap, origin);
+                mEnd = mEnd + (1L << CROSS_SHIFT);
+            }
+            o = next;
+        }
+        crossDone(m, bitmap, origin, top);
+        crossSteps = crossSteps + steps;
+        crossTicks = crossTicks + (Magic.readCNTPCT_EL0() - t0);
+        return true;
+    }
+}
