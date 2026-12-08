@@ -82,7 +82,7 @@ final class PreciseTrace implements Uninterruptible
             conservative(VMGc.HC_OTHER, o, size);      // a header word that is none of the above
             return;
         }
-        VMGc.markExact(tibw - 16L);                    // the object's own TIB (a data reference): see VMGc.scanBlock
+        VMGc.markFast(tibw - 16L);                    // the object's own TIB (a data reference): see VMGc.scanBlock
         long type = Address.fromLong(tibw).plus(ObjectModel.TIB_TYPE_SLOT * ObjectModel.WORD).loadLong();
         if (type < VMGc.META_LOW || type >= VMGc.META_HIGH || (type & 7L) != 0L)
         {
@@ -112,11 +112,11 @@ final class PreciseTrace implements Uninterruptible
                     }
                     else if (!data)
                     {
-                        VMGc.markExact(w);
+                        VMGc.markFast(w);
                     }
                     else if (w != 0L)
                     {
-                        VMGc.markExact(w - 16L);
+                        VMGc.markFast(w - 16L);
                     }
                     p = p.plus(8);
                 }
@@ -147,11 +147,11 @@ final class PreciseTrace implements Uninterruptible
             }
             else if ((rb & 1L) != 0L)
             {
-                VMGc.markExact(w);
+                VMGc.markFast(w);
             }
             else if ((db & 1L) != 0L && w != 0L)
             {
-                VMGc.markExact(w - 16L);
+                VMGc.markFast(w - 16L);
             }
             i += 1;
         }
@@ -237,7 +237,7 @@ final class PreciseTrace implements Uninterruptible
                 }
                 else if (r)
                 {
-                    VMGc.markExact(w);
+                    VMGc.markFast(w);
                 }
                 else if (d)
                 {
@@ -338,7 +338,7 @@ final class PreciseTrace implements Uninterruptible
     {
         if (w != 0L)
         {
-            VMGc.markExact(w - 16L);
+            VMGc.markFast(w - 16L);
         }
     }
 

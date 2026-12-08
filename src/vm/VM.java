@@ -2696,6 +2696,12 @@ public final class VM
             VMGc.verifyExact = 2;
             Uart.write(Magic.bytes("gcverify: exact marks and every crossing-map window checked against the whole-heap bitmap\n"));
         }
+        n = manifestValue(conf, flen, Magic.bytes("gcpmu"), v.toAddress(), 8);
+        if (n == 1 && v.loadUnsignedByte() == 0x31)
+        {
+            Pmu.armGc();                               // the Pi's performance monitors (QEMU virt has none)
+            Uart.write(Magic.bytes("gcpmu: the full trace's drain counted by the performance monitors\n"));
+        }
     }
 
     /** {@code gcgen=1}: the generational census ({@link GenCensus}, frames/GC arc S7-0). */
