@@ -481,6 +481,17 @@ public final class A64
         return A64Enc.andLowBits(reg(rd), reg(rn), lowBits);
     }
 
+    /** {@code AND/ORR/EOR Xd, Xn, #v} ({@code opc} 0/1/2) — {@code v} must be a 64-bit logical immediate. */
+    public static int logicalImm(int opc, int rd, int rn, long v)
+    {
+        int field = A64Enc.logicalImm(v);
+        if (field < 0 || opc < 0 || opc > 2)
+        {
+            throw new IllegalArgumentException("not a logical immediate: " + Long.toHexString(v));
+        }
+        return A64Enc.logicalImmOp(opc, reg(rd), reg(rn), field);
+    }
+
     /** {@code SXTW Xd, Wn} — sign-extend the low 32 bits (an int's canonical form in a 64-bit register). */
     public static int sxtw(int rd, int rn)
     {

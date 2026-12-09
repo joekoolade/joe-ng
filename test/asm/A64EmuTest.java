@@ -82,6 +82,7 @@ public final class A64EmuTest
             check("b", seq(new int[] { A64Enc.b(2), A64Enc.movz(2, 7, 0), A64Enc.movz(2, 9, 0) }, 0, 0, 0, 2), 9);
             memory(a, b);
         }
+        logicalImmediates(r);
         T.check("emulator: " + runs + " runs, " + bad + " wrong", bad == 0 && runs > 50000);
         T.summary("A64EmuTest");
     }
@@ -168,6 +169,56 @@ public final class A64EmuTest
             || e.x[6] != (v & 0xFFFF) || e.x[7] != (v & 0xFFFF_FFFFL) || e.x[8] != (v & 0xFF))
         {
             fail("memory", v);
+        }
+    }
+
+    /**
+     * Every 64-bit logical immediate, built from its definition (an element of 2..64 bits holding a rotated run of
+     * ones, repeated), must encode, and the emulator's DecodeBitMasks must give it back through AND, ORR and EOR.
+     * There are 5334 of them; a value that is not one must not encode.
+     */
+    private static void logicalImmediates(Random r)
+    {
+        java.util.HashSet<Long> all = new java.util.HashSet<>();
+        for (int size = 2; size <= 64; size *= 2)
+        {
+            long eltMask = size == 64 ? -1L : (1L << size) - 1L;
+            for (int ones = 1; ones < size; ones++)
+            {
+                long run = (1L << ones) - 1L;
+                for (int rot = 0; rot < size; rot++)
+                {
+                    long elt = rot == 0 ? run : ((run >>> rot) | (run << (size - rot))) & eltMask;
+                    long v = 0L;
+                    for (int k = 0; k < 64; k += size)
+                    {
+                        v = v | (elt << k);
+                    }
+                    all.add(v);
+                }
+            }
+        }
+        check("logical immediates", all.size(), 5334);
+        for (long v : all)
+        {
+            int f = A64Enc.logicalImm(v);
+            if (f < 0)
+            {
+                fail("logicalImm missed 0x" + Long.toHexString(v), f);
+                continue;
+            }
+            long a = pick(r);
+            check("andImm " + Long.toHexString(v), seq(new int[] { A64Enc.logicalImmOp(0, 2, 0, f) }, a, 0, 0, 2), a & v);
+            check("orrImm " + Long.toHexString(v), seq(new int[] { A64Enc.logicalImmOp(1, 2, 0, f) }, a, 0, 0, 2), a | v);
+            check("eorImm " + Long.toHexString(v), seq(new int[] { A64Enc.logicalImmOp(2, 2, 0, f) }, a, 0, 0, 2), a ^ v);
+        }
+        for (int t = 0; t < 20000; t++)
+        {
+            long v = t < 10000 ? r.nextLong() : pick(r);
+            if ((A64Enc.logicalImm(v) >= 0) != all.contains(v))
+            {
+                fail("logicalImm wrong verdict on 0x" + Long.toHexString(v), A64Enc.logicalImm(v));
+            }
         }
     }
 

@@ -203,6 +203,20 @@ public final class A64Test
         T.eqWord("AND x0,x0,#31",  0x92401000, A64.andLowBits(0, 0, 5));
         T.eqWord("AND x9,x9,#31",  0x92401129, A64.andLowBits(9, 9, 5));
         T.eqWord("AND x0,x0,#63",  0x92401400, A64.andLowBits(0, 0, 6));
+        // AND/ORR/EOR (immediate), the general bitmask form; expected words from llvm-mc -show-encoding.
+        T.eqWord("AND x25,x0,#-8",  0x927DF019, A64.logicalImm(0, 25, 0, -8L));
+        T.eqWord("AND x1,x2,#1",    0x92400041, A64.logicalImm(0, 1, 2, 1L));
+        T.eqWord("ORR x3,x4,#0xff00", 0xB2781C83, A64.logicalImm(1, 3, 4, 0xFF00L));
+        T.eqWord("EOR x5,x6,#0x5555..", 0xD200F0C5, A64.logicalImm(2, 5, 6, 0x5555555555555555L));
+        T.eqWord("AND x7,x8,#0x7ff..fe", 0x927FF507, A64.logicalImm(0, 7, 8, 0x7FFFFFFFFFFFFFFEL));
+        T.eqWord("ORR x9,x10,#0xffff0000ffff0000", 0xB2103D49, A64.logicalImm(1, 9, 10, 0xFFFF0000FFFF0000L));
+        T.eqWord("AND x0,x0,#0xfffffffffff", 0x9240AC00, A64.logicalImm(0, 0, 0, 0xFFFFFFFFFFFL));
+        T.eqWord("EOR x11,x12,#1<<63", 0xD241018B, A64.logicalImm(2, 11, 12, 0x8000000000000000L));
+        T.eqWord("AND x13,x14,#0xffffffff80000000", 0x926181CD, A64.logicalImm(0, 13, 14, 0xFFFFFFFF80000000L));
+        T.eqWord("no imm for 0",    -1, A64Enc.logicalImm(0L));
+        T.eqWord("no imm for -1",   -1, A64Enc.logicalImm(-1L));
+        T.eqWord("no imm for 5",    -1, A64Enc.logicalImm(5L));
+        T.eqWord("no imm for 0x1234", -1, A64Enc.logicalImm(0x1234L));
         T.eqWord("SXTW x0,w0",   0x93407C00, A64.sxtw(0, 0));
         T.eqWord("SXTW x9,w9",   0x93407D29, A64.sxtw(9, 9));
         T.eqWord("CSET x0,EQ",   0x9A9F17E0, A64.cset(0, A64.EQ));

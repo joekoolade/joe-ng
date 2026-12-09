@@ -1049,6 +1049,10 @@ public final class A64Emit
             cb.emit(A64Enc.cset(d, A64Enc.GT));             // 1 if a > b, else 0
             cb.emit(A64Enc.csinv(d, d, A64Enc.XZR, A64Enc.GE)); // ... and -1 if a < b
         }
+        else if (op == A64Select.LOGI)
+        {
+            cb.emit(A64Enc.logicalImmOp(x.aux, d, a, (int) x.imm));
+        }
         else if (op == A64Select.ADDI)
         {
             cb.emit(x.imm < 0 ? A64Enc.subImm(d, a, (int) -x.imm) : A64Enc.addImm(d, a, (int) x.imm));
@@ -1073,8 +1077,15 @@ public final class A64Emit
         else if (op == A64Select.BCMP)
         {
             cb.emit(x.uses.length == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, (int) x.imm));
-            fixup(A64Enc.bcond(x.aux, 0), x.targets[0]);
-            jumpTo(x.targets[1], next);
+            if (x.targets[0] == next && x.targets[1] != next)
+            {
+                fixup(A64Enc.bcond(x.aux ^ 1, 0), x.targets[1]);   // the taken side falls through: branch on the
+            }                                                        //   inverse (cond ^ 1) to the other
+            else
+            {
+                fixup(A64Enc.bcond(x.aux, 0), x.targets[0]);
+                jumpTo(x.targets[1], next);
+            }
         }
         else if (op == A64Select.PATCHPT)
         {
@@ -1106,8 +1117,17 @@ public final class A64Emit
         }
         else if (op == A64Select.CBZ || op == A64Select.CBNZ)
         {
-            fixup(op == A64Select.CBZ ? A64Enc.cbz(a, 0) : A64Enc.cbnz(a, 0), x.targets[0]);
-            jumpTo(x.targets[1], next);
+            boolean zero = op == A64Select.CBZ;
+            if (x.targets[0] == next && x.targets[1] != next)
+            {
+                zero = !zero;                                       // as BCMP: fall into the taken side
+                fixup(zero ? A64Enc.cbz(a, 0) : A64Enc.cbnz(a, 0), x.targets[1]);
+            }
+            else
+            {
+                fixup(zero ? A64Enc.cbz(a, 0) : A64Enc.cbnz(a, 0), x.targets[0]);
+                jumpTo(x.targets[1], next);
+            }
         }
         else if (op == A64Select.SWITCH)
         {

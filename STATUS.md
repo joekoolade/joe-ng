@@ -4,6 +4,24 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT TIER: LOGICAL IMMEDIATES, FUSED ADDRESS COMPARES, BRANCHES INVERTED INTO FALL-THROUGH (2026-12-09).** Three
+  codegen gaps read off the sweep loop's disassembly.
+  - `A64Enc.logicalImm` (the inverse of DecodeBitMasks) and `logicalImmOp`; `A64Select.LOGI`: AND/OR/XOR with an int
+    or long constant that has a 64-bit logical immediate is one instruction (`st & -8L` was `movz` + three `movk`
+    and an `and`). Tests: `A64Test` against llvm-mc's words; `A64EmuTest` builds all 5334 64-bit immediates from
+    their definition, encodes each and runs it as AND, ORR and EOR through the emulator's DecodeBitMasks, and checks
+    the verdict on 20,000 random values.
+  - `A64Select.unboxedIf`: `ifeq`/`ifne` on an Address/Word/Offset compare intrinsic (`o.LT(stop)`) whose every use,
+    frame states included, is such a branch is one `cmp` and a `b.cond` (the inverse for `ifeq`), not
+    `cmp; cset; cbz` -- #723's lcmp fusion, for the unboxed types.
+  - `A64Emit`: a BCMP or CBZ/CBNZ whose taken target is the next block branches on the inverse to the other target
+    (`b.eq #8; b #12` -> `b.ne #12`).
+  - `make test` 0 failures; OptDiff 0 mismatches, opt instructions executed 96.90 -> 94.71 M (-2.3%; the shapes run
+    6.71 -> 6.52 M, -2.8%), code words -0.7%. The baked `sweepArena` loop shows all three. Merged before the Pi
+    measurements (stopped in the first step); the Pi A/B against #725 is still to run.
+  - Seen in the same loop, not done: `o.plus(8).loadLong()` is `mov; add; ldr`, not `ldr [x, #8]`; `(st & 1) != 0`
+    is `and; cmp; b.eq`, not `tbz`; the back edge still shuffles values through chains of moves.
+
 - **SPILLS WEIGHED PER INSTRUCTION SPANNED: THE ARENA SWEEP REGRESSION UNDONE (2026-12-09).** The previous card's
   open item -- `sweepArena` 497 -> 697 ms under the loop-weighted spill rule -- explained and fixed.
   - Cause (disassembly of the baked `sweepArena`, both allocators): raw weight kept the core number `c` and

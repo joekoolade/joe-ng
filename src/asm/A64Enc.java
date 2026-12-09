@@ -364,6 +364,51 @@ public final class A64Enc
     {
         return 0x9240_0000 | (1 << 22) | ((lowBits - 1) << 10) | (rn << 5) | rd;
     }
+    /**
+     * The 13-bit {@code N:immr:imms} field of a 64-bit logical immediate for {@code v}, or -1 if {@code v} has none
+     * (ARM ARM C4.1.4 "Logical (immediate)", the inverse of DecodeBitMasks): {@code v} must repeat an element of
+     * 2, 4, 8, 16, 32 or 64 bits, and that element must be a rotated run of ones -- so 0 and -1 never encode.
+     */
+    public static int logicalImm(long v)
+    {
+        if (v == 0L || v == -1L)
+        {
+            return -1;
+        }
+        int size = 64;
+        while (size > 2)
+        {
+            int half = size / 2;
+            long mask = (1L << half) - 1L;
+            if ((v & mask) != ((v >>> half) & mask))
+            {
+                break;
+            }
+            size = half;
+        }
+        long eltMask = size == 64 ? -1L : (1L << size) - 1L;
+        long elt = v & eltMask;
+        int ones = Long.bitCount(elt);
+        long run = ones == 64 ? -1L : (1L << ones) - 1L;
+        for (int r = 0; r < size; r++)
+        {
+            long rot = r == 0 ? run : ((run >>> r) | (run << (size - r))) & eltMask;
+            if (rot == elt)
+            {
+                int n = size == 64 ? 1 : 0;
+                int imms = ((~(size - 1) << 1) & 0x3F) | (ones - 1);
+                return (n << 12) | (r << 6) | imms;
+            }
+        }
+        return -1;
+    }
+
+    /** {@code AND/ORR/EOR Xd, Xn, #imm}: {@code opc} 0 AND, 1 ORR, 2 EOR; {@code field} from {@link #logicalImm}. */
+    public static int logicalImmOp(int opc, int rd, int rn, int field)
+    {
+        return 0x9200_0000 | (opc << 29) | (field << 10) | (rn << 5) | rd;
+    }
+
     public static int andReg(int rd, int rn, int rm)
     {
         return 0x8A00_0000 | (rm << 16) | (rn << 5) | rd;
