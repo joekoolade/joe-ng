@@ -473,97 +473,40 @@ final class VMGc implements Uninterruptible
         Heap.resetFreeList();                          // sweep
         long tW = Magic.readCNTPCT_EL0();
         fullResetTicks = fullResetTicks + (tW - tTraced);
-        long runs = 0L;
         reclaimed = 0L;
         liveBytes = 0L;
-        long walked = 0L;
-        long markedN = 0L;
-        long freedN = 0L;
-        Address o = Address.fromLong(Heap.BASE);
-        Address ptrCell = Address.fromLong(Heap.PTR_CELL);
-        long oldTop = ptrCell.loadLong();
-        Address stop = liveEndOf(ptrCell.loadAddress());      // everything above the highest survivor is
-        trimmed = ptrCell.loadLong() - stop.toLong();         //   garbage in one contiguous run: give it
-        reclaimed = reclaimed + trimmed;                      //   back by lowering the bump pointer, not
-        ptrCell.store(stop);                                  //   by threading it onto the free list
-        long stoppedAt = 0L;
-        Address runStart = Address.zero();             // a run of adjacent dead blocks, merged when it ends
-        long runSize = 0L;
-        while (o.LT(stop))
-        {
-            long st = o.plus(8).loadLong();
-            long size = st & -8L;
-            if (size == 0L || o.plus(size).GT(stop) || o.plus(size).LE(o))
-            {
-                stoppedAt = o.toLong();                // corrupt / out-of-bounds: stop
-                o = stop;
-            }
-            else
-            {
-                walked = walked + 1L;
-                if ((st & 1L) != 0L)
-                {
-                    if (runSize != 0L)                     // a survivor ends the run of dead blocks
-                    {
-                        runs = runs + 1L;
-                        Heap.addFreeTo(0, runStart, runSize);
-                        runStart = Address.zero();
-                        runSize = 0L;
-                    }
-                    markedN = markedN + 1L;
-                    liveBytes = liveBytes + size;   // what SURVIVED: the number that says whether a high heap
-                    o.plus(8).store(size);          //   water mark is retention or just uncollected garbage
-                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
-                    {
-                        crossRecord(o.toLong(), size, o.toLong());   // the crossing map: a window starts in here
-                    }
-                }
-                else
-                {
-                    freedN = freedN + 1L;
-                    reclaimed = reclaimed + size;
-                    if (runSize == 0L)                     // COALESCE: adjacent dead blocks become ONE free
-                    {                                      //   block. Splitting (Heap.allocLocked) without
-                        runStart = o;                      //   this would grind the heap into fragments too
-                    }                                      //   small to serve anything, since the sweep
-                    runSize = runSize + size;              //   rebuilt the list one dead block at a time.
-                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
-                    {
-                        crossRecord(o.toLong(), size, runStart.toLong());   // ... inside the merged free block
-                    }
-                }
-                o = o.plus(size);
-            }
-        }
-        if (runSize != 0L)                             // the heap ended on dead blocks
-        {
-            runs = runs + 1L;
-            Heap.addFreeTo(0, runStart, runSize);
-        }
-        crossForget(stoppedAt != 0L ? stoppedAt : stop.toLong(), oldTop);   // above the new top: nothing known
+        sweepCore0();
         long tL = Magic.readCNTPCT_EL0();
         fullWalkTicks = fullWalkTicks + (tL - tW);
-        fullWalked = fullWalked + walked;
-        fullFreed = fullFreed + freedN;
-        fullRuns = fullRuns + runs;
+        fullWalked = fullWalked + core0Walked;
+        fullFreed = fullFreed + core0Freed;
+        fullRuns = fullRuns + core0Runs;
         sweepLargeRegion();
         long tR = Magic.readCNTPCT_EL0();
         fullLargeTicks = fullLargeTicks + (tR - tL);
+        if (Pmu.gcInitStub != 0L)
+        {
+            Pmu.gcBegin();                            // gcpmu=1: the arena sweep, counted on its own
+        }
         int ac = 1;
         while (ac < 4)
         {
             sweepArena(ac);                           // cores 1-3's arenas, into their own free lists
             ac += 1;
         }
+        if (Pmu.gcInitStub != 0L)
+        {
+            Pmu.gcEndTo(Pmu.gcSweepSum);
+        }
         fullArenasTicks = fullArenasTicks + (Magic.readCNTPCT_EL0() - tR);
         if (gcLog != 0)
         {
             Uart.write(Magic.bytes("  [gc walked="));
-            printHex(walked);
+            printHex(core0Walked);
             Uart.write(Magic.bytes(" marked="));
-            printHex(markedN);
+            printHex(core0Marked);
             Uart.write(Magic.bytes(" freed="));
-            printHex(freedN);
+            printHex(core0Freed);
             Uart.write(Magic.bytes(" bytes="));
             printHex(reclaimed);
             Uart.write(Magic.bytes(" probes="));
@@ -589,7 +532,7 @@ final class VMGc implements Uninterruptible
             Uart.write(Magic.bytes(" reaped="));
             printHex(reaped);                          // dead-parked tasks whose stacks this collection freed
             Uart.write(Magic.bytes(" stopAt="));
-            printHex(stoppedAt);                       // non-zero = the size walk hit a corrupt status
+            printHex(core0StoppedAt);                  // non-zero = the size walk hit a corrupt status
             Uart.write(Magic.bytes("]\n"));
         }
         phaseSweepTicks = Magic.readCNTPCT_EL0() - tTraced;
@@ -1097,43 +1040,6 @@ final class VMGc implements Uninterruptible
             p = p.plus(Loader.CODE_ROOT_ENTRY);
         }
         return found;
-    }
-
-    /**
-     * The address just past the highest MARKED block — everything above it is garbage in one contiguous
-     * run, so the collector can hand it back by lowering the bump pointer instead of threading thousands of
-     * dead blocks onto the free list. This is what keeps the heap near its live size once the batch rewind
-     * is gone: without it the pointer only ever rises, the swept heap grows without bound, and every later
-     * collection walks more of it.
-     *
-     * <p>Returns {@code top} unchanged if the walk meets a corrupt size — trimming on a walk that could not
-     * be completed would hand back memory that is still live. The guard mirrors the sweep's own.
-     */
-    private static Address liveEndOf(Address top)
-    {
-        return liveEndIn(Address.fromLong(Heap.BASE), top);
-    }
-
-    /** {@link #liveEndOf} for the region starting at {@code base}. */
-    private static Address liveEndIn(Address base, Address top)
-    {
-        Address end = base;
-        Address o = base;
-        while (o.LT(top))
-        {
-            long st = o.plus(8).loadLong();
-            long size = st & -8L;
-            if (size == 0L || o.plus(size).GT(top) || o.plus(size).LE(o))
-            {
-                return top;                            // corrupt: no trim, and the sweep reports stopAt
-            }
-            if ((st & 1L) != 0L)
-            {
-                end = o.plus(size);
-            }
-            o = o.plus(size);
-        }
-        return end;
     }
 
     /** Bytes the last collection returned by lowering the bump pointer rather than by freeing blocks. */
@@ -2220,6 +2126,117 @@ final class VMGc implements Uninterruptible
         }
     }
 
+    /**
+     * Where the arena sweep's time goes, per core (index 1-3), summed over full collections (for /gc, 2026-12-08):
+     * clearing the core's free lists, the sweep's one walk, the bytes it spanned, the free runs it made and the
+     * survivors that crossed a crossing-map window.
+     */
+    static final long[] arenaEndTicks = new long[4];
+    static final long[] arenaWalkTicks = new long[4];
+    static final long[] arenaSpan = new long[4];         // bytes from the arena base to its old top
+    static final long[] arenaRuns = new long[4];         // free runs handed to the core's lists
+    static final long[] arenaCrossed = new long[4];      // survivors that crossed a 4 KiB window (crossRecord)
+
+    /** The last core 0 sweep: blocks walked, survivors, blocks freed, free runs, and where a corrupt block stopped
+     *  it (0 = none). For /gc and gcLog. */
+    static long core0Walked;
+    static long core0Marked;
+    static long core0Freed;
+    static long core0Runs;
+    static long core0StoppedAt;
+
+    /**
+     * Sweep core 0's small heap: unmark survivors, coalesce each run of dead blocks into ONE free block on core 0's
+     * lists, and lower the bump pointer past the last survivor -- in one walk, as {@link #sweepArena} does (see it
+     * for why: the separate last-survivor walk and the per-dead-block bookkeeping were most of the arena sweep's
+     * time). Coalescing matters: splitting (Heap.allocLocked) without it would grind the heap into fragments too
+     * small to serve anything. After a corrupt block the walk stops at the top: the open run is freed, nothing is
+     * trimmed, and the crossing map forgets everything from the bad block up.
+     */
+    private static void sweepCore0()
+    {
+        core0Walked = 0L;
+        core0Marked = 0L;
+        core0Freed = 0L;
+        core0Runs = 0L;
+        core0StoppedAt = 0L;
+        Address stop = Address.fromLong(Heap.PTR_CELL).loadAddress();
+        Address o = Address.fromLong(Heap.BASE);
+        Address runStart = Address.zero();             // a run of adjacent dead blocks, merged when it ends
+        long runSize = 0L;
+        long runBlocks = 0L;
+        long liveSum = 0L;
+        long marked = 0L;
+        while (o.LT(stop))
+        {
+            long st = o.plus(8).loadLong();
+            long size = st & -8L;
+            if (size == 0L || o.plus(size).GT(stop) || o.plus(size).LE(o))
+            {
+                core0StoppedAt = o.toLong();           // corrupt / out-of-bounds: stop
+                if (runSize != 0L)
+                {
+                    closeCore0Run(runStart, runSize, runBlocks);
+                    runSize = 0L;                      // nothing open at the end: no trim
+                }
+                o = stop;
+            }
+            else
+            {
+                if ((st & 1L) != 0L)
+                {
+                    if (runSize != 0L)                 // a survivor ends the run of dead blocks
+                    {
+                        closeCore0Run(runStart, runSize, runBlocks);
+                        runSize = 0L;
+                        runBlocks = 0L;
+                    }
+                    marked = marked + 1L;
+                    liveSum = liveSum + size;          // what SURVIVED: retention vs uncollected garbage
+                    o.plus(8).store(size);             // clear the mark
+                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
+                    {
+                        crossRecord(o.toLong(), size, o.toLong());   // the crossing map: a window starts in here
+                    }
+                }
+                else
+                {
+                    if (runSize == 0L)
+                    {
+                        runStart = o;
+                    }
+                    runSize = runSize + size;
+                    runBlocks = runBlocks + 1L;
+                }
+                o = o.plus(size);
+            }
+        }
+        liveBytes = liveBytes + liveSum;
+        core0Marked = marked;
+        core0Walked = core0Walked + marked;
+        Address ptrCell = Address.fromLong(Heap.PTR_CELL);
+        long oldTop = ptrCell.loadLong();
+        if (runSize != 0L)
+        {
+            stop = runStart;                           // the tail above the last survivor: one contiguous run of
+        }                                              //   garbage, given back by lowering the bump pointer
+        trimmed = oldTop - stop.toLong();
+        reclaimed = reclaimed + trimmed;
+        ptrCell.store(stop);
+        crossForget(core0StoppedAt != 0L ? core0StoppedAt : stop.toLong(), oldTop);   // above the new top: nothing known
+    }
+
+    /** A dead run of core 0's heap closes: one free block, its crossing-map windows, and the counts. */
+    private static void closeCore0Run(Address runStart, long runSize, long runBlocks)
+    {
+        Heap.addFreeTo(0, runStart, runSize);
+        crossRecord(runStart.toLong(), runSize, runStart.toLong());   // every window inside the merged free block
+        reclaimed = reclaimed + runSize;
+        core0Freed = core0Freed + runBlocks;
+        core0Walked = core0Walked + runBlocks;
+        core0Runs = core0Runs + 1L;
+    }
+
     /** Survivors, freed blocks and bytes of cores 1-3's arenas over the last collection (for /gc and gcLog). */
     static long arenaLive;
     static long arenaFreed;
@@ -2229,6 +2246,14 @@ final class VMGc implements Uninterruptible
      * Sweep secondary core {@code c}'s arena (frames/GC arc S5a) the way the small heap is swept: unmark survivors,
      * coalesce each run of dead blocks into core {@code c}'s OWN free lists -- only core {@code c} allocates from
      * them, and it is parked -- and lower its bump pointer past the last survivor.
+     *
+     * <p>ONE walk. The last survivor used to be found by a walk of its own (liveEndIn, now gone) before the sweep
+     * walked the arena again: on Havlak (Pi, 2026-12-08) that first walk was 429 ms of the arena sweep's 1.08 s, for
+     * nothing but the trim. Every dead run the sweep meets is threaded onto the lists when the next survivor closes
+     * it, so the run still open at the end is exactly the tail above the last survivor: that one is trimmed instead.
+     * After a corrupt block the walk stops at the top, as liveEndIn returned the top -- no trim, and the open run is
+     * freed as before. The trim it made possible is what keeps the heap near its live size: without it the bump
+     * pointer only ever rises and every later collection walks more of it.
      */
     private static void sweepArena(int c)
     {
@@ -2238,18 +2263,22 @@ final class VMGc implements Uninterruptible
             arenaFreed = 0L;
             arenaTrimmed = 0L;
         }
+        long t0 = Magic.readCNTPCT_EL0();
         Heap.clearCoreFreeLists(c);
         Address base = Heap.arenaBase(c);
-        Address ptrCell = Address.fromLong(Heap.PTR_CELL + c * 8L);
-        long oldTop = ptrCell.loadLong();
-        Address stop = liveEndIn(base, ptrCell.loadAddress());
-        long trim = ptrCell.loadLong() - stop.toLong();
-        arenaTrimmed = arenaTrimmed + trim;
-        reclaimed = reclaimed + trim;
-        ptrCell.store(stop);
+        Address stop = Address.fromLong(Heap.PTR_CELL + c * 8L).loadAddress();
+        long t1 = Magic.readCNTPCT_EL0();
+        arenaEndTicks[c] = arenaEndTicks[c] + (t1 - t0);
+        arenaSpan[c] = arenaSpan[c] + (stop.toLong() - base.toLong());
+        arenaWalkTicks[c] = arenaWalkTicks[c] - t1;
+        // The loop carries only c, stop, o, runStart, runSize and liveSum. With more (four per-block counters, a
+        // corrupt flag, the freed sum, the top and its cell) the opt tier kept most of them in stack slots and
+        // shuffled ~10 through memory on every back edge: ~95 instructions a block (Pi, Havlak, 2026-12-08).
+        // What happens once per run, or once per survivor crossing a window, goes straight to the statics.
         Address o = base;
         Address runStart = Address.zero();
         long runSize = 0L;
+        long liveSum = 0L;
         while (o.LT(stop))
         {
             long st = o.plus(8).loadLong();
@@ -2257,6 +2286,11 @@ final class VMGc implements Uninterruptible
             if (size == 0L || o.plus(size).GT(stop) || o.plus(size).LE(o))
             {
                 crossForget(o.toLong(), stop.toLong());
+                if (runSize != 0L)
+                {
+                    closeArenaRun(c, runStart, runSize);   // below a block the walk cannot pass: freed, and
+                    runSize = 0L;                          //   nothing open at the end means no trim
+                }
                 o = stop;                              // corrupt: stop (the small heap's guard)
             }
             else
@@ -2265,40 +2299,55 @@ final class VMGc implements Uninterruptible
                 {
                     if (runSize != 0L)
                     {
-                        Heap.addFreeTo(c, runStart, runSize);
-                        runStart = Address.zero();
+                        closeArenaRun(c, runStart, runSize);
                         runSize = 0L;
                     }
-                    arenaLive = arenaLive + size;
-                    liveBytes = liveBytes + size;
+                    liveSum = liveSum + size;
                     o.plus(8).store(size);             // clear the mark
                     if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
                     {
+                        arenaCrossed[c] = arenaCrossed[c] + 1L;
                         crossRecord(o.toLong(), size, o.toLong());
                     }
                 }
                 else
                 {
-                    arenaFreed = arenaFreed + size;
-                    reclaimed = reclaimed + size;
                     if (runSize == 0L)
                     {
-                        runStart = o;
+                        runStart = o;                  // the dead path is just this: the tail costs the step alone
                     }
                     runSize = runSize + size;
-                    if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
-                    {
-                        crossRecord(o.toLong(), size, runStart.toLong());
-                    }
                 }
                 o = o.plus(size);
             }
         }
+        arenaLive = arenaLive + liveSum;
+        liveBytes = liveBytes + liveSum;
+        Address ptrCell = Address.fromLong(Heap.PTR_CELL + c * 8L);
+        long oldTop = ptrCell.loadLong();
         if (runSize != 0L)
         {
-            Heap.addFreeTo(c, runStart, runSize);
+            stop = runStart;                          // the tail above the last survivor: trimmed, not freed
         }
+        long trim = oldTop - stop.toLong();
+        arenaTrimmed = arenaTrimmed + trim;
+        reclaimed = reclaimed + trim;
+        ptrCell.store(stop);
         crossForget(stop.toLong(), oldTop);
+        arenaWalkTicks[c] = arenaWalkTicks[c] + Magic.readCNTPCT_EL0();
+    }
+
+    /**
+     * A dead run of core {@code c}'s arena closes: one free block, and every crossing-map window starting inside it
+     * names its start -- the windows the per-block records used to give, in one call.
+     */
+    private static void closeArenaRun(int c, Address runStart, long runSize)
+    {
+        Heap.addFreeTo(c, runStart, runSize);
+        crossRecord(runStart.toLong(), runSize, runStart.toLong());
+        arenaFreed = arenaFreed + runSize;
+        reclaimed = reclaimed + runSize;
+        arenaRuns[c] = arenaRuns[c] + 1L;
     }
 
     /**

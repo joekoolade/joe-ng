@@ -448,6 +448,22 @@ public final class VMStats
             i = put(arr, len, i, VMGc.traceBytes[tk]);
             tk += 1;
         }
+        int ak = 1;                                                        // 2026-12-08: the arena sweep, per core
+        while (ak < 4)
+        {
+            i = put(arr, len, i, ticksToUs(VMGc.arenaEndTicks[ak]));
+            i = put(arr, len, i, ticksToUs(VMGc.arenaWalkTicks[ak]));
+            i = put(arr, len, i, VMGc.arenaSpan[ak]);
+            i = put(arr, len, i, VMGc.arenaRuns[ak]);
+            i = put(arr, len, i, VMGc.arenaCrossed[ak]);
+            ak += 1;
+        }
+        int sk = 0;
+        while (sk < 5)
+        {
+            i = put(arr, len, i, Pmu.gcSweepSum[sk]);
+            sk += 1;
+        }
         return (long) i;
     }
 

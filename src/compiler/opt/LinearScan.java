@@ -21,6 +21,14 @@ package compiler.opt;
  *
  * <p>No register is callee-saved in O1 (PLAN.md: spill across calls), so a value live across a call meets the
  * call's clobber on every allocatable register and is spilled by the same rule as any other.
+ *
+ * <p><b>Which value is spilled (2026-12-08).</b> Poletto and Sarkar spill the interval ending furthest away. With no
+ * splitting, every value a loop carries spans the whole loop, so that rule falls on whatever is still used AFTER the
+ * loop -- the loop bound, say -- however hot it is inside: the collector's sweep loop kept its cursor and its bound in
+ * stack slots while short temporaries held registers. Each value now carries a spill WEIGHT, its reads and writes
+ * counted 10^depth (depth: how many loops' back edges span the instruction, capped at 3), as Jikes RVM's and LLVM's
+ * allocators weigh by loop nesting; of the current interval and the cheapest victim, the lighter one is spilled, and
+ * a tie falls back to the furthest end.
  */
 public final class LinearScan
 {
@@ -91,6 +99,7 @@ public final class LinearScan
             loc[v] = -1;
         }
         collectBlocked();
+        weighUses();
         int[] order = sortByStart();
         int[] active = new int[nv];
         int nActive = 0;
@@ -118,7 +127,7 @@ public final class LinearScan
             if (p < 0)
             {
                 int victim = pickVictim(cur, cls, loc, active, nActive);
-                if (victim < 0 || (!f.noSpill[cur] && lv.to[victim] <= lv.to[cur]))
+                if (victim < 0 || (!f.noSpill[cur] && lighter(cur, victim)))
                 {
                     if (f.noSpill[cur])
                     {
@@ -223,7 +232,82 @@ public final class LinearScan
         return -1;
     }
 
-    /** An active, spillable interval whose register cur could take, ending furthest away; -1 if none. */
+    /** Each value's spill weight: its reads and writes, each counted 10^(loop depth there), depth capped at 3. */
+    private long[] weight;
+
+    private void weighUses()
+    {
+        int nb = f.nBlocks;
+        int maxId = 0;
+        for (int b = 0; b < nb; b++)
+        {
+            if (f.blocks[b].id > maxId)
+            {
+                maxId = f.blocks[b].id;
+            }
+        }
+        int[] index = new int[maxId + 1];
+        for (int b = 0; b < nb; b++)
+        {
+            index[f.blocks[b].id] = b;
+        }
+        int[] latch = new int[nb];                          // per loop header: its furthest back edge's source
+        for (int b = 0; b < nb; b++)
+        {
+            latch[b] = -1;
+        }
+        for (int b = 0; b < nb; b++)
+        {
+            MBlock blk = f.blocks[b];
+            for (int k = 0; k < blk.nSuccs; k++)
+            {
+                int h = index[blk.succs[k].id];
+                if (h <= b && b > latch[h])                 // a back edge: the loop is blocks h..b in layout order
+                {
+                    latch[h] = b;
+                }
+            }
+        }
+        int[] depth = new int[nb];
+        for (int h = 0; h < nb; h++)
+        {
+            for (int j = h; j <= latch[h]; j++)             // one per loop, however many edges go back to it
+            {
+                depth[j] += 1;
+            }
+        }
+        weight = new long[f.nV];
+        for (int b = 0; b < nb; b++)
+        {
+            MBlock blk = f.blocks[b];
+            long w = depth[b] >= 3 ? 1000L : (depth[b] == 2 ? 100L : (depth[b] == 1 ? 10L : 1L));
+            for (int i = 0; i < blk.n; i++)
+            {
+                MInstr x = blk.code[i];
+                for (int k = 0; k < x.uses.length; k++)
+                {
+                    weight[x.uses[k]] += w;
+                }
+                for (int k = 0; k < x.defs.length; k++)
+                {
+                    weight[x.defs[k]] += w;
+                }
+            }
+        }
+    }
+
+    /** True when {@code cur} should be spilled rather than {@code victim}: lighter, or as heavy and ending later. */
+    private boolean lighter(int cur, int victim)
+    {
+        if (weight[cur] != weight[victim])
+        {
+            return weight[cur] < weight[victim];
+        }
+        return lv.to[victim] <= lv.to[cur];
+    }
+
+    /** An active, spillable interval whose register cur could take: the lightest, ending furthest away among equals;
+     *  -1 if none. */
     private int pickVictim(int cur, int cls, int[] loc, int[] active, int nActive)
     {
         int best = -1;
@@ -238,7 +322,7 @@ public final class LinearScan
             {
                 continue;
             }
-            if (best < 0 || lv.to[v] > lv.to[best])
+            if (best < 0 || weight[v] < weight[best] || (weight[v] == weight[best] && lv.to[v] > lv.to[best]))
             {
                 best = v;
             }

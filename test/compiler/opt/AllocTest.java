@@ -719,6 +719,11 @@ public final class AllocTest
             {
                 long a = get(x.uses[0]);
                 long d = get(x.uses[1]);
+                if (d == 0L)
+                {
+                    error = "divide by zero";          // a mutant's stale divisor: a wrong run, not a crash
+                    d = 1L;
+                }
                 set(x.defs[0], a / d);
                 set(x.defs[1], a % d);
             }
