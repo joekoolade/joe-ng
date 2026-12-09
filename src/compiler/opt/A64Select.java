@@ -137,6 +137,8 @@ public final class A64Select
     public static final int ALLOCF = 79;     // defs[0] = a nursery block, or 0: BL the vm/AllocStub entry aux
                                              //   (Symbols.ALLOC_FAST: uses = the size; ALLOC_FAST_ARRAY: the length,
                                              //   the element size) -- no call into Java, no map, a narrow clobber set
+    public static final int LOGI = 82;       // defs[0] = uses[0] AND/ORR/EOR (aux 0/1/2) a logical immediate: imm = the
+                                             // N:immr:imms field (A64Enc.logicalImm)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -1826,6 +1828,12 @@ public final class A64Select
         {
             unaryCanon(NEG, d, v(x.in[0]), isInt, x);
         }
+        else if ((op == Op.AND || op == Op.OR || op == Op.XOR) && logicalImm(x.in[1]) >= 0)
+        {
+            MInstr m = emit(LOGI, d, new int[] { v(x.in[0]) }, x);   // st & -8: one instruction, not a 4-word constant
+            m.aux = op == Op.AND ? 0 : (op == Op.OR ? 1 : 2);
+            m.imm = logicalImm(x.in[1]);
+        }
         else if (op == Op.AND || op == Op.OR || op == Op.XOR)
         {
             int mop = op == Op.AND ? AND : (op == Op.OR ? ORR : EOR);
@@ -2141,6 +2149,10 @@ public final class A64Select
         }
         if (x.aux2 != 0xB7 && syms.isIntrinsicCall(cp))
         {
+            if (cmpFused[x.id])
+            {
+                return;                                      // every use is a fused branch (unboxedIf)
+            }
             MBlock fromBlk = cur;
             int from = cur.n;
             intrinsic(x, d, syms.intrinsicId(cp));
@@ -2573,7 +2585,7 @@ public final class A64Select
         }
         return op == MInstr.MOVE || op == LIMM || (op >= ADD && op <= ADDLSL) || op == LDRSB || op == LDRH
                || op == LDRSH || op == LDRSW || op == LDRB || op == CSET || op == UBNOT || op == SMULH
-               || op == UMULH || op == FPOP || op == FSQRT || op == HLOAD;
+               || op == UMULH || op == FPOP || op == FSQRT || op == HLOAD || op == LOGI;
     }
 
     /** The no-operand instructions FENCE carries, as Baseline's lowerIntrinsic emits them (-1: not one). */
@@ -3524,10 +3536,38 @@ public final class A64Select
      * {@code cmp; cset; csinv} and then a {@code cmp} or {@code cbz} of its result took four or five instructions. The
      * collector's trace compares longs on every slot it scans (Havlak's first drain: 6.8 G instructions).
      */
-    private static boolean fusedIf(Instr x)
+    private boolean fusedIf(Instr x)
     {
-        return x.op == Op.IF && x.in.length == 1 && x.aux2 >= 0x99 && x.aux2 <= 0x9E && x.in[0].op == Op.CMP
-               && x.in[0].aux2 == 0x94;
+        return (x.op == Op.IF && x.in.length == 1 && x.aux2 >= 0x99 && x.aux2 <= 0x9E && x.in[0].op == Op.CMP
+                && x.in[0].aux2 == 0x94) || unboxedIf(x);
+    }
+
+    /**
+     * {@code ifeq}/{@code ifne} on an Address, Word or Offset compare ({@code o.LT(stop)}, 2026-12-09): the
+     * intrinsic's {@code cmp; cset} and the {@code cbz} of its 0/1 become one {@code cmp} and a {@code b.cond} --
+     * the condition itself for {@code ifne}, its inverse for {@code ifeq}. The collector's sweep loops test their
+     * cursor against the bound this way on every block.
+     */
+    private boolean unboxedIf(Instr x)
+    {
+        if (x.op != Op.IF || x.in.length != 1 || (x.aux2 != 0x99 && x.aux2 != 0x9A))
+        {
+            return false;
+        }
+        int id = unboxedCompare(x.in[0]);
+        return id >= compiler.Intrinsics.UB_EQ && id <= compiler.Intrinsics.UB_SGE;
+    }
+
+    /** The intrinsic id of an Address/Word/Offset compare call, or -1. */
+    private int unboxedCompare(Instr c)
+    {
+        if (c.op != Op.INVOKE || c.aux2 == 0xB7 || c.aux2 == 0xBA || c.in == null || c.in.length != 2
+            || !syms.isIntrinsicCall((int) c.aux))
+        {
+            return -1;
+        }
+        int id = syms.intrinsicId((int) c.aux);
+        return id >= compiler.Intrinsics.UB_EQ && id <= compiler.Intrinsics.UB_SGE ? id : -1;
     }
 
     /** Per value: an lcmp whose every use -- operands, phis and deopt frame states alike -- is a {@link #fusedIf}, so
@@ -3606,7 +3646,14 @@ public final class A64Select
     {
         int op = x.aux2;
         MInstr m;
-        if (fusedIf(x))
+        if (unboxedIf(x))
+        {
+            Instr c = x.in[0];
+            m = emit(BCMP, -1, new int[] { v(c.in[0]), v(c.in[1]) }, x);
+            int cond = unboxedCond(unboxedCompare(c));
+            m.aux = op == 0x9A ? cond : cond ^ 1;            // ifeq branches when the compare is FALSE
+        }
+        else if (fusedIf(x))
         {
             Instr c = x.in[0];
             Instr rhs = c.in[1];
@@ -3668,6 +3715,19 @@ public final class A64Select
     private static boolean addImm(Instr in)
     {
         return in.op == Op.CONST && (in.kind == Kind.I || in.kind == Kind.J) && in.aux > -4096 && in.aux < 4096;
+    }
+
+    /**
+     * The logical-immediate field of an int or long constant, or -1. An int is held sign-extended, so its 64-bit
+     * pattern is the one encoded -- and AND, OR or XOR of two sign-extended ints is itself sign-extended.
+     */
+    private static int logicalImm(Instr in)
+    {
+        if (in.op != Op.CONST || (in.kind != Kind.I && in.kind != Kind.J))
+        {
+            return -1;
+        }
+        return asm.A64Enc.logicalImm(in.kind == Kind.I ? (long) (int) in.aux : in.aux);
     }
 
     /** An int constant in [0, 4095]: a compare's 12-bit immediate. */
