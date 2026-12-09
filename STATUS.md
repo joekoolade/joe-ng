@@ -4,6 +4,20 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT TIER: `p.plus(k)` FOLDED INTO THE 64-BIT LOAD OR STORE THROUGH IT (2026-12-09).** The sweep's
+  `o.plus(8).loadLong()` was `mov #8; add; ldr`.
+  - `A64Select.foldedAddr`: a LOAD64/STORE64 Magic intrinsic whose address is an Address/Word `plus(k)`, k a constant
+    multiple of 8 in [0, 32760] (the scaled unsigned offset), emits `ldr`/`str [base, #k]`. A plus whose every use is
+    such a load or store (`addrFolded`, counted beside `cmpFused`) is not emitted. Its appearance in the folding
+    intrinsic's OWN frame state is not counted (`inOwnState`): `call` returns before anything reads an intrinsic's
+    state -- without that discount every fold left its `add` behind (intrinsics are pinned, so DeadCode keeps them).
+  - UB_ADD/UB_SUB by a constant in [-4095, 4095] is one `add`/`sub` immediate (ADDI), not `mov` + `add`.
+  - `make test` 0 failures; OptDiff 0 mismatches, opt instructions executed 94.71 -> 93.66 M (-1.1%; the shapes run
+    6.52 -> 6.09 M, -6.7%). Baked `sweepArena`: `ldr x0, [x19, #8]` and `str x23, [x19, #8]`, no address adds.
+  - Pi suite vs main (#726), 3 fresh boots each, best of 3: geomean -0.2% (total 98.3-100.0 vs 99.3-100.6 s) --
+    neutral. Havlak -3.3%, List -11.3% (placement modes), Json +9.3% and Bounce +6.0% are main's own per-boot spread
+    (Json 7785-8573 ms, Bounce 2732 / 3115 / 3119 within one build).
+
 - **OPT TIER: LOGICAL IMMEDIATES, FUSED ADDRESS COMPARES, BRANCHES INVERTED INTO FALL-THROUGH (2026-12-09).** Three
   codegen gaps read off the sweep loop's disassembly.
   - `A64Enc.logicalImm` (the inverse of DecodeBitMasks) and `logicalImmOp`; `A64Select.LOGI`: AND/OR/XOR with an int
@@ -18,7 +32,9 @@ Newest entries are at the top.
     (`b.eq #8; b #12` -> `b.ne #12`).
   - `make test` 0 failures; OptDiff 0 mismatches, opt instructions executed 96.90 -> 94.71 M (-2.3%; the shapes run
     6.71 -> 6.52 M, -2.8%), code words -0.7%. The baked `sweepArena` loop shows all three. Merged before the Pi
-    measurements (stopped in the first step); the Pi A/B against #725 is still to run.
+    measurements; MEASURED AFTER (2026-12-09), Pi suite vs #725, 3 fresh boots each, best of 3: geomean -3.6% (total
+    98.0-99.5 vs 101.8-102.1 s). Bounce -19.0% (all three runs 2754-2892 ms, #725's best 3402), Json -7.9%, Sieve
+    -6.5%, Havlak -4.1%, List -6.7% (placement modes); Queens +2.5% the only loss.
   - Seen in the same loop, not done: `o.plus(8).loadLong()` is `mov; add; ldr`, not `ldr [x, #8]`; `(st & 1) != 0`
     is `and; cmp; b.eq`, not `tbz`; the back edge still shuffles values through chains of moves.
 
