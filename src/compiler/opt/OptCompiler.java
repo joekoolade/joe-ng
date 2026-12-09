@@ -199,6 +199,14 @@ public final class OptCompiler
         e.relocatable = relocatable;
         e.entryNop = entryNop;
         words = e.emit(base, codeLength);
+        if (words == null && e.tbzFar)
+        {
+            e = new A64Emit(f, syms, sel.nonLeaf);          // a bit test too far for tbz: tst + b.cond instead
+            e.relocatable = relocatable;
+            e.entryNop = entryNop;
+            e.noTbz = true;
+            words = e.emit(base, codeLength);
+        }
         baseRead = e.cbBaseRead();
         if (words == null)
         {

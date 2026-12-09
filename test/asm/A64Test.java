@@ -230,6 +230,11 @@ public final class A64Test
         T.eqWord("TBZ x0,#0,.",0x36000000, A64.tbz(0, 0, 0));
         T.eqWord("TBZ x3,#5,.",0x36280003, A64.tbz(3, 5, 0));
         T.eqWord("TBNZ x0,#40,.",0xB7400000, A64.tbnz(0, 40, 0));
+        // Words from llvm-mc -show-encoding (word offsets: -8 bytes = -2, 64 = 16, 32764 = 8191, imm14's top).
+        T.eqWord("TBZ x3,#0,-8",     0x3607FFC3, A64Enc.tbz(3, 0, -2));
+        T.eqWord("TBNZ x19,#45,+64", 0xB7680213, A64Enc.tbnz(19, 45, 16));
+        T.eqWord("TBZ x0,#31,+32764", 0x36FBFFE0, A64Enc.tbz(0, 31, 8191));
+        T.eqWord("TST x5,#0x100",    0xF27800BF, A64Enc.logicalImmOp(3, 31, 5, A64Enc.logicalImm(0x100L)));
 
         // ---- load/store exclusive (the CAS primitives) ----------------------
         // Pinned bit-for-bit against the ARM ARM because a mis-encoded exclusive corrupts memory INVISIBLY:

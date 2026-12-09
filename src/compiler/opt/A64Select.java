@@ -137,6 +137,8 @@ public final class A64Select
     public static final int ALLOCF = 79;     // defs[0] = a nursery block, or 0: BL the vm/AllocStub entry aux
                                              //   (Symbols.ALLOC_FAST: uses = the size; ALLOC_FAST_ARRAY: the length,
                                              //   the element size) -- no call into Java, no map, a narrow clobber set
+    public static final int TBIT = 83;       // term: test bit aux of uses[0] -- imm 1: to targets[0] if set (tbnz),
+                                             // imm 0: if clear (tbz); else targets[1]
     public static final int LOGI = 82;       // defs[0] = uses[0] AND/ORR/EOR (aux 0/1/2) a logical immediate: imm = the
                                              // N:immr:imms field (A64Enc.logicalImm)
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
@@ -3592,6 +3594,46 @@ public final class A64Select
         return id >= compiler.Intrinsics.UB_EQ && id <= compiler.Intrinsics.UB_SGE ? id : -1;
     }
 
+    /**
+     * {@code (v & 1 << k) != 0} (or {@code == 0}) as the branch's whole test (2026-12-09): an int {@code ifeq}/{@code
+     * ifne} on an int AND, or a fused lcmp of a long AND against 0L under {@code ifeq}/{@code ifne}. Answers
+     * {v's vreg, k, 1 to branch when the bit is SET}, or null. The AND itself is left to DeadCode when nothing else
+     * reads it. The sweep's mark test {@code (st & 1L) != 0L} was {@code and; cmp #0; b.eq}.
+     */
+    private int[] bitTest(Instr x)
+    {
+        if (x.op != Op.IF || x.in.length != 1 || (x.aux2 != 0x99 && x.aux2 != 0x9A))
+        {
+            return null;
+        }
+        Instr a = x.in[0];
+        if (a.op == Op.CMP && a.aux2 == 0x94 && cmpFused[a.id])
+        {
+            Instr z = a.in[1];
+            if (z.op != Op.CONST || z.kind != Kind.J || z.aux != 0L)
+            {
+                return null;
+            }
+            a = a.in[0];
+        }
+        if (a.op != Op.AND || (a.kind != Kind.I && a.kind != Kind.J) || a.forward != null)
+        {
+            return null;
+        }
+        Instr k = a.in[1];
+        if (k.op != Op.CONST || k.kind != a.kind)
+        {
+            return null;
+        }
+        long mask = a.kind == Kind.I ? (k.aux & 0xFFFF_FFFFL) : k.aux;
+        if (Long.bitCount(mask) != 1)
+        {
+            return null;
+        }
+        int bit = Long.numberOfTrailingZeros(mask);
+        return new int[] { v(a.in[0]), bit, x.aux2 == 0x9A ? 1 : 0 };
+    }
+
     /** Per value: an Address/Word {@code plus(k)} whose every use is a {@link #foldsAddr} load or store. */
     private boolean[] addrFolded;
 
@@ -3733,7 +3775,14 @@ public final class A64Select
     {
         int op = x.aux2;
         MInstr m;
-        if (unboxedIf(x))
+        int[] bt = bitTest(x);
+        if (bt != null)
+        {
+            m = emit(TBIT, -1, new int[] { bt[0] }, x);      // (v & 1 << k) != 0: one tbnz, not and; cmp; b.cond
+            m.aux = bt[1];
+            m.imm = bt[2];
+        }
+        else if (unboxedIf(x))
         {
             Instr c = x.in[0];
             m = emit(BCMP, -1, new int[] { v(c.in[0]), v(c.in[1]) }, x);
@@ -3744,6 +3793,13 @@ public final class A64Select
         {
             Instr c = x.in[0];
             Instr rhs = c.in[1];
+            if (rhs.op == Op.CONST && rhs.kind == Kind.J && rhs.aux == 0L && (op == 0x99 || op == 0x9A))
+            {
+                m = emit(op == 0x99 ? CBZ : CBNZ, -1, new int[] { v(c.in[0]) }, x);   // lcmp(v, 0L) ==/!= 0: cbz
+                m.term = true;
+                m.targets = targets(x);
+                return;
+            }
             if (rhs.op == Op.CONST && rhs.kind == Kind.J && rhs.aux >= 0 && rhs.aux < 4096)
             {
                 m = emit(BCMP, -1, new int[] { v(c.in[0]) }, x);   // cmp against the immediate

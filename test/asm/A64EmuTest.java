@@ -79,6 +79,13 @@ public final class A64EmuTest
                              a & 3, 0, 0, 2), (a & 3) == 0 ? 9 : 7);
             check("cbnz", seq(new int[] { A64Enc.cbnz(0, 3), A64Enc.movz(2, 7, 0), A64Enc.ret(),
                                           A64Enc.movz(2, 9, 0) }, a & 3, 0, 0, 2), (a & 3) != 0 ? 9 : 7);
+            int bit = (int) (b & 63);
+            check("tbnz " + bit, seq(new int[] { A64Enc.tbnz(0, bit, 3), A64Enc.movz(2, 7, 0), A64Enc.ret(),
+                                                 A64Enc.movz(2, 9, 0) }, a, 0, 0, 2), ((a >>> bit) & 1) != 0 ? 9 : 7);
+            check("tbz " + bit, seq(new int[] { A64Enc.tbz(0, bit, 3), A64Enc.movz(2, 7, 0), A64Enc.ret(),
+                                                A64Enc.movz(2, 9, 0) }, a, 0, 0, 2), ((a >>> bit) & 1) == 0 ? 9 : 7);
+            check("tst " + bit, seq(new int[] { A64Enc.logicalImmOp(3, 31, 0, A64Enc.logicalImm(1L << bit)),
+                                                A64Enc.cset(2, A64Enc.NE) }, a, 0, 0, 2), ((a >>> bit) & 1));
             check("b", seq(new int[] { A64Enc.b(2), A64Enc.movz(2, 7, 0), A64Enc.movz(2, 9, 0) }, 0, 0, 0, 2), 9);
             memory(a, b);
         }
