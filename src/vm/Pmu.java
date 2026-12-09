@@ -109,8 +109,17 @@ final class Pmu implements Uninterruptible
         }
     }
 
+    /** The same five counts over every arena sweep (cores 1-3), gcpmu=1 (2026-12-08). */
+    static final long[] gcSweepSum = new long[N];
+
     /** Add what the counters moved since {@link #gcBegin}. */
     static void gcEnd()
+    {
+        gcEndTo(gcSum);
+    }
+
+    /** {@link #gcEnd} into {@code sum}. */
+    static void gcEndTo(long[] sum)
     {
         int k = 0;
         while (k < N)
@@ -120,7 +129,7 @@ final class Pmu implements Uninterruptible
             {
                 d = d & 0xFFFF_FFFFL;                          // a 32-bit event counter: modulo 2^32
             }
-            gcSum[k] = gcSum[k] + d;
+            sum[k] = sum[k] + d;
             k += 1;
         }
     }

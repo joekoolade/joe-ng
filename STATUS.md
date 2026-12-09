@@ -4,6 +4,30 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE SWEEP: ONE WALK, RUN-LEVEL BOOKKEEPING, AND LOOP-WEIGHTED SPILLS IN THE OPT TIER'S ALLOCATOR (2026-12-08).**
+  `/gc` now splits the arena sweep per core (clearing its free lists, the walk, bytes spanned, free runs, survivors
+  crossing a 4 KiB window), and `gcpmu=1` counts the arena sweep on its own (`Pmu.gcEndTo`, `gcSweepSum`).
+  - Havlak, 37 full collections, the benchmark's arena: 47 MB spanned and 559 K blocks walked per collection for 55 K
+    survivors in ~113 dead runs. Two walks: `liveEndIn` (only to find the last survivor) 429 ms, the sweep 651 ms.
+    gcpmu: 2.83 G instructions, ~137 per block -- the opt tier kept ~10 loop values in stack slots and copied them
+    through memory on every back edge.
+  - `VMGc.sweepArena` and the new `VMGc.sweepCore0` (out of the collect method): ONE walk -- the dead run still open
+    at the end is the tail above the last survivor and is trimmed, not freed; after a corrupt block the open run is
+    freed and nothing trimmed, as before. A dead block is only stepped over: free-list threading, the crossing-map
+    record (one `crossRecord` over the whole run writes the windows the per-block calls did) and the counts happen
+    when a run closes (`closeArenaRun`, `closeCore0Run`). The loops carry six or seven values. `liveEndOf`/`liveEndIn`
+    are gone. Arena sweep 1,081 -> 497 ms (2.83 -> 1.02 G instructions, the same 1.77 GB spanned).
+  - `LinearScan`: the spill victim is the LIGHTEST interval, each read and write counted 10^loop depth (depth = how
+    many layout back edges span it, one per header, capped at 3), the furthest end only breaking ties -- Poletto and
+    Sarkar's furthest-end rule fell on a loop's bound and cursor, used after the loop. `sweepCore0`'s cursor and run
+    state now sit in registers; core 0 walk 0.71-1.26 s (noisy across boots) -> 0.44 s. BUT `sweepArena` got worse
+    under it (497 -> 697 ms, 1.02 -> 1.47 G instructions): not yet explained.
+  - `AllocTest`'s mutation check: a mutant that divides by a stale zero is a wrong run, not a crash of the test.
+  - Validation: `make test` (OptDiff, AllocTest 400/400 both register files) 0 failures; virt AWFY suite 14/14;
+    Pi Havlak under `gcverify=2` 0 wrong windows, 0 bad fills (all three steps). Pi suite with the allocator change:
+    two fresh boots ran all 14 (101.3, 100.8 s); the THIRD REBOOT NEVER CAME BACK (no ping) -- crash or the WiFi
+    join stall unknown, no serial. No A/B against main was run.
+
 - **THE TRACE: AN EXACT-MARK FAST PATH, AND LCMP+IF FUSED IN THE OPT TIER: HAVLAK -10.8% (2026-12-08).** `/gc` now
   splits the full trace (first drain, JIT maps, code roots, second drain, identity-hash purge, code liveness), counts
   blocks marked, exact marks, nursery edges and conservative blocks, and blocks/bytes scanned by shape; `gcpmu=1`
