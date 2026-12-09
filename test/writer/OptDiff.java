@@ -156,7 +156,7 @@ public final class OptDiff implements OptTier.Diff
             System.err.println("  INLINE TABLE " + key + ": " + inl);
             return;
         }
-        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc), inlinedList(cf, oc));
+        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc), inlinedList(cf, oc), oc.targetGuardsDropped);
         if (rel != null)
         {
             mismatches += 1;
@@ -1154,7 +1154,7 @@ public final class OptDiff implements OptTier.Diff
 
     /** Both tiers must name the same symbols: every relocation kind's keys, as multisets. */
     private static String sameRelocations(CompiledMethod a, CompiledMethod b, java.util.Set<String> inlined,
-                                          java.util.List<String> inlinedSites)
+                                          java.util.List<String> inlinedSites, int guardsDropped)
     {
         String[] kinds = { "calls", "tibs", "types", "interfaces", "statics", "strings", "stringObjs" };
         java.util.List<String> calls = keys(a.relocs(), "calls");
@@ -1207,7 +1207,7 @@ public final class OptDiff implements OptTier.Diff
                 // A64Select tests a final class by its exact Type (no helper call) and drops a checkcast a passing
                 // instanceof proves (no call, no Type load): the opt tier may make FEWER type-check calls and load
                 // FEWER Types than Baseline -- a sub-multiset of them -- but never more and never others.
-                String sub = typeCheckSubset(k, x, y);
+                String sub = typeCheckSubset(k, x, y, guardsDropped);
                 if (sub != null)
                 {
                     return sub;
@@ -1229,12 +1229,29 @@ public final class OptDiff implements OptTier.Diff
     }
 
     /** Calls: equal apart from type-check helpers, which opt may have fewer of. Types: opt's within baseline's. */
-    private static String typeCheckSubset(String k, java.util.List<String> x, java.util.List<String> y)
+    private static String typeCheckSubset(String k, java.util.List<String> x, java.util.List<String> y,
+                                          int guardsDropped)
     {
         java.util.List<String> rest = new java.util.ArrayList<>(x);
         java.util.List<String> opt = new java.util.ArrayList<>(y);
         if (k.equals("calls"))
         {
+            // A dispatch the inliner removed took Baseline's target guard with it (Inliner.dropTargetGuard): exactly
+            // that many ArrayIndexOutOfBoundsException blocks -- allocate, captureTrace, unwind -- are absent
+            for (int g = 0; g < guardsDropped; g++)
+            {
+                String[] three = { "vm/VM.newAioobe()J",
+                                   "vm/VMUnwind.captureTrace(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V",
+                                   "vm/VMUnwind.unwind(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V" };
+                for (String t : three)
+                {
+                    if (!rest.remove(t))
+                    {
+                        return k + " baseline " + x + " opt " + y + " (a dropped target guard without Baseline's " + t
+                               + ")";
+                    }
+                }
+            }
             // A shared throw path stands for Baseline's allocate, captureTrace and unwind at that check
             for (String key : y)
             {

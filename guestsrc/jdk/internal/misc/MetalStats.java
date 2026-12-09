@@ -534,6 +534,13 @@ public final class MetalStats
         }
     }
 
+    /** {@code n} 8-byte words of the JIT code arena from {@code lo} on (none outside it); the words written. */
+    public static int code(long lo, long[] out)
+    {
+        out[0] = lo;
+        return (int) fill0(8, out);
+    }
+
     /** VM native ({@code VMStats.fill}): write group {@code group} into {@code out}; the count, or -1. */
     private static native long fill0(int group, long[] out);
 

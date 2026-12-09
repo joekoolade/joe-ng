@@ -97,6 +97,7 @@ public final class Inliner
                 if (g != null && fits(g, x))
                 {
                     splice(f, blk, i, x, g);
+                    dropTargetGuard(f, x);                   // nothing calls through the dispatch word now
                     if (nDone == done.length)
                     {
                         int[] d = new int[nDone * 2];
@@ -120,6 +121,74 @@ public final class Inliner
             out[k] = done[k];
         }
         return out;
+    }
+
+    /** Target guards dropped because the dispatch they protected was inlined away (cumulative). */
+    public static int targetGuardsDropped;
+
+    /**
+     * {@code call} no longer runs on any arm (spliced, or its slow arm is a deopt TRAP, which re-executes the invoke in
+     * Baseline with Baseline's own guard): its target guard -- the test that the VTARGET/ITARGET word is code, and the
+     * throw block behind it -- protects nothing. The guard's {@code CBZ} becomes a jump to the code after it and the
+     * throw block leaves the layout; DeadCode then drops the word's load and the test. MEASURED why: every inlined
+     * virtual call in Richards' hot methods kept ~10 instructions of it (2026-12-09). Kept when the throw block is not
+     * a single block of its own (a handler-covered throw allocates in line).
+     */
+    private static void dropTargetGuard(MFunc f, MInstr call)
+    {
+        MInstr br = call.targetGuard;
+        call.targetGuard = null;
+        if (br == null || br.targets == null || br.targets.length != 2)
+        {
+            return;
+        }
+        MBlock ok = br.targets[0];
+        MBlock thr = br.targets[1];
+        if (thr.nSuccs != 0 || thr.nPreds != 1)
+        {
+            return;
+        }
+        MBlock from = thr.preds[0];
+        if (from.n == 0 || from.code[from.n - 1] != br)
+        {
+            return;
+        }
+        MInstr j = MInstr.jump(ok);
+        j.bci = br.bci;
+        j.site = br.site;
+        j.siteBci = br.siteBci;
+        from.code[from.n - 1] = j;
+        int w = 0;
+        for (int k = 0; k < from.nSuccs; k++)
+        {
+            if (from.succs[k] != thr)
+            {
+                from.succs[w] = from.succs[k];
+                w += 1;
+            }
+        }
+        for (int k = w; k < from.nSuccs; k++)
+        {
+            from.succs[k] = null;
+        }
+        from.nSuccs = w;
+        thr.nPreds = 0;
+        thr.preds[0] = null;
+        int at = 0;
+        while (at < f.nBlocks && f.blocks[at] != thr)
+        {
+            at += 1;
+        }
+        if (at < f.nBlocks)
+        {
+            for (int k = at; k + 1 < f.nBlocks; k++)
+            {
+                f.blocks[k] = f.blocks[k + 1];
+            }
+            f.nBlocks -= 1;
+            f.blocks[f.nBlocks] = null;
+        }
+        targetGuardsDropped += 1;
     }
 
     private static boolean among(MInstr[] a, int n, MInstr x)
@@ -212,6 +281,7 @@ public final class Inliner
             at(tr, call);
             slow.add(tr);                                    // D2: the failing case deoptimizes
             trapArms += 1;
+            dropTargetGuard(f, call);                        // ... so no arm calls through the dispatch word
         }
         else
         {

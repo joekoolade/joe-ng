@@ -74,6 +74,9 @@ public final class MInstr
      *  registers -- the uses a TRAP in place of the dispatch takes. Null when the method may not trap. */
     public MState callState;
     public int[] stateUses;
+    /** A checked dispatch ({@code CALLR}): the {@code CBZ} of Baseline's target guard on its VTARGET/ITARGET word,
+     *  which {@link Inliner} drops when no arm calls through that word any more; null otherwise. */
+    public MInstr targetGuard;
     /** Linear position, set by {@link Liveness}: uses read at 4*index, clobbers at +1..+2, defs written at +3. */
     public int pos;
 
