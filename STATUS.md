@@ -4,6 +4,24 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT TIER: COPY COALESCING AFTER PHIELIM (2026-12-09).** The last open item from the sweep loop's disassembly:
+  its back edge and both joins shuffled six values through chains of `mov`s, one per phi per predecessor.
+  - `Coalesce.run`, between DeadCode and Constraints: a plain MOVE `d <- s` whose registers do not interfere becomes
+    one register and the move is dropped. Interference is Chaitin's, by dataflow liveness (`Liveness.liveSets`,
+    extracted from the constructor): one defined while the other is live after, except at a move between them -- a
+    loop-carried value and its update do not interfere though their hulls overlap. A matching per round, liveness
+    recomputed, up to 8 rounds. Only same-class, same-GC-type registers with no fixed register, not noSpill and not
+    a spill temporary; the merged hull is the union of two hulls that both contain the move, so pressure cannot rise.
+  - Excluded: the registers read by an instruction that OVERWRITES its uses (BARRIER, COPYW, COPYB). Without that,
+    OptDiff caught `StackTrace.element` leaving the new StackTraceElement's TIB word unwritten; with it, 0 mismatches.
+  - `make test` 0 failures; OptDiff 0 mismatches, opt instructions executed 93.24 -> 85.71 M (-8.1%; shapes run
+    5.95 -> 5.29 M, -11%), code -3.1%. Baked `sweepArena` 322 -> 252 instructions, register moves 46 -> 18.
+  - Pi suite vs main (#728), 3 fresh boots each, best of 3: geomean -0.4% (total 97.8-98.0 vs 96.8-99.6 s) --
+    neutral. Permute -8.5% (every coalescing run 2428-2487 ms beat every main run 2653-2746 ms), Bounce -6.4%,
+    Sieve -5.2%; Json +9.6% is within main's own spread (7780-8818 ms). Removed moves are nearly free on the A72.
+  - Trap recorded: the first A/B compared the change with itself -- `git stash` left the untracked Coalesce.java,
+    main's build failed and its arm rebooted the change's image. Stash with `-u`; check both arms' build ids.
+
 - **OPT TIER: BIT TESTS AS TBZ/TBNZ, LONG TESTS AGAINST ZERO AS CBZ/CBNZ (2026-12-09).** The sweep's mark test
   `(st & 1L) != 0L` was `and; cmp #0; b.eq`, and its `size == 0L` / `runSize != 0L` tests `cmp #0; b.cond`.
   - `A64Select.bitTest` / `TBIT`: an int `ifeq`/`ifne` on an int AND, or a fused lcmp of a long AND against 0L,

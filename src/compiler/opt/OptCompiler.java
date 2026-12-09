@@ -137,6 +137,8 @@ public final class OptCompiler
      */
     /** O2-1: machine instructions {@link DeadCode} dropped in the last generate. */
     public int removed;
+    /** Moves {@link Coalesce} removed. */
+    public int coalesced;
     /** O3-1: where callee bodies come from (null: no inlining), and the Methodref cps the last generate inlined. */
     public CalleeBodies inliner;
     /** Lay throw blocks out of the hot path ({@link ColdLayout}): the board's {@code optcold=1}, off by default -- MEASURED
@@ -187,6 +189,7 @@ public final class OptCompiler
         f.calleeSavedOk = sel.nonLeaf;
         A64Target t = new A64Target();
         removed = DeadCode.run(f, t);
+        coalesced = Coalesce.run(f, t);                     // PhiElim's copies between non-interfering registers
         Constraints.run(f);
         homesShared = LinearScan.run(f, t.regs()).homesShared;
         reused = ReloadReuse.run(f, t.regs(), t);

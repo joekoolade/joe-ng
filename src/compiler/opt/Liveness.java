@@ -46,6 +46,42 @@ public final class Liveness
             }
             blk.to = pos;
         }
+        long[][][] sets = liveSets(f);
+        long[][] liveIn = sets[0];
+        long[][] liveOut = sets[1];
+        for (int b = 0; b < f.nBlocks; b++)
+        {
+            MBlock blk = f.blocks[b];
+            for (int v = 0; v < nv; v++)
+            {
+                if (get(liveIn[b], v))
+                {
+                    extend(v, blk.from, blk.from + 1);
+                }
+                if (get(liveOut[b], v))
+                {
+                    extend(v, blk.to - 1, blk.to);
+                }
+            }
+            for (int i = 0; i < blk.n; i++)
+            {
+                MInstr x = blk.code[i];
+                for (int k = 0; k < x.uses.length; k++)
+                {
+                    extend(x.uses[k], x.pos, x.pos + 1);
+                }
+                for (int k = 0; k < x.defs.length; k++)
+                {
+                    extend(x.defs[k], x.pos + 3, x.pos + 4);
+                }
+            }
+        }
+    }
+
+    /** Per block (layout index), by backward dataflow: {live-in, live-out} bitsets of virtual registers. */
+    static long[][][] liveSets(MFunc f)
+    {
+        int nv = f.nV;
         int words = (nv + 63) / 64;
         long[][] liveIn = Grid.longs(f.nBlocks, words);
         long[][] liveOut = Grid.longs(f.nBlocks, words);
@@ -100,33 +136,7 @@ public final class Liveness
                 }
             }
         }
-        for (int b = 0; b < f.nBlocks; b++)
-        {
-            MBlock blk = f.blocks[b];
-            for (int v = 0; v < nv; v++)
-            {
-                if (get(liveIn[b], v))
-                {
-                    extend(v, blk.from, blk.from + 1);
-                }
-                if (get(liveOut[b], v))
-                {
-                    extend(v, blk.to - 1, blk.to);
-                }
-            }
-            for (int i = 0; i < blk.n; i++)
-            {
-                MInstr x = blk.code[i];
-                for (int k = 0; k < x.uses.length; k++)
-                {
-                    extend(x.uses[k], x.pos, x.pos + 1);
-                }
-                for (int k = 0; k < x.defs.length; k++)
-                {
-                    extend(x.defs[k], x.pos + 3, x.pos + 4);
-                }
-            }
-        }
+        return new long[][][] { liveIn, liveOut };
     }
 
     private void extend(int v, int a, int b)
