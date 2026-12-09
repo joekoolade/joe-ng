@@ -93,6 +93,10 @@ public final class A64Emit
     public int nRanges;
     /** Set when a branch did not reach (the method falls back to Baseline). */
     public boolean failed;
+    /** A tbz/tbnz could not reach its target ({@link #patch}); set {@link #noTbz} on a fresh emitter and retry. */
+    public boolean tbzFar;
+    /** Bit tests as {@code tst} + {@code b.cond} instead of tbz/tbnz. */
+    public boolean noTbz;
 
     public A64Emit(MFunc f, Symbols syms, boolean saveLR)
     {
@@ -1074,6 +1078,28 @@ public final class A64Emit
             cb.emit(op == A64Select.LDRSB ? A64Enc.ldrsb(d, a, 0) : (op == A64Select.LDRH ? A64Enc.ldrh(d, a, 0)
                     : (op == A64Select.LDRSH ? A64Enc.ldrsh(d, a, 0) : A64Enc.ldrsw(d, a, 0))));
         }
+        else if (op == A64Select.TBIT)
+        {
+            boolean set = x.imm != 0L;
+            MBlock to = x.targets[0];
+            MBlock other = x.targets[1];
+            if (to == next && other != next)
+            {
+                set = !set;                                         // as BCMP: fall into the taken side
+                to = other;
+                other = next;
+            }
+            if (noTbz)
+            {
+                cb.emit(A64Enc.logicalImmOp(3, A64Enc.XZR, a, A64Enc.logicalImm(1L << x.aux)));   // tst a, #1 << k
+                fixup(A64Enc.bcond(set ? A64Enc.NE : A64Enc.EQ, 0), to);
+            }
+            else
+            {
+                fixup(set ? A64Enc.tbnz(a, (int) x.aux, 0) : A64Enc.tbz(a, (int) x.aux, 0), to);
+            }
+            jumpTo(other, next);
+        }
         else if (op == A64Select.BCMP)
         {
             cb.emit(x.uses.length == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, (int) x.imm));
@@ -1672,6 +1698,17 @@ public final class A64Emit
             if ((w & 0xFC00_0000) == 0x1400_0000)
             {
                 cb.set(at, A64Enc.b(off));
+            }
+            else if ((w & 0x7E00_0000) == 0x3600_0000)
+            {
+                if (off < -(1 << 13) || off >= (1 << 13))
+                {
+                    failed = true;                                  // past tbz's +-32 KB: the caller emits again
+                    tbzFar = true;                                  //   with noTbz (tst + b.cond, +-1 MB)
+                    return;
+                }
+                int bit = ((w >>> 26) & 0x20) | ((w >>> 19) & 0x1F);
+                cb.set(at, (w & 0x0100_0000) != 0 ? A64Enc.tbnz(w & 0x1F, bit, off) : A64Enc.tbz(w & 0x1F, bit, off));
             }
             else if (off < -(1 << 18) || off >= (1 << 18))
             {

@@ -4,6 +4,22 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT TIER: BIT TESTS AS TBZ/TBNZ, LONG TESTS AGAINST ZERO AS CBZ/CBNZ (2026-12-09).** The sweep's mark test
+  `(st & 1L) != 0L` was `and; cmp #0; b.eq`, and its `size == 0L` / `runSize != 0L` tests `cmp #0; b.cond`.
+  - `A64Select.bitTest` / `TBIT`: an int `ifeq`/`ifne` on an int AND, or a fused lcmp of a long AND against 0L,
+    whose mask is a single bit, branches with one `tbz`/`tbnz` on the AND's input; the AND is left to DeadCode.
+    A fused lcmp against 0L under `ifeq`/`ifne` is `cbz`/`cbnz`.
+  - Range: tbz reaches +-32 KB. `A64Emit.patch` flags one that does not (`tbzFar`) and `OptCompiler` emits the
+    method again with `noTbz` -- `tst` (ANDS xzr, logical immediate) + `b.cond`, +-1 MB -- rather than dropping the
+    method to Baseline. TBIT inverts into fall-through as BCMP does.
+  - Tests: A64Test (tbz/tbnz at imm14's ends, tst; llvm-mc words); A64EmuTest runs tbz, tbnz and tst on random
+    values. `make test` 0 failures; OptDiff 0 mismatches, opt instructions 93.66 -> 93.24 M (-0.45%; shapes
+    6.09 -> 5.95 M, -2.3%). The `noTbz` path, which nothing reaches naturally, forced on for one OptDiff pass: 0
+    mismatches in both runs. Baked `sweepArena`: `cbz x23`, `tbz w0, #0`, `cbnz x21`.
+  - Pi suite vs main (#727), 3 fresh boots each, best of 3: geomean +0.5% (total 97.6-99.9 vs 98.8-99.7 s) --
+    neutral. Bounce +6.1% (2978-3008 vs 2808-2942 ms) is the one possibly real move; Bounce ran 2.7 or 3.1 s per
+    boot within the single #726 build, so it may be placement. Json -2.9%, Havlak -1.3%.
+
 - **OPT TIER: `p.plus(k)` FOLDED INTO THE 64-BIT LOAD OR STORE THROUGH IT (2026-12-09).** The sweep's
   `o.plus(8).loadLong()` was `mov #8; add; ldr`.
   - `A64Select.foldedAddr`: a LOAD64/STORE64 Magic intrinsic whose address is an Address/Word `plus(k)`, k a constant
