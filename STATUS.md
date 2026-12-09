@@ -4,6 +4,26 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **SPILLS WEIGHED PER INSTRUCTION SPANNED: THE ARENA SWEEP REGRESSION UNDONE (2026-12-09).** The previous card's
+  open item -- `sweepArena` 497 -> 697 ms under the loop-weighted spill rule -- explained and fixed.
+  - Cause (disassembly of the baked `sweepArena`, both allocators): raw weight kept the core number `c` and
+    `runStart` in registers (each used only when a run closes, but on several paths of a depth-1 loop) and spilled the
+    short phi temporaries that carry `liveSum` across the two joins -- 2 loads and 2 stores, plus moves, on every DEAD
+    block, the ~90% path. #723's furthest-end rule had spilled `c` and `runStart` instead.
+  - `LinearScan.denser`: weight is compared per instruction spanned (`weight * otherSpan` cross-multiplied), as LLVM
+    normalises spill weights by interval size; `lighter` and `pickVictim` use it, ties still go to the furthest end.
+    The dead-block path now has no stores, only two loads of the loop bound.
+  - Pi, Havlak under `gcpmu=1`, one boot each, normalised (the arena work lands on different cores per boot):
+    arena sweep #723 rule 304 ms/GB (0.621 instr/byte), weight rule 397 (0.839), density 250 (0.509); core 0 walk
+    77.0 / 77.0 / 52.5 ns per block walked. CORRECTION to the previous card: its core 0 "0.44 s" was a lighter boot,
+    not a gain -- per block the weight rule equals the #723 rule.
+  - Pi suite A/B vs main, 3 fresh boots each, best of 3: geomean +0.2% (total 100.9-102.8 vs 101.2-101.5 s) --
+    neutral. List +9.9% (10.5/11.7/11.1 s, its per-boot placement modes), Queens -4.0%, Json -3.6%; Havlak +0.5% (the
+    sweep is ~0.6 s of 21 s). The same session's main vs #723 A/B: main -2.1% (98.9-100.8 vs 102.7-103.4 s), and six
+    soft reboots all came back -- the previous card's lost third reboot did not recur.
+  - Validation: `make test` 0 failures (OptDiff 0 mismatches, AllocTest); all 14 AWFY benchmarks ran on the Pi in
+    every boot of both A/Bs.
+
 - **THE SWEEP: ONE WALK, RUN-LEVEL BOOKKEEPING, AND LOOP-WEIGHTED SPILLS IN THE OPT TIER'S ALLOCATOR (2026-12-08).**
   `/gc` now splits the arena sweep per core (clearing its free lists, the walk, bytes spanned, free runs, survivors
   crossing a 4 KiB window), and `gcpmu=1` counts the arena sweep on its own (`Pmu.gcEndTo`, `gcSweepSum`).

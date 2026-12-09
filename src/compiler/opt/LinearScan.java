@@ -27,8 +27,9 @@ package compiler.opt;
  * loop -- the loop bound, say -- however hot it is inside: the collector's sweep loop kept its cursor and its bound in
  * stack slots while short temporaries held registers. Each value now carries a spill WEIGHT, its reads and writes
  * counted 10^depth (depth: how many loops' back edges span the instruction, capped at 3), as Jikes RVM's and LLVM's
- * allocators weigh by loop nesting; of the current interval and the cheapest victim, the lighter one is spilled, and
- * a tie falls back to the furthest end.
+ * allocators weigh by loop nesting. That weight is compared PER INSTRUCTION SPANNED (see {@link #denser}): of the
+ * current interval and the cheapest victim, the one with the lower density is spilled, and a tie falls back to the
+ * furthest end.
  */
 public final class LinearScan
 {
@@ -299,15 +300,37 @@ public final class LinearScan
     /** True when {@code cur} should be spilled rather than {@code victim}: lighter, or as heavy and ending later. */
     private boolean lighter(int cur, int victim)
     {
-        if (weight[cur] != weight[victim])
+        int d = denser(victim, cur);
+        if (d != 0)
         {
-            return weight[cur] < weight[victim];
+            return d > 0;
         }
         return lv.to[victim] <= lv.to[cur];
     }
 
-    /** An active, spillable interval whose register cur could take: the lightest, ending furthest away among equals;
-     *  -1 if none. */
+    /**
+     * Compares the spill weight per instruction spanned of {@code a} and {@code b}: positive when {@code a} is the
+     * denser. Weight alone keeps a value that spans the loop because it is touched once on each of several cold
+     * paths, and spills a short temporary the hot path writes and reads every iteration -- the sweep's dead-block
+     * path paid two loads and two stores a block for its live-byte sum's phi copies while the core number, used only
+     * when a run closes, held a register (Pi, Havlak, 2026-12-08). Dividing by the span, as LLVM normalises its
+     * spill weights by interval size, ranks that temporary heavy and the core number light.
+     */
+    private int denser(int a, int b)
+    {
+        long spanA = lv.to[a] - lv.from[a] + 1L;
+        long spanB = lv.to[b] - lv.from[b] + 1L;
+        long x = weight[a] * spanB;
+        long y = weight[b] * spanA;
+        if (x == y)
+        {
+            return 0;
+        }
+        return x > y ? 1 : -1;
+    }
+
+    /** An active, spillable interval whose register cur could take: the lightest per instruction spanned, ending
+     *  furthest away among equals; -1 if none. */
     private int pickVictim(int cur, int cls, int[] loc, int[] active, int nActive)
     {
         int best = -1;
@@ -322,7 +345,8 @@ public final class LinearScan
             {
                 continue;
             }
-            if (best < 0 || weight[v] < weight[best] || (weight[v] == weight[best] && lv.to[v] > lv.to[best]))
+            int d = best < 0 ? 0 : denser(v, best);
+            if (best < 0 || d < 0 || (d == 0 && lv.to[v] > lv.to[best]))
             {
                 best = v;
             }
