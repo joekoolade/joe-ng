@@ -2149,10 +2149,10 @@ public final class A64Select
         }
         if (x.aux2 != 0xB7 && syms.isIntrinsicCall(cp))
         {
-            if (cmpFused[x.id])
+            if (cmpFused[x.id] || addrFolded[x.id])
             {
-                return;                                      // every use is a fused branch (unboxedIf)
-            }
+                return;                                      // every use is a fused branch (unboxedIf) or folded
+            }                                                //   into a load's or store's offset (foldedAddr)
             MBlock fromBlk = cur;
             int from = cur.n;
             intrinsic(x, d, syms.intrinsicId(cp));
@@ -2725,6 +2725,23 @@ public final class A64Select
      *  first. */
     private void intrinsic(Instr x, int d, int id)
     {
+        if ((id == compiler.Intrinsics.LOAD64 || id == compiler.Intrinsics.STORE64) && x.in.length >= 1
+            && foldedAddr(x.in[0]) >= 0)
+        {
+            Instr p = x.in[0];                               // the load or store addresses [base, #k] itself
+            int base = v(p.in[0]);
+            int off = foldedAddr(p);
+            if (id == compiler.Intrinsics.LOAD64)
+            {
+                MInstr m = emit(LDRX, d, new int[] { base }, x);
+                m.imm = off;
+            }
+            else
+            {
+                store(STRX, base, v(x.in[1]), off, false, x);
+            }
+            return;
+        }
         int a = x.in.length > 0 ? v(x.in[0]) : -1;
         int b = x.in.length > 1 ? v(x.in[1]) : -1;
         if (id == compiler.Intrinsics.COPY_WORDS)
@@ -2773,6 +2790,11 @@ public final class A64Select
             c.imm = id == compiler.Intrinsics.UB_IS_MAX ? -1L : Long.MAX_VALUE;
             MInstr m = emit(CSET, d, new int[] { a, k }, x);
             m.aux = 0;
+        }
+        else if ((id == compiler.Intrinsics.UB_ADD || id == compiler.Intrinsics.UB_SUB) && addImm(x.in[1]))
+        {
+            MInstr m = emit(ADDI, d, new int[] { a }, x);    // o.plus(8): add #8, not mov + add
+            m.imm = id == compiler.Intrinsics.UB_ADD ? x.in[1].aux : -x.in[1].aux;
         }
         else if (id >= compiler.Intrinsics.UB_ADD && id <= compiler.Intrinsics.UB_ASR && id != compiler.Intrinsics.UB_NOT)
         {
@@ -3570,6 +3592,64 @@ public final class A64Select
         return id >= compiler.Intrinsics.UB_EQ && id <= compiler.Intrinsics.UB_SGE ? id : -1;
     }
 
+    /** Per value: an Address/Word {@code plus(k)} whose every use is a {@link #foldsAddr} load or store. */
+    private boolean[] addrFolded;
+
+    /**
+     * How often {@code p} appears in intrinsic {@code x}'s own frame state (its operand stack holds its arguments).
+     * Nothing reads an intrinsic's state -- {@link #call} returns before the deopt countdown and the speculation
+     * state -- so those are not uses that need {@code p} computed.
+     */
+    private static int inOwnState(Instr x, Instr p)
+    {
+        int k = 0;
+        if (x.state != null)
+        {
+            for (Instr in : x.state.locals)
+            {
+                k += in == p ? 1 : 0;
+            }
+            for (Instr in : x.state.stack)
+            {
+                k += in == p ? 1 : 0;
+            }
+        }
+        return k;
+    }
+
+    /** A 64-bit Magic load or store whose address is a {@link #foldedAddr} plus. */
+    private boolean foldsAddr(Instr x)
+    {
+        if (x.op != Op.INVOKE || x.aux2 == 0xB7 || x.aux2 == 0xBA || x.in == null || x.in.length < 1
+            || !syms.isIntrinsicCall((int) x.aux))
+        {
+            return false;
+        }
+        int id = syms.intrinsicId((int) x.aux);
+        return (id == compiler.Intrinsics.LOAD64 || id == compiler.Intrinsics.STORE64) && foldedAddr(x.in[0]) >= 0;
+    }
+
+    /**
+     * The offset k when {@code p} is {@code base.plus(k)} with k a constant multiple of 8 in [0, 32760] -- the
+     * unsigned scaled offset of a 64-bit LDR/STR -- else -1 (2026-12-09). The sweep's {@code o.plus(8).loadLong()}
+     * was {@code mov #8; add; ldr}; folded it is one {@code ldr [o, #8]}.
+     */
+    private int foldedAddr(Instr p)
+    {
+        if (p == null || p.forward != null || p.op != Op.INVOKE || p.aux2 == 0xB7 || p.aux2 == 0xBA || p.in == null
+            || p.in.length != 2 || !syms.isIntrinsicCall((int) p.aux)
+            || syms.intrinsicId((int) p.aux) != compiler.Intrinsics.UB_ADD)
+        {
+            return -1;
+        }
+        Instr k = p.in[1];
+        if (k.op != Op.CONST || (k.kind != Kind.I && k.kind != Kind.J) || k.aux < 0 || k.aux > 32760 || (k.aux & 7) != 0)
+        {
+            return -1;
+        }
+        return (int) k.aux;
+    }
+
     /** Per value: an lcmp whose every use -- operands, phis and deopt frame states alike -- is a {@link #fusedIf}, so
      *  it needs no register of its own. */
     private boolean[] cmpFused;
@@ -3579,6 +3659,7 @@ public final class A64Select
         int n = g.instrCount();
         int[] uses = new int[n];
         int[] fused = new int[n];
+        int[] folded = new int[n];
         for (int b = 0; b < g.nBlocks; b++)
         {
             Block blk = g.blocks[b];
@@ -3594,12 +3675,18 @@ public final class A64Select
                 {
                     fused[x.in[0].id] += 1;
                 }
+                if (foldsAddr(x))
+                {
+                    folded[x.in[0].id] += 1 + inOwnState(x, x.in[0]);
+                }
             }
         }
         cmpFused = new boolean[n];
+        addrFolded = new boolean[n];
         for (int i = 0; i < n; i++)
         {
             cmpFused[i] = fused[i] > 0 && fused[i] == uses[i];
+            addrFolded[i] = folded[i] > 0 && folded[i] == uses[i];
         }
     }
 
