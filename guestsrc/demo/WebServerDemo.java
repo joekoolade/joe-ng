@@ -170,7 +170,9 @@ public class WebServerDemo
     /**
      * The board profiler (vm.Prof), as plain text for scripts/piprof.sh: {@code /prof?start[&n=<per core>]},
      * {@code /prof?stop}, {@code /prof} (status), {@code /prof/samples?from=<i>} (up to 16384 samples, one
-     * {@code core pc lr sp-word} line each, hex) and {@code /prof/codemap} (vm.CodeMap's lines).
+     * {@code core pc lr sp-word} line each, hex), {@code /prof/codemap} (vm.CodeMap's lines) and
+     * {@code /prof/code?lo=<hex>&hi=<hex>} (the JIT code arena's 32-bit instruction words in [lo, hi), hex, one a
+     * line, to disassemble a body the code map names).
      */
     static void profile(Http.Request req, OutputStream out) throws IOException
     {
@@ -178,6 +180,41 @@ public class WebServerDemo
         if (req.path.equals("/prof/codemap"))
         {
             Http.respond(out, "200 OK", "text/plain; charset=utf-8", MetalStats.codeMap());
+            return;
+        }
+        if (req.path.equals("/prof/code"))
+        {
+            long lo = 0L;
+            long hi = 0L;
+            for (String part : q.split("&"))
+            {
+                if (part.startsWith("lo="))
+                {
+                    lo = Long.parseLong(part.substring(3), 16);
+                }
+                else if (part.startsWith("hi="))
+                {
+                    hi = Long.parseLong(part.substring(3), 16);
+                }
+            }
+            lo = lo & ~7L;
+            int words = (int) Math.min(Math.max(hi - lo, 0L) / 4L + 2L, 65536L);
+            long[] w = new long[(words + 1) / 2];
+            int n = MetalStats.code(lo, w);
+            StringBuilder sb = new StringBuilder(n * 18);
+            for (int i = 0; i < n; i++)
+            {
+                for (int h = 0; h < 2; h++)
+                {
+                    long a = lo + (long) i * 8L + (long) h * 4L;
+                    if (a < hi)
+                    {
+                        sb.append(Long.toHexString(a)).append(' ')
+                          .append(Long.toHexString((w[i] >>> (h * 32)) & 0xFFFFFFFFL)).append('\n');
+                    }
+                }
+            }
+            Http.respond(out, "200 OK", "text/plain; charset=utf-8", sb.toString().getBytes(StandardCharsets.UTF_8));
             return;
         }
         if (req.path.equals("/prof/samples"))

@@ -160,6 +160,8 @@ public final class OptCompiler
     /** O5-2 D2: start the body with a NOP that making it not entrant rewrites (the board, with guard traps on). */
     public boolean entryNop;
     public boolean baseRead;
+    /** Dispatch target guards the last generate's inlining dropped with their calls ({@link Inliner}). */
+    public int targetGuardsDropped;
     /** O2-1: reloads {@link ReloadReuse} turned into moves or dropped. */
     public int reused;
     /** O2-2: spilled values whose slot is their home. */
@@ -175,7 +177,9 @@ public final class OptCompiler
             backReason = sel.reason;
             return REJECTED;
         }
+        int guards0 = Inliner.targetGuardsDropped;
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
+        targetGuardsDropped = Inliner.targetGuardsDropped - guards0;
         if (coldLayout)
         {
             ColdLayout.run(f);                           // throw blocks out of the hot path's cache lines

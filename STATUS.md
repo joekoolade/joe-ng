@@ -4,6 +4,27 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **OPT TIER: AN INLINED DISPATCH TAKES ITS TARGET GUARD WITH IT: RICHARDS -10.1% (2026-12-09).** A Pi profile of
+  Richards (core 1: 25.5 G instructions in 11.4 s, IPC 1.49, all opt-compiled JIT code; `runTask` and `schedule`
+  about half) and the board's own code for `runTask` showed, ahead of every inlined virtual call, Baseline's
+  dispatch target guard on a vtable word nothing called through any more: `ldr` TIB, `ldr` slot, `and #3`,
+  `mov #24`/`lsr`, `mov #6`/`cmp`/`cset`/`orr`, `cbz` -- ten instructions, then the patch point's `nop`.
+  - `A64Select.dispatchChecked` records its guard's `CBZ` on the `CALLR` (`MInstr.targetGuard`).
+    `Inliner.dropTargetGuard`, when the call is spliced away or its slow arm is a deopt TRAP (which re-executes the
+    invoke in Baseline, guard and all): the `CBZ` becomes a jump and its throw block leaves the layout. VTARGET and
+    ITARGET are `pure` now, so DeadCode drops the word's load and the test. A guard whose slow arm is still the
+    dispatch keeps it; so does one whose throw block is not a lone block.
+  - OptDiff: opt may lack exactly `OptCompiler.targetGuardsDropped` AIOOBE blocks (newAioobe, captureTrace,
+    unwind) per compile, no more. `make test` 0 failures; OptDiff 0 mismatches both modes; checks-mode code words
+    1,071,697 -> 1,062,046 (-0.9%).
+  - New tool: `/prof/code?lo=<hex>&hi=<hex>` (VMStats group 8, the JIT code arena only) serves a body's words, so
+    a `/prof/codemap` line disassembles on the host with llvm-mc.
+  - Pi suite vs the coalescing build, 3 fresh boots each, best of 3: geomean -2.4% (total 94.3-97.0 vs 97.8-98.0 s).
+    Richards -10.1% (every run 10354-10689 ms beat every base run 11513-11602 ms), Havlak -3.2% (all three),
+    Sieve -3.5%, List -3.1% (placement modes), Queens -2.9%, Storage -2.7%; nothing slower beyond 0.0%.
+  - Seen in the same body, not done: a null check of `this` before each inlined call (`cbz x19`), `mov #0` + `str`
+    where `str xzr` serves, deopt-trap blocks laid inline with a `b` over them.
+
 - **OPT TIER: COPY COALESCING AFTER PHIELIM (2026-12-09).** The last open item from the sweep loop's disassembly:
   its back edge and both joins shuffled six values through chains of `mov`s, one per phi per predecessor.
   - `Coalesce.run`, between DeadCode and Constraints: a plain MOVE `d <- s` whose registers do not interfere becomes

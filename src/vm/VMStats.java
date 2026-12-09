@@ -48,6 +48,10 @@ public final class VMStats
     /** The JIT code map's text ({@link CodeMap#read}), from byte arr[0] on, 8 bytes to an element; the bytes
      *  written. */
     static final int GROUP_CODEMAP = 7;
+    /** The JIT code arena's words: in, {lo}; out, the 8-byte words from lo on, as many as fit and none past
+     *  {@link Heap#CODE_LIMIT} (lo outside [CODE_BASE, CODE_LIMIT) answers 0) -- to disassemble a body the code
+     *  map names on the host. */
+    static final int GROUP_CODE = 8;
     /** Group 100 + t: task t's row of the scheduler's table. */
     static final int GROUP_TASK = 100;
 
@@ -122,6 +126,10 @@ public final class VMStats
         {
             return codeMap(arr, len);
         }
+        if (g == GROUP_CODE)
+        {
+            return code(arr, len);
+        }
         if (g >= GROUP_TASK)
         {
             return task(g - GROUP_TASK, arr, len);
@@ -178,6 +186,21 @@ public final class VMStats
     private static long codeMap(long arr, long len)
     {
         return CodeMap.read(get(arr, len, 0), arr, len * 8L);
+    }
+
+    private static long code(long arr, long len)
+    {
+        long lo = get(arr, len, 0) & ~7L;
+        if (lo < Heap.CODE_BASE || lo >= Heap.CODE_LIMIT)
+        {
+            return 0L;
+        }
+        int i = 0;
+        while ((long) i < len && lo + (long) i * 8L < Heap.CODE_LIMIT)
+        {
+            i = put(arr, len, i, Address.fromLong(lo + (long) i * 8L).loadLong());
+        }
+        return (long) i;
     }
 
     /** Store {@code v} at index {@code i} if the array has room; answer i + 1. */

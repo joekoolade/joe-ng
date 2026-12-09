@@ -2423,6 +2423,7 @@ public final class A64Select
         }
         m.aux = cp;
         m.clobbers = callerSaved();
+        m.targetGuard = br;                                  // Inliner drops it when the call is inlined away
     }
 
     private void callInstr(int mop, int d, int[] args, int aux, long imm, Instr x)
@@ -2587,7 +2588,8 @@ public final class A64Select
         }
         return op == MInstr.MOVE || op == LIMM || (op >= ADD && op <= ADDLSL) || op == LDRSB || op == LDRH
                || op == LDRSH || op == LDRSW || op == LDRB || op == CSET || op == UBNOT || op == SMULH
-               || op == UMULH || op == FPOP || op == FSQRT || op == HLOAD || op == LOGI;
+               || op == UMULH || op == FPOP || op == FSQRT || op == HLOAD || op == LOGI
+               || op == VTARGET || op == ITARGET;               // a dispatch target no call or guard reads
     }
 
     /** The no-operand instructions FENCE carries, as Baseline's lowerIntrinsic emits them (-1: not one). */
