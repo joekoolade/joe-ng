@@ -4,11 +4,21 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **WRITE BARRIER TESTS THE BIT BEFORE THE ATOMIC; NO NULL CHECK OF `this`; ARP BEFORE A LEASE (2026-12-09).**
+- **WRITE BARRIER PRE-TEST REVERTED: IT MEASURED NO GAIN (2026-12-10).** #731's barrier change (`ldr`/`and`/`cbnz`
+  ahead of the `ldxr`, skipping the atomic and the summary byte when the log bit is already set) is backed out;
+  the two other changes of #731 stay. A Pi run splitting the two (3 fresh boots each, best of 3):
+  - `this` alone vs main's code: geomean **-3.0%** -- Richards -16.3%, Json -14.8%, Towers -8.6%; Sieve +9.2%.
+  - Adding the barrier pre-test to it: geomean **+1.1%** -- DeltaBlue +7.8% (this arm spread 3865-4313 ms), Json
+    +3.5%, Towers +2.2%, Richards +2.1%; Sieve -8.5%, Permute -4.1%; List +16.2% is placement modes. About 0%
+    without List. So #731's Richards and Json gains were the `this` change, not the barrier: an uncontended
+    `ldxr`/`stxr` on the A72 is cheap, and each minor collection clears the bits the test would find. The pre-test
+    cost +3 words per barrier (opt code +1.2%) for nothing measurable.
+
+- **NO NULL CHECK OF `this`; ARP BEFORE A LEASE; (WRITE BARRIER PRE-TEST, since reverted) (2026-12-09).**
   Read off the board's code for Richards' `Scheduler.schedule` and `runTask` with `/prof/code`.
-  - **Barrier** (`Baseline.emitWriteBarrier`, both tiers): every reference store into a mature object ran the
-    `ldxr`/`orr`/`stxr` loop and the summary-byte store even when the object was already logged -- Richards'
-    scheduler and task blocks, on every store. Now `ldr` + `and` + `cbnz` skip both when the bit is set: a plain load
+  - **Barrier -- REVERTED 2026-12-10, see above** (`Baseline.emitWriteBarrier`, both tiers): every reference
+    store into a mature object ran the `ldxr`/`orr`/`stxr` loop and the summary-byte store even when the object was
+    already logged -- Richards' scheduler and task blocks, on every store. Now `ldr` + `and` + `cbnz` skip both when the bit is set: a plain load
     ahead of the `ldxr`, so no bail path leaves the monitor armed, and a set bit always has its summary byte dirty
     (the collector cleans a window only when it keeps no bit there). +3 words per barrier: opt code +1.2%.
   - **`this`** (`A64Select.nullCheck`): an instance method's receiver (PARAM 0) is never null, so the opt tier no
@@ -20,7 +30,8 @@ Newest entries are at the top.
     returns until `ourIp` is set, as `Tcp` and `NetStats` already did.
   - `make test` 0 failures; OptDiff 0 mismatches both modes; virt 19/19 GC and exception probes in each of
     default, `gcnursery=2` (verify) and `--opt all`.
-  - Pi suite vs main's code (3 fresh boots each, best of 3): geomean -2.0% (total 92.7-93.9 vs 94.3-97.0 s).
+  - Pi suite vs main's code, barrier and `this` together (3 fresh boots each, best of 3): geomean -2.0%
+    (total 92.7-93.9 vs 94.3-97.0 s).
     Richards -14.5% and Json -11.8% (every run better), Towers -6.6%, Permute -4.6%, Queens -4.2%, Havlak -2.7%;
     List +17.9% is placement modes (main's best 8880 ms against its other 10.3 s), DeltaBlue +4.1% (4167-4430 vs
     4002-4212 ms) possibly real.
