@@ -162,6 +162,8 @@ public final class OptCompiler
     public boolean baseRead;
     /** Dispatch target guards the last generate's inlining dropped with their calls ({@link Inliner}). */
     public int targetGuardsDropped;
+    /** Null checks of a receiver `this` the last generate left out, inlined bodies included ({@link A64Select}). */
+    public int thisChecksSkipped;
     /** O2-1: reloads {@link ReloadReuse} turned into moves or dropped. */
     public int reused;
     /** O2-2: spilled values whose slot is their home. */
@@ -169,6 +171,7 @@ public final class OptCompiler
 
     public int generateA64(Symbols syms, boolean uninterruptible, long base, int codeLength)
     {
+        int this0 = A64Select.thisChecksSkipped;
         A64Select sel = new A64Select(graph, syms, uninterruptible);
         MFunc f = sel.select();
         trapsDropped = sel.trapsDropped;
@@ -180,6 +183,7 @@ public final class OptCompiler
         int guards0 = Inliner.targetGuardsDropped;
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
         targetGuardsDropped = Inliner.targetGuardsDropped - guards0;
+        thisChecksSkipped = A64Select.thisChecksSkipped - this0;
         if (coldLayout)
         {
             ColdLayout.run(f);                           // throw blocks out of the hot path's cache lines

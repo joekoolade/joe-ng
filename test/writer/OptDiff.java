@@ -156,7 +156,8 @@ public final class OptDiff implements OptTier.Diff
             System.err.println("  INLINE TABLE " + key + ": " + inl);
             return;
         }
-        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc), inlinedList(cf, oc), oc.targetGuardsDropped);
+        String rel = sameRelocations(baseline, opt, inlinedKeys(cf, oc), inlinedList(cf, oc), oc.targetGuardsDropped,
+                                    oc.thisChecksSkipped);
         if (rel != null)
         {
             mismatches += 1;
@@ -1154,7 +1155,7 @@ public final class OptDiff implements OptTier.Diff
 
     /** Both tiers must name the same symbols: every relocation kind's keys, as multisets. */
     private static String sameRelocations(CompiledMethod a, CompiledMethod b, java.util.Set<String> inlined,
-                                          java.util.List<String> inlinedSites, int guardsDropped)
+                                          java.util.List<String> inlinedSites, int guardsDropped, int thisSkipped)
     {
         String[] kinds = { "calls", "tibs", "types", "interfaces", "statics", "strings", "stringObjs" };
         java.util.List<String> calls = keys(a.relocs(), "calls");
@@ -1207,7 +1208,7 @@ public final class OptDiff implements OptTier.Diff
                 // A64Select tests a final class by its exact Type (no helper call) and drops a checkcast a passing
                 // instanceof proves (no call, no Type load): the opt tier may make FEWER type-check calls and load
                 // FEWER Types than Baseline -- a sub-multiset of them -- but never more and never others.
-                String sub = typeCheckSubset(k, x, y, guardsDropped);
+                String sub = typeCheckSubset(k, x, y, guardsDropped, thisSkipped);
                 if (sub != null)
                 {
                     return sub;
@@ -1230,7 +1231,7 @@ public final class OptDiff implements OptTier.Diff
 
     /** Calls: equal apart from type-check helpers, which opt may have fewer of. Types: opt's within baseline's. */
     private static String typeCheckSubset(String k, java.util.List<String> x, java.util.List<String> y,
-                                          int guardsDropped)
+                                          int guardsDropped, int thisSkipped)
     {
         java.util.List<String> rest = new java.util.ArrayList<>(x);
         java.util.List<String> opt = new java.util.ArrayList<>(y);
@@ -1279,6 +1280,17 @@ public final class OptDiff implements OptTier.Diff
             if (!present)
             {
                 return k + " baseline " + x + " opt " + y + " (opt has " + key + " beyond baseline)";
+            }
+        }
+        // A null check of `this` the opt tier leaves out (A64Select.nullCheck) drops Baseline's NullPointerException
+        // block -- allocate, captureTrace, unwind -- after the shared throw paths have taken theirs: at most that many
+        if (k.equals("calls"))
+        {
+            for (int g = 0; g < thisSkipped && rest.contains("vm/VM.newNpe()J"); g++)
+            {
+                rest.remove("vm/VM.newNpe()J");
+                rest.remove("vm/VMUnwind.captureTrace(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V");
+                rest.remove("vm/VMUnwind.unwind(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V");
             }
         }
         // A dropped cast also drops its ClassCastException block: per missing newCce, one captureTrace and one unwind
