@@ -110,6 +110,10 @@ public final class Ip
      */
     public static void answerArp(Address eth)
     {
+        if (ourIp.isZero())
+        {
+            return;                                      // no lease yet: nothing to answer for (a receive loop runs
+        }                                                //   before DHCP -- Tcp.accept at boot -- and read address 0)
         Address arp = eth.plus(14);
         if ((((arp.plus(6).loadUnsignedByte() & 0xFF) << 8) | (arp.plus(7).loadUnsignedByte() & 0xFF)) != 1)
         {
