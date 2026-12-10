@@ -1995,7 +1995,7 @@ public final class Baseline
      * call, so nothing is spilled:
      * <pre>
      *   cbz  v, done                      a null store
-     *   lsr  x16, v, #20 ; cmp x16, #BASE>>20 ; b.lo done      an image object: never young
+     *   lsr  x16, v, #21 ; cmp x16, #NURSERY_BASE>>21 ; b.lo done      an image or mature value: not young
      *   lsr  x16, o, #21 ; cmp x16, #SPAN>>21 ; b.hs done      no bit (never an object today)
      *   movz x17, #LOG_BITMAP>>16, lsl #16
      *   lsr  x16, o, #9 ; add x17, x17, x16, lsl #3 ; ldr x16, [x17]      the bitmap word
@@ -2055,9 +2055,12 @@ public final class Baseline
         {
             return;
         }
+        // Only an old->young edge is logged: a value below the nurseries -- the image or the mature heap -- skips
+        // the barrier, as does a holder that is young itself. MEASURED why (Pi, AWFY Havlak, 2026-12-10): the
+        // remembered set scanned 1.36 M logged objects per run, 2.87 s, when the test was "value in the image".
         int s1 = cb.emit(A64Enc.cbz(val, 0));
-        cb.emit(A64Enc.lsrImm(SCRATCH, val, 20));
-        cb.emit(A64Enc.cmpImm(SCRATCH, (int) (HEAP_BASE >> 20)));
+        cb.emit(A64Enc.lsrImm(SCRATCH, val, 21));
+        cb.emit(A64Enc.cmpImm(SCRATCH, (int) (Symbols.NURSERY_BASE >> 21)));
         int s2 = cb.emit(A64Enc.bcond(COND_LO, 0));
         cb.emit(A64Enc.lsrImm(SCRATCH, obj, 21));
         cb.emit(A64Enc.cmpImm(SCRATCH, (int) (Symbols.LOG_SPAN >> 21)));
@@ -2090,7 +2093,6 @@ public final class Baseline
         cb.set(s3, A64Enc.bcond(COND_HS, done - s3));
     }
 
-    private static final long HEAP_BASE = 0x0600_0000L;   // vm.Heap.BASE (the compiler cannot see vm)
     /** LOG_SUMMARY - LOG_BITMAP/512: one movz (a multiple of 64 KiB), checked where the class loads. */
     private static final long SUMMARY_BIAS = Symbols.LOG_SUMMARY - (Symbols.LOG_BITMAP >> 9);
     /** ... and LOG_SUMMARY - SLOT_BITMAP/512, for the aastore barrier into the slot log (S7-4d'). */
@@ -2104,6 +2106,10 @@ public final class Baseline
         if ((SLOT_SUMMARY_BIAS & 0xFFFFL) != 0L || SLOT_SUMMARY_BIAS <= 0L || (SLOT_SUMMARY_BIAS >> 32) != 0L)
         {
             throw new IllegalStateException("LOG_SUMMARY - SLOT_BITMAP/512 must be a 64 KiB multiple below 4 GiB");
+        }
+        if ((Symbols.NURSERY_BASE & 0x1F_FFFFL) != 0L || (Symbols.NURSERY_BASE >> 21) > 0xFFFL)
+        {
+            throw new IllegalStateException("NURSERY_BASE must be a 2 MiB multiple whose >> 21 fits a cmp immediate");
         }
         if ((Symbols.SLOT_BITMAP & 0xFFFFL) != 0L || (Symbols.SLOT_BITMAP >> 32) != 0L)
         {

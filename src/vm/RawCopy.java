@@ -31,6 +31,9 @@ final class RawCopy implements Uninterruptible
     {
     }
 
+    static long logArraycopy;          // 2026-12-10 census: reference copies that logged the destination whole
+    static long logArraycopySlots;     // ... the slots they copied
+
     /**
      * Copy {@code n} bytes from {@code src}+{@code srcOff} to {@code dst}+{@code dstOff} (byte offsets from each
      * array's start), overlap-safe like {@code memmove}, a whole element of {@code es} bytes at a time where it is a
@@ -62,6 +65,8 @@ final class RawCopy implements Uninterruptible
         if (refs)
         {
             WriteBarrier.log(dst.toLong());             // references stored raw: log the destination (S7-2)
+            logArraycopy = logArraycopy + 1L;
+            logArraycopySlots = logArraycopySlots + (n >> 3);
         }
     }
 

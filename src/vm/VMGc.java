@@ -677,6 +677,26 @@ final class VMGc implements Uninterruptible
 
     /** Cores scheduling from the shared run queue that have not parked for THIS collection -- compared
      *  against the generation, so a core parked for an earlier one does not count. */
+    /** Cores this collection's stop-the-world parked: the parallel drain's other workers (Nursery.drainAll). */
+    static int parkedCores()
+    {
+        if (coreSched == null || gcParked == null)
+        {
+            return 0;
+        }
+        int n = 0;
+        int c = 0;
+        while (c < 4)
+        {
+            if (c != gcCore && coreSched[c] != 0 && gcParked[c] == gcGen)
+            {
+                n += 1;
+            }
+            c += 1;
+        }
+        return n;
+    }
+
     private static int unparked()
     {
         int n = 0;

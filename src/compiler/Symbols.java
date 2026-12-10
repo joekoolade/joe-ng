@@ -211,6 +211,13 @@ public interface Symbols
      */
     long SLOT_BITMAP = 0x2200_0000L;
 
+    /**
+     * The nurseries' base ({@code vm.Nursery.BASE}): everything young lies at or above it, and nothing mature or in
+     * the image does. The write barrier logs a store only when the VALUE is at or above it -- an old->young edge, the
+     * only kind a minor collection needs -- so a 2 MiB multiple, tested with one {@code lsr}/{@code cmp}.
+     */
+    long NURSERY_BASE = 0x1E80_0000L;
+
     /** Whether Baseline emits the write barrier after reference stores (frames/GC arc S7-2). */
     boolean WRITE_BARRIER = true;
 

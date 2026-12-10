@@ -55,9 +55,39 @@ public final class BootImageWriter
         writeImage(path, code.toBytes());
     }
 
+    /**
+     * The write barrier logs a store only when its VALUE is at or above {@code Symbols.NURSERY_BASE}, and only into
+     * a holder below {@code Symbols.LOG_SPAN} (Baseline.emitWriteBarrier). Both tests are address compares, so they
+     * hold only while the memory map does: every mature region -- the image, core 0's arena and large region, cores
+     * 1-3's arena slots -- must end at or below LOG_SPAN, and LOG_SPAN at or below the nurseries. A mature region
+     * moved above NURSERY_BASE would have its stores of young values treated as young holders and skipped: an
+     * old->young edge no remembered set sees, a silent stale reference. Refuse the build instead.
+     */
+    static void checkNurseryLayout()
+    {
+        long matureTop = vm.Heap.LARGE_LIMIT + 3L * vm.Heap.ARENA_SLOT;      // cores 1-3's slots, the highest
+        long[] ends = {IMAGE_CEILING, vm.Heap.CODE_LIMIT, vm.Heap.LARGE_LIMIT, matureTop};
+        for (long e : ends)
+        {
+            if (e > compiler.Symbols.LOG_SPAN)
+            {
+                throw new IllegalStateException(String.format(
+                        "a mature region ends at 0x%X, above Symbols.LOG_SPAN 0x%X: the barrier would not log it",
+                        e, compiler.Symbols.LOG_SPAN));
+            }
+        }
+        if (compiler.Symbols.LOG_SPAN > compiler.Symbols.NURSERY_BASE)
+        {
+            throw new IllegalStateException(String.format(
+                    "Symbols.LOG_SPAN 0x%X is above NURSERY_BASE 0x%X: a young holder would be logged as mature",
+                    compiler.Symbols.LOG_SPAN, compiler.Symbols.NURSERY_BASE));
+        }
+    }
+
     /** Write {@code bytes} -- this image's words, possibly stamped and with a trailer -- to {@code path}. */
     public void writeImage(Path path, byte[] bytes) throws IOException
     {
+        checkNurseryLayout();
         long end = code.base() + bytes.length;
         if (end > IMAGE_CEILING)
         {
