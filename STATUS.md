@@ -4,6 +4,43 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **PARALLEL MINOR COLLECTION BEHIND `gcpar=1`, OFF BY DEFAULT (2026-12-10).** The cores parked in
+  `VMScheduler.gcPark` during a collection now help copy survivors; they used to spin. What HotSpot's Parallel and
+  G1 young collections do, in outline.
+  - **Forwarding is one word.** The status word of a copied block becomes `copy | FWD` (it was: address in the TIB
+    word, then FWD in status -- two stores another core may see out of order). Serial mode also keeps the size in
+    the dead TIB word, because VERIFY's `checkStatic` -> `blockOf` walks forwarded blocks after the drain.
+    Parallel mode copies into the worker's own promotion buffer, then claims with one compare-and-swap
+    (`Nursery.claim`); the loser un-bumps its carve and uses the winner's copy.
+  - **Per-worker state** (buffer, worklist, counters) is a raw context block passed down the hot path
+    (`Nursery.CTX`, four of them; `LSTACK` 4 x 256 KiB worklists). The collector's `WORK` stack is the shared pool
+    under `PAR_LOCK`: a worker takes a share, gives half back when another idles, and the drain ends when all are
+    idle with the pool empty.
+  - **The remembered-set pass only queues** logged objects and slots when the drain will be parallel (slot entries
+    tagged bit 0); reference arrays of 512 slots or more are split into 256-slot chunks (tag bit 1). VERIFY
+    (`gcnursery=2`) and census phases stay serial.
+  - **Pi, AWFY Havlak:** 19.5 -> 16.3-16.6 s (**-16%**); minor phases 6.56 -> 4.56 s, 1.4x on four cores.
+    - **It is memory-bound, not imbalanced.** Workers were busy 16.2 s summed and idle 0.05 s. `gcpmu=1`: serial
+      16.2 G instructions (544 per object copied), IPC 1.37, 101 M L2 refills; a parallel worker ran at IPC 0.79
+      with the same refills per instruction -- each refill about 75 ns dearer with four cores copying.
+    - Chunking arrays did not move the drain time (kept, harmless). `DC ZVA` on copy destinations: L2 refills 102 M
+      vs 101 M, no gain, removed.
+  - **Pi suite, flag on vs off, same tree (3 fresh boots each, best of 3): geomean -1.3%.** Havlak -16.1%, Queens
+    -9.1%, Permute -6.3%; DeltaBlue +5.5% (ranges overlap), Json +5.0% (placement modes); **List +16.0% in all three
+    boots (10.3-10.7 s vs 8.9-9.4 s), UNEXPLAINED** -- a ~10.5 s List mode has also appeared in a flag-off arm, so
+    placement is not ruled out. This is why the flag is off by default.
+  - **TRAP: THE FLAG-OFF BUILD WAS SLOWER, AND "OFF = UNCHANGED" HAD BEEN ASSUMED, NOT MEASURED.** With the
+    compare-and-swap loops inside `forward`'s body -- never taken with the flag off -- serial Havlak took 20.9 s
+    against 19.3 s and its minor phases 8.1 s against 6.3 s. Compiled out: 6.35 s. Moved out of line (`claim`,
+    `failPar`): 6.56 s. Why their presence costs that in baseline-compiled code is NOT established. A first guess
+    (parked cores polling a static beside collector state) was tested by moving the poll word to its own cache
+    line (`PAR_SEQ`): no change, 8.03 s; kept as harmless.
+    - Flag off vs the barrier-filter commit after the fix (3 boots each): geomean **-0.1%**, Havlak +1.6%.
+  - New `/gc` rows: parallel drains, workers, takes, gives, lost claims, chunks, wall/busy/idle/lock time, and five
+    PMU counts over the copying phases under `gcpmu=1`.
+  - `make test` 0 failures; virt 19/19 GC and exception probes in each of default, `gcpar=1`, `gcnursery=2`, and
+    `--opt all` with `gcpar=1`.
+
 - **WRITE BARRIER LOGS ONLY A STORE OF A YOUNG VALUE; A REMEMBERED-SET CENSUS (2026-12-10).** Asked what the
   remembered set's 53 M slots on Havlak were (2.87 s of 6.8 s of minor phases), with new counters on `/gc`.
   - **Census (Pi, AWFY Havlak, 10 iterations):** 1.36 M logged objects. 6,381 of them reference arrays scanned whole

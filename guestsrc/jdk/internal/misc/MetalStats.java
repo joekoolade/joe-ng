@@ -334,6 +334,22 @@ public final class MetalStats
         "... promoted copies naming a resident (drain)",
         "... full-trace edges into a nursery",
         "remembered set: young slots the whole-array scans found",
+        "parallel drains (gcpar=1)",
+        "... workers in them, summed",
+        "... chunks taken from the pool",
+        "... chunks given to the pool",
+        "... copies given up to another worker's",
+        "... large-array chunks queued (256 slots each)",
+        "... wall time of the parallel drains (us)",
+        "... workers' time draining, summed over workers (us)",
+        "... workers' time idle, summed (us)",
+        "... time waiting for the pool lock, summed (us)",
+        "... promotion buffers taken (again, beside the lock time)",
+        "minor phases' copying on the collecting core, gcpmu=1: cycles",
+        "... instructions",
+        "... L1D refills",
+        "... L2 refills",
+        "... L1D TLB refills",
     };
 
     public static final String[] LOCKS_NAMES = {

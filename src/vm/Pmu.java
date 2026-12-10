@@ -112,6 +112,10 @@ final class Pmu implements Uninterruptible
     /** The same five counts over every arena sweep (cores 1-3), gcpmu=1 (2026-12-08). */
     static final long[] gcSweepSum = new long[N];
 
+    /** The same five counts over the collecting core's share of every minor phase's remembered set and drain
+     *  (2026-12-10): serial, all of it; with gcpar=1, worker 0's quarter. */
+    static final long[] gcMinorSum = new long[N];
+
     /** Add what the counters moved since {@link #gcBegin}. */
     static void gcEnd()
     {

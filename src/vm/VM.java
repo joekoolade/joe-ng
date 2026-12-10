@@ -2790,6 +2790,12 @@ public final class VM
             Nursery.pretenureOff = 0;                  // gcpretenure=1: the census, and pretenuring by Type (opt-in)
             Uart.write(Magic.bytes("gcpretenure: on\n"));
         }
+        DataReference gpr = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("gcpar"), gpr.toAddress(), 8) == 1 && gpr.loadUnsignedByte() == 0x31)
+        {
+            Nursery.par = 1;                           // gcpar=1: the parked cores join a minor phase's drain
+            Uart.write(Magic.bytes("gcpar: on\n"));
+        }
         GenCensus.on = 0;
         WriteBarrier.on = 0;
         Nursery.arm(mode, kb);

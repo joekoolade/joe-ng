@@ -779,7 +779,8 @@ public final class VMScheduler implements Uninterruptible
     private static long gcPark(int core, long curSp)
     {
         taskSp[coreTask[core]] = curSp;
-        Magic.dsb();                                       // we got here by observing gcStop; order the gcGen
+        long parSeen = Address.fromLong(Nursery.PAR_SEQ).loadLong();   // BEFORE publishing parked: a parallel drain starts only
+        Magic.dsb();                                       //   after every core has, so none is missed                                       // we got here by observing gcStop; order the gcGen
         long gen = gcGen;                                  //   read after it, then publish the generation we
         gcParked[core] = gen;                              //   parked for -- never cleared, so the NEXT
         Magic.dsb();                                       //   collection cannot mistake it for parked
@@ -793,6 +794,12 @@ public final class VMScheduler implements Uninterruptible
             // for the old one instead was the intermittent `GC: STW TIMEOUT` (MEASURED 2026-10-29, RuntimeProbe's
             // back-to-back collections in a -j 4 batch: the "unparked" core was in this loop, published gen 10,
             // while the collector waited for 11 -- and the collection was skipped with every core stopped).
+            long ps = Address.fromLong(Nursery.PAR_SEQ).loadLong();
+            if (ps != parSeen)
+            {
+                parSeen = ps;
+                Nursery.worker(core);                      // gcpar=1: drain the copy worklist with the collector
+            }
             long now = gcGen;
             if (now != gen)
             {

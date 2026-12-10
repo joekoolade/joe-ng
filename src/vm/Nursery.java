@@ -67,13 +67,396 @@ final class Nursery implements Uninterruptible
     /** Blocks pinned this collection (for a full collection's roots). */
     static final long PINS = WORK_END;
     static final long PINS_END = PINS + 0x8000L;                 // 4096 entries
+    /**
+     * A copy worker's state, one block per core at {@code CTX + core * CTX_SIZE}: its promotion buffer, its
+     * worklist and its counters -- what a parallel minor phase cannot share (2026-12-10). The collecting core's is
+     * {@link #CTX}; every function on the copy path takes the block's address. Words, at the C_ offsets.
+     */
+    static final long CTX = PINS_END;
+    static final long CTX_SIZE = 0x400L;
+    static final long CTX_END = CTX + 4L * CTX_SIZE;
+    private static final long C_PLAB_CUR = 0L;                   // the promotion buffer (Heap.plabCur/plabEnd/plabCore
+    private static final long C_PLAB_END = 8L;                   //   while a slow allocation runs)
+    private static final long C_PLAB_CORE = 16L;
+    private static final long C_SP = 24L;                        // the worklist: next free entry,
+    private static final long C_BASE = 32L;                      //   its first,
+    private static final long C_END = 40L;                       //   and its end
+    private static final long C_YOUNG = 48L;                     // 1: the last slot forwarded still names a nursery
+    private static final long C_ARRAY = 56L;                     // 1: the block scanSlots just scanned was a reference array
+    private static final long C_COPIED_BYTES = 64L;              // counters, folded into the totals after the copying
+    private static final long C_COPIED_OBJECTS = 72L;
+    private static final long C_SLOTS = 80L;                     // slots seen
+    private static final long C_YOUNG_SLOTS = 88L;               // ... that named a nursery
+    private static final long C_PLAB_CARVES = 96L;               // copies carved from the buffer
+    /** A worker's own worklist while the drain is parallel: 32k entries each; more spills to the pool. */
+    static final long LSTACK = CTX_END;
+    static final long LSTACK_BYTES = 0x0004_0000L;
+    static final long LSTACK_END = LSTACK + 4L * LSTACK_BYTES;
+
+    // ---- the parallel drain (2026-12-10) ------------------------------------------------------------------------
+    // gcpar=1: the cores a stop-the-world parked (VMScheduler.gcPark) drain the copy worklist with the collecting
+    // core, as HotSpot's parallel young collections do. Roots and the remembered set are still the collecting
+    // core's alone; when it reaches the drain its worklist becomes the POOL, every worker (it is worker 0) takes
+    // chunks of it onto its own stack, and a worker with work to spare while another idles gives half back. A copy
+    // is made into the worker's own buffer first and then claimed with ONE compare-and-swap of the old block's
+    // status word to `copy | FWD`; the loser gives its copy up and uses the winner's. Done when every worker is
+    // idle with the pool empty. Off in VERIFY mode and in a census phase, which keep single-core state.
+    static int par;                                              // gcpar=1
+    // Bumped to start the parked cores, which poll it in gcPark's spin loop. A raw word on a cache line of its own,
+    // NOT a static: three spinning cores keep the line they poll in the shared state, so every store the collector
+    // made to a static beside it had to take the line back. MEASURED (Pi, AWFY Havlak, 2026-12-10): as a Nursery
+    // static, the SERIAL minor phases went 6.32 s -> 8.1 s with gcpar off.
+    static final long PAR_SEQ = 0x0302_0200L;
+    static long parRuns;                                         // drains run in parallel
+    static long parWorkers;                                      // ... workers in them, summed
+    static long parTakes;                                        // chunks taken from the pool
+    static long parGives;                                        // chunks given to it
+    static long parLost;                                         // copies given up: another worker claimed first
+    private static boolean parOn;                                // the drain running now is parallel
+    private static boolean parPlan;                              // this minor phase's drain will be: the remembered set only queues
+    private static int parN;                                     // its workers
+    private static int parIdle;                                  // ... of them idle (under PAR_LOCK)
+    private static int parExited;                                // ... parked cores that have left it (under PAR_LOCK)
+    private static long poolSp;                                  // the pool is [WORK, poolSp) (under PAR_LOCK)
+    private static final long PAR_LOCK = 0x0302_01C0L;           // a spinlock word beside GC_LOCK and IdentityHash's
+    private static final long GIVE_MIN = 16L;                    // entries a worker keeps to itself
+    private static final long CHUNK = 256L;                      // slots of a large array one pool entry stands for
+    static long parChunks;                                       // array chunks queued
+    static long parBusyTicks;                                    // workers' time draining, summed over workers
+    static long parIdleTicks;                                    // ... idle, waiting for the pool or the end
+    static long parLockTicks;                                    // ... waiting for PAR_LOCK
+    static long parWallTicks;                                    // the parallel drains' wall time
+
+    private static void parLock()
+    {
+        long t0 = Magic.readCNTPCT_EL0();
+        while (true)
+        {
+            if (Address.fromLong(PAR_LOCK).loadLong() == 0L && Magic.cas64(PAR_LOCK, 0L, 1L))
+            {
+                Magic.dsb();
+                parLockTicks = parLockTicks + (Magic.readCNTPCT_EL0() - t0);   // under the lock
+                return;
+            }
+        }
+    }
+
+    /** The {@code dsb} first: what this holder wrote -- pool entries, the copies they name -- is complete before
+     *  the next holder can read it. */
+    private static void parUnlock()
+    {
+        Magic.dsb();
+        Address.fromLong(PAR_LOCK).store(0L);
+    }
+
+    /** The drain, on every core the stop-the-world parked as well as this one when {@code gcpar=1} allows. */
+    private static void drainAll()
+    {
+        int n = 1;
+        if (parPlan)
+        {
+            n = 1 + VMGc.parkedCores();
+        }
+        if (n == 1)
+        {
+            drain(CTX);
+            return;
+        }
+        poolSp = Address.fromLong(CTX + C_SP).loadLong();     // the collecting core's worklist is the pool
+        int k = 0;
+        while (k < 4)
+        {
+            Address c = Address.fromLong(CTX + (long) k * CTX_SIZE);
+            long base = LSTACK + (long) k * LSTACK_BYTES;
+            c.plus(C_SP).store(base);
+            c.plus(C_BASE).store(base);
+            c.plus(C_END).store(base + LSTACK_BYTES);
+            k += 1;
+        }
+        parN = n;
+        parIdle = 0;
+        parExited = 0;
+        parOn = true;
+        parRuns = parRuns + 1L;
+        parWorkers = parWorkers + (long) n;
+        Magic.dsb();
+        Address seq = Address.fromLong(PAR_SEQ);
+        seq.store(seq.loadLong() + 1L);                // the parked cores see this and call worker()
+        Magic.dsb();
+        long tw = Magic.readCNTPCT_EL0();
+        work(CTX);
+        while (parExited != n - 1)
+        {
+        }
+        parWallTicks = parWallTicks + (Magic.readCNTPCT_EL0() - tw);
+        parOn = false;
+        Address c0 = Address.fromLong(CTX);
+        c0.plus(C_SP).store(WORK);
+        c0.plus(C_BASE).store(WORK);
+        c0.plus(C_END).store(WORK_END);
+    }
+
+    /** VMScheduler.gcPark: this parked core joins the parallel drain. Worker 0 is the collecting core. */
+    static void worker(int core)
+    {
+        int k = (core - VM.gcCore) & 3;
+        work(CTX + (long) k * CTX_SIZE);
+        parLock();
+        parExited = parExited + 1;
+        parUnlock();
+    }
+
+    /** One worker: drain its own stack, refill from the pool, and stop when every worker is idle with the pool empty. */
+    private static void work(long cx)
+    {
+        Address c = Address.fromLong(cx);
+        long t0 = Magic.readCNTPCT_EL0();
+        long idle = 0L;
+        while (true)
+        {
+            drainPar(cx);
+            parLock();
+            if (poolSp > WORK)
+            {
+                take(c);
+                parUnlock();
+                continue;
+            }
+            parIdle = parIdle + 1;
+            parUnlock();
+            long ti = Magic.readCNTPCT_EL0();
+            // Idle. A worker leaves idle only by taking from the pool under the lock, and the pool is filled only
+            // by a worker that is not idle: once every worker is idle none can leave, so the count is final.
+            while (true)
+            {
+                if (poolSp > WORK)
+                {
+                    parLock();
+                    if (poolSp > WORK)
+                    {
+                        parIdle = parIdle - 1;
+                        take(c);
+                        parUnlock();
+                        idle = idle + (Magic.readCNTPCT_EL0() - ti);
+                        break;
+                    }
+                    parUnlock();
+                }
+                if (parIdle == parN)
+                {
+                    long now = Magic.readCNTPCT_EL0();
+                    idle = idle + (now - ti);
+                    parLock();
+                    parIdleTicks = parIdleTicks + idle;
+                    parBusyTicks = parBusyTicks + (now - t0 - idle);
+                    parUnlock();
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Under PAR_LOCK, the worker's stack empty: move a chunk of the pool onto it. */
+    private static void take(Address c)
+    {
+        long have = (poolSp - WORK) >> 3;
+        long k = have / (long) (2 * parN);                 // a share, so a short pool -- a few array chunks -- is
+        if (k < 1L)                                        //   not one worker's
+        {
+            k = 1L;
+        }
+        if (k > 4096L)
+        {
+            k = 4096L;
+        }
+        long from = poolSp - k * 8L;
+        long to = c.plus(C_BASE).loadLong();
+        long i = 0L;
+        while (i < k * 8L)
+        {
+            Address.fromLong(to + i).store(Address.fromLong(from + i).loadLong());
+            i += 8L;
+        }
+        poolSp = from;
+        c.plus(C_SP).store(to + k * 8L);
+        parTakes = parTakes + 1L;
+    }
+
+    /** Give the top {@code k} entries of this worker's stack to the pool. */
+    private static void give(Address c, long k)
+    {
+        parLock();
+        long sp = c.plus(C_SP).loadLong() - k * 8L;
+        if (poolSp + k * 8L > WORK_END)
+        {
+            halt(Magic.bytes("nursery: copy worklist full"));
+        }
+        long i = 0L;
+        while (i < k * 8L)
+        {
+            Address.fromLong(poolSp + i).store(Address.fromLong(sp + i).loadLong());
+            i += 8L;
+        }
+        poolSp = poolSp + k * 8L;
+        c.plus(C_SP).store(sp);
+        parGives = parGives + 1L;
+        parUnlock();
+    }
+
+    /**
+     * The remembered set, queueing for a parallel drain: entry {@code e} -- a logged object, or a logged slot with
+     * bit 0 set -- onto the collecting core's worklist, which becomes the pool. With the worklist half full the
+     * entry is done here and now instead, as the serial remembered set does it.
+     */
+    private static void queue(long e)
+    {
+        Address c = Address.fromLong(CTX);
+        long sp = c.plus(C_SP).loadLong();
+        if (sp < WORK + ((WORK_END - WORK) >> 1))
+        {
+            Address.fromLong(sp).store(e);
+            c.plus(C_SP).store(sp + 8L);
+            return;
+        }
+        Address young = c.plus(C_YOUNG);
+        young.store(0L);
+        if ((e & 1L) != 0L)
+        {
+            queuedSlot(e - 1L, CTX);
+            return;
+        }
+        scanSlots(e, CTX);
+        if (young.loadLong() != 0L)
+        {
+            WriteBarrier.log(e);
+        }
+    }
+
+    /**
+     * A large reference array's slots [{@code a}, {@code e}) in a parallel drain: every whole CHUNK of them goes to
+     * the pool as one entry, its first slot's address with bit 1 set, so the array is not one worker's -- Havlak's
+     * vectors are ~5,000 slots of young nodes, 62% of what its remembered set copies. HotSpot does the same with
+     * its partial-array tasks. The chunks are counted back from {@code e}; the caller does what is left at the front.
+     */
+    private static void chunks(long a, long e)
+    {
+        long n = (e - a) / (CHUNK * 8L);
+        parLock();
+        if (poolSp + n * 8L > WORK_END)
+        {
+            halt(Magic.bytes("nursery: copy worklist full"));
+        }
+        long i = 0L;
+        while (i < n)
+        {
+            Address.fromLong(poolSp).store((e - (i + 1L) * CHUNK * 8L) | 2L);
+            poolSp = poolSp + 8L;
+            i += 1L;
+        }
+        parChunks = parChunks + n;
+        parUnlock();
+    }
+
+    /** Slots [{@code a}, {@code e}) of an array, each forwarded and logged in the slot log if it still names a
+     *  resident: a chunk, which has no whole object to log. */
+    private static void chunkTail(long a, long e, long cx)
+    {
+        Address young = Address.fromLong(cx + C_YOUNG);
+        while (a < e)
+        {
+            long w = Address.fromLong(a).loadLong();
+            if (w >= BASE && w < END)
+            {
+                young.store(0L);
+                fwdYoung(a, w, cx);
+                if (young.loadLong() != 0L)
+                {
+                    WriteBarrier.logSlot(a);
+                    young.store(0L);
+                }
+            }
+            a += 8L;
+        }
+    }
+
+    /** A queued slot-log entry: forward the slot, and log it again if it still names a resident. */
+    private static void queuedSlot(long a, long cx)
+    {
+        Address young = Address.fromLong(cx + C_YOUNG);
+        young.store(0L);
+        fwdSlot(a, cx);
+        if (young.loadLong() != 0L)
+        {
+            WriteBarrier.logSlot(a);
+        }
+    }
+
+    /** A worker's stack is full: half of it to the pool when the drain is parallel; else there is nowhere to go. */
+    private static long overflow(long cx)
+    {
+        Address c = Address.fromLong(cx);
+        if (!parOn)
+        {
+            halt(Magic.bytes("nursery: copy worklist full"));
+        }
+        give(c, (c.plus(C_SP).loadLong() - c.plus(C_BASE).loadLong()) >> 4);
+        return c.plus(C_SP).loadLong();
+    }
+
+    /** {@link #drain} for a parallel worker: the same, and it gives half its stack up when the pool is empty and
+     *  another worker is idle. */
+    private static void drainPar(long cx)
+    {
+        Address c = Address.fromLong(cx);
+        Address young = c.plus(C_YOUNG);
+        long base = c.plus(C_BASE).loadLong();
+        while (true)
+        {
+            long sp = c.plus(C_SP).loadLong();
+            if (sp <= base)
+            {
+                break;
+            }
+            sp = sp - 8L;
+            c.plus(C_SP).store(sp);
+            long b = Address.fromLong(sp).loadLong();
+            young.store(0L);
+            if ((b & 3L) != 0L)
+            {
+                if ((b & 1L) != 0L)
+                {
+                    queuedSlot(b - 1L, cx);
+                }
+                else
+                {
+                    chunkTail(b - 2L, b - 2L + CHUNK * 8L, cx);
+                }
+            }
+            else
+            {
+                scanSlots(b, cx);
+                if (young.loadLong() != 0L)
+                {
+                    WriteBarrier.log(b);               // atomic: the remembered set is not being scanned now
+                }
+            }
+            if (parIdle != 0 && poolSp == WORK)
+            {
+                long n = (c.plus(C_SP).loadLong() - base) >> 3;
+                if (n >= GIVE_MIN)
+                {
+                    give(c, n >> 1);
+                }
+            }
+        }
+    }
 
     /** Bytes per core's nursery ({@code nursery=<KB>}, default 8 MiB = {@link #SLOT_MAX}, the whole reserved
      *  slot). S7-5 measured 2/4/8 MiB on the Pi: 8 had one full collection fewer, the shortest minor pauses (longest
      *  12 ms vs 34 at 4 MiB) and the same FrameBench. */
     static long slot = SLOT_MAX;
 
-    static final long FWD = 1L;                                  // status bit 0: forwarded, the copy in the TIB word
+    static final long FWD = 1L;                                  // status bit 0: forwarded; the word is `copy | FWD`
     static final long RESIDENT = 2L;                             // status bit 1: pinned this collection
     static final long FILLER = 4L;                               // status bit 2: a gap's header, never a block to pin
     static final long POISON = 0x00DE_AD00_DEAD_0000L;           // far above mapped RAM: a use faults
@@ -92,9 +475,7 @@ final class Nursery implements Uninterruptible
     /** 1 asks the next collection for the minor phase only. */
     static int minorOnly;
 
-    private static long workSp;
     private static int pinN;
-    private static boolean stillYoung;                           // the last slot forwarded still names the nursery
 
     // Statistics (/gc): over the boot unless noted.
     static long minors;
@@ -147,8 +528,6 @@ final class Nursery implements Uninterruptible
     static long remKeptObjects;                                  // logged objects whose bit was kept (still name a resident)
     static long logDrain;                                        // whole-object logs: a copy naming a resident (drain)
     static long logFullEdge;                                     // ... a full trace's edge into the nursery
-    private static boolean lastWasArray;                         // scanSlots: the block just scanned was a reference array
-    private static long slotsSeen;
     private static int stalePrinted;
 
     /** VMGc.finishMinor: a minor-only collection's pause, entry to restart. */
@@ -165,6 +544,7 @@ final class Nursery implements Uninterruptible
      *  filler over each nursery, clear the log bitmap (nothing logged before can name a young object). */
     static void arm(int mode, long kb)
     {
+        Address.fromLong(PAR_LOCK).store(0L);          // the parallel drain's lock: free
         if (pretenureOff == 0)
         {
             // Held by a DataReference static, a root: as a raw long only, a full collection freed the block and the
@@ -382,7 +762,7 @@ final class Nursery implements Uninterruptible
         {
             censusWalk();                              // what each Type allocated since the last minor phase
         }
-        workSp = WORK;
+        ctxReset();
         pinN = 0;
         long copied0 = copiedBytes;
         copiedAtMinor = copied0;
@@ -410,14 +790,25 @@ final class Nursery implements Uninterruptible
         int i = 0;
         while (i < pinN)
         {
-            push(Address.fromLong(PINS + (long) i * 8L).loadLong());   // residents: scanned in place
+            push(Address.fromLong(PINS + (long) i * 8L).loadLong(), CTX);   // residents: scanned in place
             i += 1;
+        }
+        parPlan = par != 0 && on == 1 && !cenActive && VMGc.parkedCores() > 0;
+        if (Pmu.gcInitStub != 0L)
+        {
+            Pmu.gcBegin();                             // gcpmu=1: this core's copying, counted
         }
         remset();
         long t4 = Magic.readCNTPCT_EL0();
         tRemset = tRemset + (t4 - t3);
-        drain();
-        Heap.retirePlab();                             // the promotion buffer's rest back to the free list
+        drainAll();
+        if (Pmu.gcInitStub != 0L)
+        {
+            Pmu.gcEndTo(Pmu.gcMinorSum);
+        }
+        parPlan = false;
+        ctxFold();                                     // the workers' counters into the totals; each promotion
+                                                       //   buffer's rest back to the free list
         if (on == 2)
         {
             staticCheck = true;                        // every static must now name no evacuated block
@@ -588,7 +979,12 @@ final class Nursery implements Uninterruptible
         long n = 0L;
         while (true)
         {
-            long size = Address.fromLong(a).plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+            long size = Address.fromLong(a).plus(ObjectModel.STATUS_OFFSET).loadLong();
+            if ((size & FWD) != 0L)
+            {
+                size = Address.fromLong(a).loadLong();  // forwarded: the status word is the copy, the size is here
+            }
+            size = size & -8L;
             if (size < (long) ObjectModel.HEADER_SIZE || a + size > top)
             {
                 corrupt(a, size);
@@ -610,13 +1006,20 @@ final class Nursery implements Uninterruptible
     /** Forward pass: the exact reference slot at {@code a}. */
     static void fwdSlot(long a)
     {
-        slotsSeen = slotsSeen + 1L;
+        fwdSlot(a, CTX);                               // a root, forwarded by the collecting core
+    }
+
+    /** ... for the copy worker whose context is {@code cx}. */
+    private static void fwdSlot(long a, long cx)
+    {
+        Address sl = Address.fromLong(cx + C_SLOTS);
+        sl.store(sl.loadLong() + 1L);
         long w = Address.fromLong(a).loadLong();
         if (w < BASE || w >= END)                      // contains(w), inline: this runs for every slot scanned
         {
             return;
         }
-        fwdYoung(a, w);
+        fwdYoung(a, w, cx);
     }
 
     /**
@@ -624,34 +1027,90 @@ final class Nursery implements Uninterruptible
      * scan tests the range inline and calls this only for a young slot: MEASURED (Pi, AWFY Havlak, 2026-12-06), the
      * remembered set's logged arrays were 52.9 M slots over 409 minor phases, nearly all mature or null, each a call.
      */
-    private static void fwdYoung(long a, long w)
+    private static void fwdYoung(long a, long w, long cx)
     {
-        remYoungSlots = remYoungSlots + 1L;
+        Address ys = Address.fromLong(cx + C_YOUNG_SLOTS);
+        ys.store(ys.loadLong() + 1L);
         if (staticCheck)
         {
             checkStatic(a, w);
             return;
         }
-        long n = forward(w);
+        long n = forward(w, cx);
         if (n != w)
         {
             Address.fromLong(a).store(n);
         }
         if (contains(n))
         {
-            stillYoung = true;
+            Address.fromLong(cx + C_YOUNG).store(1L);
         }
     }
 
+    /**
+     * The parallel halves of {@link #forward}, OUT OF LINE on purpose. MEASURED (Pi, AWFY Havlak, 2026-12-10): with
+     * these loops inside forward's body the SERIAL minor phases took 8.1 s against 6.35 s with them compiled out --
+     * the flag off, the branches never taken.
+     *
+     * <p>A promotion failed in a parallel drain: make the block resident, unless another worker got to it first.
+     */
+    private static long failPar(long w, long cx, Address st, long s)
+    {
+        while (!st.attempt(s, s | RESIDENT))           // LL/SC can fail with the word unchanged: only a change loses
+        {
+            long s2 = st.loadLong();
+            if (s2 != s)
+            {
+                return (s2 & FWD) != 0L ? s2 & -8L : w;   // another worker copied it, or made it resident
+            }
+        }
+        parLock();
+        addPin(w);
+        promotionFailures = promotionFailures + 1L;
+        parUnlock();
+        push(w, cx);
+        return w;
+    }
+
+    /**
+     * The copy {@code n} of young block {@code w} is complete; claim the block with it: one compare-and-swap of the
+     * status word from {@code s} to {@code n | FWD}. The TIB word is left alone: another worker may be copying this
+     * block too, and its copy must carry the Type even if it is then given up. 0 if this worker won; otherwise the
+     * address the block lives at (the winner's copy, or itself made resident), with this worker's copy given up.
+     */
+    private static long claim(Address st, long s, Address n, Address c, long pc, long pe, long w)
+    {
+        while (!st.attempt(s, n.toLong() | FWD))       // LL/SC can fail with the word unchanged: only a change loses
+        {
+            long s2 = st.loadLong();
+            if (s2 != s)
+            {
+                if (pc != 0L)
+                {
+                    c.store(pc);                       // hand the carve back: the buffer's rest starts here again
+                    Address.fromLong(pc).store(0L);
+                    Address.fromLong(pc + ObjectModel.STATUS_OFFSET).store(pe - pc);
+                }
+                else
+                {
+                    n.store(0L);                       // an unnamed block: the next full collection sweeps it
+                }
+                parLost = parLost + 1L;
+                return (s2 & FWD) != 0L ? s2 & -8L : w;
+            }
+        }
+        return 0L;
+    }
+
     /** The address young block {@code w} lives at after this collection: its copy, or itself if resident. */
-    private static long forward(long w)
+    private static long forward(long w, long cx)
     {
         Address o = Address.fromLong(w);
         Address st = o.plus(ObjectModel.STATUS_OFFSET);
         long s = st.loadLong();
         if ((s & FWD) != 0L)
         {
-            return o.loadLong();
+            return s & -8L;                            // the copy: the status word is `copy | FWD`
         }
         if ((s & RESIDENT) != 0L)
         {
@@ -667,33 +1126,40 @@ final class Nursery implements Uninterruptible
         // buffer spent, a block too big for one -- is the call, timed. MEASURED why (Pi, AWFY Havlak, 2026-12-06): 29.8 M
         // copies in one run, each paying a call and two counter reads that were the timer for the call.
         Address n;
-        long pc = Heap.plabCur;
-        long rest = Heap.plabEnd - pc - size;
+        Address c = Address.fromLong(cx);
+        long pc = c.loadLong();                        // C_PLAB_CUR: this worker's buffer
+        long pe = c.plus(C_PLAB_END).loadLong();
+        long rest = pe - pc - size;
         if (rest >= 0L && size <= (long) Heap.PLAB_MAX_OBJ)
         {
             long want = rest == 8L ? size + 8L : size; // never leave an 8-byte rest
-            Heap.plabCur = pc + want;
+            long nc = pc + want;
+            c.store(nc);
             Address.fromLong(pc + ObjectModel.STATUS_OFFSET).store(want);
-            if (Heap.plabCur < Heap.plabEnd)
+            if (nc < pe)
             {
-                Address.fromLong(Heap.plabCur).store(0L);   // the rest: one unnamed block, so a walk crosses it
-                Address.fromLong(Heap.plabCur + ObjectModel.STATUS_OFFSET).store(Heap.plabEnd - Heap.plabCur);
+                Address.fromLong(nc).store(0L);        // the rest: one unnamed block, so a walk crosses it
+                Address.fromLong(nc + ObjectModel.STATUS_OFFSET).store(pe - nc);
             }
-            Heap.promoPlab = Heap.promoPlab + 1L;
+            Address pn = c.plus(C_PLAB_CARVES);
+            pn.store(pn.loadLong() + 1L);
             n = Address.fromLong(pc);
         }
         else
         {
-            long ta = Magic.readCNTPCT_EL0();
-            n = Heap.allocInGc((int) size);
-            tPromoteAlloc = tPromoteAlloc + (Magic.readCNTPCT_EL0() - ta);
+            pc = 0L;                                   // not carved: nothing to hand back if the claim is lost
+            n = slowAlloc(cx, size);
         }
         if (n.isZero())
         {
+            if (parOn)
+            {
+                return failPar(w, cx, st, s);
+            }
             st.store(s | RESIDENT);                    // promotion failed: it stays, scanned in place
             addPin(w);                                 // ... so rebuild() keeps it (and a full trace roots it)
             promotionFailures = promotionFailures + 1L;
-            push(w);
+            push(w, cx);
             return w;
         }
         if (cenActive)
@@ -710,17 +1176,115 @@ final class Nursery implements Uninterruptible
             n.plus(k).store(0L);                       // past the copy: allocInGc did not zero the block
             k += 8L;
         }
-        o.store(n);                                    // the forwarding address, in the TIB word
-        st.store(s | FWD);
-        copiedBytes = copiedBytes + size;
-        copiedObjects = copiedObjects + 1L;
-        if (workSp >= WORK_END)
+        // The forwarding address goes in the STATUS word, whole, with FWD: one word, so a parallel collection can
+        // install it with one CAS and a reader needs no second load ordered after it. The size it replaces moves
+        // to the TIB word, dead now, for the one walk that crosses forwarded blocks: VERIFY's checkStatic, after
+        // the drain (blockOf). The pin pass's walks are over before anything is forwarded.
+        if (parOn)
         {
-            halt(Magic.bytes("nursery: copy worklist full"));
+            long other = claim(st, s, n, c, pc, pe, w);
+            if (other != 0L)
+            {
+                return other;
+            }
         }
-        Address.fromLong(workSp).store(n.toLong());    // push, inline
-        workSp = workSp + 8L;
+        else
+        {
+            st.store(n.toLong() | FWD);
+            o.store(size);
+        }
+        Address cb = c.plus(C_COPIED_BYTES);
+        cb.store(cb.loadLong() + size);
+        Address cn = c.plus(C_COPIED_OBJECTS);
+        cn.store(cn.loadLong() + 1L);
+        long sp = c.plus(C_SP).loadLong();
+        if (sp >= c.plus(C_END).loadLong())
+        {
+            sp = overflow(cx);
+        }
+        Address.fromLong(sp).store(n.toLong());        // push, inline
+        c.plus(C_SP).store(sp + 8L);
         return n.toLong();
+    }
+
+    /**
+     * A copy the worker's buffer cannot serve -- the buffer spent, a block too big for one: {@link Heap#allocInGc},
+     * with this worker's buffer lent to Heap's statics for the call (a refill replaces it there), timed.
+     */
+    private static Address slowAlloc(long cx, long size)
+    {
+        long ta = Magic.readCNTPCT_EL0();
+        Address c = Address.fromLong(cx);
+        boolean locked = parOn;                        // Heap's free lists and its buffer statics: one worker at a time
+        if (locked)
+        {
+            parLock();
+        }
+        Heap.plabCur = c.loadLong();
+        Heap.plabEnd = c.plus(C_PLAB_END).loadLong();
+        Heap.plabCore = (int) c.plus(C_PLAB_CORE).loadLong();
+        Address n = Heap.allocInGc((int) size);
+        c.store(Heap.plabCur);
+        c.plus(C_PLAB_END).store(Heap.plabEnd);
+        c.plus(C_PLAB_CORE).store((long) Heap.plabCore);
+        Heap.plabCur = 0L;
+        Heap.plabEnd = 0L;
+        if (locked)
+        {
+            parUnlock();
+        }
+        tPromoteAlloc = tPromoteAlloc + (Magic.readCNTPCT_EL0() - ta);
+        return n;
+    }
+
+    /** Before a minor phase's copying: every worker's worklist empty, its flags and counters zero. The collecting
+     *  core's worklist is the whole region while it copies alone. */
+    private static void ctxReset()
+    {
+        int k = 0;
+        while (k < 4)
+        {
+            Address c = Address.fromLong(CTX + (long) k * CTX_SIZE);
+            long off = 0L;
+            while (off < CTX_SIZE)
+            {
+                c.plus(off).store(0L);
+                off += 8L;
+            }
+            k += 1;
+        }
+        Address c0 = Address.fromLong(CTX);
+        c0.plus(C_SP).store(WORK);
+        c0.plus(C_BASE).store(WORK);
+        c0.plus(C_END).store(WORK_END);
+    }
+
+    /** After the copying: each worker's counters into the totals, and its buffer's rest back to the free list. */
+    private static void ctxFold()
+    {
+        int k = 0;
+        while (k < 4)
+        {
+            Address c = Address.fromLong(CTX + (long) k * CTX_SIZE);
+            copiedBytes = copiedBytes + c.plus(C_COPIED_BYTES).loadLong();
+            copiedObjects = copiedObjects + c.plus(C_COPIED_OBJECTS).loadLong();
+            remYoungSlots = remYoungSlots + c.plus(C_YOUNG_SLOTS).loadLong();
+            Heap.promoPlab = Heap.promoPlab + c.plus(C_PLAB_CARVES).loadLong();
+            c.plus(C_COPIED_BYTES).store(0L);
+            c.plus(C_COPIED_OBJECTS).store(0L);
+            c.plus(C_YOUNG_SLOTS).store(0L);
+            c.plus(C_PLAB_CARVES).store(0L);
+            if (c.plus(C_PLAB_END).loadLong() != 0L)
+            {
+                Heap.plabCur = c.loadLong();
+                Heap.plabEnd = c.plus(C_PLAB_END).loadLong();
+                Heap.plabCore = (int) c.plus(C_PLAB_CORE).loadLong();
+                Heap.retirePlab();
+                c.store(0L);
+                c.plus(C_PLAB_END).store(0L);
+            }
+            k += 1;
+        }
     }
 
     // ---- pretenuring by Type ----------------------------------------------------------------------------------
@@ -951,26 +1515,41 @@ final class Nursery implements Uninterruptible
         }
     }
 
-    private static void push(long b)
+    private static void push(long b, long cx)
     {
-        if (workSp >= WORK_END)
+        Address c = Address.fromLong(cx);
+        long sp = c.plus(C_SP).loadLong();
+        if (sp >= c.plus(C_END).loadLong())
         {
-            halt(Magic.bytes("nursery: copy worklist full"));
+            sp = overflow(cx);
         }
-        Address.fromLong(workSp).store(b);
-        workSp = workSp + 8L;
+        Address.fromLong(sp).store(b);
+        c.plus(C_SP).store(sp + 8L);
     }
 
     /** Scan each queued block's slots; a copy that still names a resident is remembered (logged). */
-    private static void drain()
+    private static void drain(long cx)
     {
-        while (workSp > WORK)
+        Address c = Address.fromLong(cx);
+        Address young = c.plus(C_YOUNG);
+        while (true)
         {
-            workSp = workSp - 8L;
-            long b = Address.fromLong(workSp).loadLong();
-            stillYoung = false;
-            scanSlots(b);
-            if (stillYoung)
+            long sp = c.plus(C_SP).loadLong();
+            if (sp <= c.plus(C_BASE).loadLong())
+            {
+                break;
+            }
+            sp = sp - 8L;
+            c.plus(C_SP).store(sp);
+            long b = Address.fromLong(sp).loadLong();
+            young.store(0L);
+            if ((b & 1L) != 0L)
+            {
+                queuedSlot(b - 1L, cx);
+                continue;
+            }
+            scanSlots(b, cx);
+            if (young.loadLong() != 0L)
             {
                 WriteBarrier.log(b);                   // mature (a copy) -> a resident: next cycle's remembered set
                 logDrain = logDrain + 1L;
@@ -1054,7 +1633,7 @@ final class Nursery implements Uninterruptible
                 long p = cb.statics.toLong() - (long) ObjectModel.HEADER_SIZE;   // the block
                 if (p >= Heap.BASE && p < VMGc.META_HIGH)
                 {
-                    scanSlots(p);
+                    scanSlots(p, CTX);
                 }
             }
             i += 1;
@@ -1075,7 +1654,7 @@ final class Nursery implements Uninterruptible
             long m = e.loadLong();
             if (m > 0L && contains(m - (long) ObjectModel.ARRAY_BASE_OFFSET))
             {
-                long n = forward(m - (long) ObjectModel.ARRAY_BASE_OFFSET);
+                long n = forward(m - (long) ObjectModel.ARRAY_BASE_OFFSET, CTX);
                 e.store(n + (long) ObjectModel.ARRAY_BASE_OFFSET);
             }
             i += 1L;
@@ -1089,7 +1668,7 @@ final class Nursery implements Uninterruptible
     private static void remset()
     {
         remN = 0L;
-        long slots0 = slotsSeen;
+        Address.fromLong(CTX + C_SLOTS).store(0L);
         if (on == 2)
         {
             sumPhase = 1;
@@ -1110,7 +1689,7 @@ final class Nursery implements Uninterruptible
         }
         remembered = remN;
         remObjects = remObjects + remN;
-        remSlots = remSlots + (slotsSeen - slots0);
+        remSlots = remSlots + Address.fromLong(CTX + C_SLOTS).loadLong();
         if (remN > rememberedMax)
         {
             rememberedMax = remN;
@@ -1161,11 +1740,11 @@ final class Nursery implements Uninterruptible
                 {
                     // Test the two words here and call only for a set one: most of a dirty window's 128 words
                     // are zero, and a call per word was most of this scan (S7-4d'''').
-                    if (Address.fromLong(w).loadLong() != 0L && remsetWord(w))
+                    if (Address.fromLong(w).loadLong() != 0L && remsetWord(w, CTX))
                     {
                         kept = true;
                     }
-                    if (Address.fromLong(w + slotDelta).loadLong() != 0L && remsetSlots(w + slotDelta))
+                    if (Address.fromLong(w + slotDelta).loadLong() != 0L && remsetSlots(w + slotDelta, CTX))
                     {
                         kept = true;
                     }
@@ -1182,8 +1761,9 @@ final class Nursery implements Uninterruptible
 
     /** One bitmap word at {@code w}: scan each logged object; keep the bits of those that still name a resident.
      *  True if any bit is kept. */
-    private static boolean remsetWord(long w)
+    private static boolean remsetWord(long w, long cx)
     {
+        Address c = Address.fromLong(cx);
         Address wa = Address.fromLong(w);
         long bits = wa.loadLong();
         if (bits == 0L)
@@ -1191,6 +1771,27 @@ final class Nursery implements Uninterruptible
             return false;
         }
         long base = (w - Symbols.LOG_BITMAP) << 6;     // word k (byte 8k) covers [512k, 512k+512)
+        if (parPlan)
+        {
+            // The drain will be parallel: only QUEUE each logged object here, and clear its bit. The worker that
+            // scans it logs it again if it still names a resident (as the drain does for a copy), which dirties the
+            // summary byte this window may be about to lose.
+            while (bits != 0L)
+            {
+                int b = lowBit(bits);
+                bits = bits & (bits - 1L);
+                long o = base + ((long) b << 3);
+                remN = remN + 1L;
+                if (o >= Heap.BASE && (Address.fromLong(o).plus(ObjectModel.STATUS_OFFSET).loadLong()
+                                       & Heap.FREE_FLAG) != 0L)
+                {
+                    continue;                          // freed since (a full collection clears these)
+                }
+                queue(o);
+            }
+            wa.store(0L);
+            return false;
+        }
         long keep = 0L;
         while (bits != 0L)
         {
@@ -1203,15 +1804,15 @@ final class Nursery implements Uninterruptible
             {
                 continue;                              // freed since (a full collection clears these)
             }
-            stillYoung = false;
-            lastWasArray = false;
-            long s0 = slotsSeen;
-            long y0 = remYoungSlots;
-            scanSlots(o);
-            if (lastWasArray)
+            c.plus(C_YOUNG).store(0L);
+            c.plus(C_ARRAY).store(0L);
+            long s0 = c.plus(C_SLOTS).loadLong();
+            long y0 = c.plus(C_YOUNG_SLOTS).loadLong();
+            scanSlots(o, cx);
+            if (c.plus(C_ARRAY).loadLong() != 0L)
             {
-                remArrYoung = remArrYoung + (remYoungSlots - y0);
-                long n = slotsSeen - s0;
+                remArrYoung = remArrYoung + (c.plus(C_YOUNG_SLOTS).loadLong() - y0);
+                long n = c.plus(C_SLOTS).loadLong() - s0;
                 remArrObjects = remArrObjects + 1L;
                 remArrSlots = remArrSlots + n;
                 if (n >= 256L)
@@ -1220,7 +1821,7 @@ final class Nursery implements Uninterruptible
                     remBigSlots = remBigSlots + n;
                 }
             }
-            if (stillYoung)
+            if (c.plus(C_YOUNG).loadLong() != 0L)
             {
                 keep = keep | (1L << b);
                 remKeptObjects = remKeptObjects + 1L;
@@ -1235,8 +1836,9 @@ final class Nursery implements Uninterruptible
      * own; keep the bits of those that still name a resident. True if any bit is kept. Nothing in the mature heap is
      * freed between full collections, and a full collection clears these, so a bit always names a live element.
      */
-    private static boolean remsetSlots(long w)
+    private static boolean remsetSlots(long w, long cx)
     {
+        Address young = Address.fromLong(cx + C_YOUNG);
         Address wa = Address.fromLong(w);
         long bits = wa.loadLong();
         if (bits == 0L)
@@ -1244,15 +1846,27 @@ final class Nursery implements Uninterruptible
             return false;
         }
         long base = (w - Symbols.SLOT_BITMAP) << 6;
+        if (parPlan)
+        {
+            while (bits != 0L)                         // as remsetWord: queue each logged slot, tagged with bit 0
+            {
+                int b = lowBit(bits);
+                bits = bits & (bits - 1L);
+                remSlotBits = remSlotBits + 1L;
+                queue((base + ((long) b << 3)) | 1L);
+            }
+            wa.store(0L);
+            return false;
+        }
         long keep = 0L;
         while (bits != 0L)
         {
             int b = lowBit(bits);
             bits = bits & (bits - 1L);
             remSlotBits = remSlotBits + 1L;
-            stillYoung = false;
-            fwdSlot(base + ((long) b << 3));
-            if (stillYoung)
+            young.store(0L);
+            fwdSlot(base + ((long) b << 3), cx);
+            if (young.loadLong() != 0L)
             {
                 keep = keep | (1L << b);
             }
@@ -1359,7 +1973,7 @@ final class Nursery implements Uninterruptible
     }
 
     /** Forward the object-reference slots of the object or statics block at {@code o} (heap or image). */
-    static void scanSlots(long o)
+    static void scanSlots(long o, long cx)
     {
         Address b = Address.fromLong(o);
         long tibw = b.loadLong();
@@ -1371,7 +1985,7 @@ final class Nursery implements Uninterruptible
         {
             if (PreciseTrace.layoutKind(tibw) == ObjectModel.LAYOUT_STATICS)
             {
-                staticsBlock(b, tibw);
+                staticsBlock(b, tibw, cx);
             }
             return;                                    // other layouts hold data and code references only
         }
@@ -1400,14 +2014,21 @@ final class Nursery implements Uninterruptible
             long len = b.plus(ObjectModel.ARRAY_LENGTH_OFFSET).loadLong();
             long a = o + (long) ObjectModel.ARRAY_BASE_OFFSET;
             long e = a + len * 8L;
-            slotsSeen = slotsSeen + len;
-            lastWasArray = true;
+            Address sl = Address.fromLong(cx + C_SLOTS);
+            sl.store(sl.loadLong() + len);
+            Address.fromLong(cx + C_ARRAY).store(1L);
+            if (parOn && len >= 2L * CHUNK)
+            {
+                chunks(a, e);                          // whole chunks, counted back from the end, to the pool
+                chunkTail(a, a + ((e - a) % (CHUNK * 8L)), cx);   // ... and the short rest at the front, here
+                return;
+            }
             while (a < e)
             {
                 long w = Address.fromLong(a).loadLong();
                 if (w >= BASE && w < END)              // only a young slot is a call (fwdYoung)
                 {
-                    fwdYoung(a, w);
+                    fwdYoung(a, w, cx);
                 }
                 a += 8L;
             }
@@ -1440,7 +2061,7 @@ final class Nursery implements Uninterruptible
         {
             int bit = lowBit(m0);
             m0 = m0 & (m0 - 1L);
-            fwdSlot(first + ((long) bit << 3));
+            fwdSlot(first + ((long) bit << 3), cx);
         }
         if (slots > 63L)
         {
@@ -1453,13 +2074,13 @@ final class Nursery implements Uninterruptible
             {
                 int bit = lowBit(m1);
                 m1 = m1 & (m1 - 1L);
-                fwdSlot(first + ((long) (63 + bit) << 3));
+                fwdSlot(first + ((long) (63 + bit) << 3), cx);
             }
         }
     }
 
     /** A statics block's reference slots (kind bitmaps after the slots, as Heap.allocStatics lays them out). */
-    private static void staticsBlock(Address b, long layout)
+    private static void staticsBlock(Address b, long layout, long cx)
     {
         Address p = b.plus(ObjectModel.HEADER_SIZE);
         int n = (int) (layout >>> 8);
@@ -1474,7 +2095,7 @@ final class Nursery implements Uninterruptible
             boolean d = (datas.plus((s >> 6) * 8L).loadLong() & bit) != 0L;
             if (r && !d)
             {
-                fwdSlot(p.toLong() + (long) s * 8L);
+                fwdSlot(p.toLong() + (long) s * 8L, cx);
             }
             s += 1;
         }

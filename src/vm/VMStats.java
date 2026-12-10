@@ -500,6 +500,23 @@ public final class VMStats
         i = put(arr, len, i, Nursery.logDrain);
         i = put(arr, len, i, Nursery.logFullEdge);
         i = put(arr, len, i, Nursery.remArrYoung);
+        i = put(arr, len, i, Nursery.parRuns);                             // 2026-12-10: the parallel drain (gcpar=1)
+        i = put(arr, len, i, Nursery.parWorkers);
+        i = put(arr, len, i, Nursery.parTakes);
+        i = put(arr, len, i, Nursery.parGives);
+        i = put(arr, len, i, Nursery.parLost);
+        i = put(arr, len, i, Nursery.parChunks);
+        i = put(arr, len, i, ticksToUs(Nursery.parWallTicks));
+        i = put(arr, len, i, ticksToUs(Nursery.parBusyTicks));
+        i = put(arr, len, i, ticksToUs(Nursery.parIdleTicks));
+        i = put(arr, len, i, ticksToUs(Nursery.parLockTicks));
+        i = put(arr, len, i, Heap.plabRefills);
+        int mk = 0;
+        while (mk < 5)
+        {
+            i = put(arr, len, i, Pmu.gcMinorSum[mk]);
+            mk += 1;
+        }
         return (long) i;
     }
 

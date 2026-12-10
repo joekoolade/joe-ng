@@ -152,7 +152,7 @@ final class IdentityHash implements Uninterruptible
 
     /**
      * After a minor collection's copy (frames/GC arc S7-4a), before the nursery is rebuilt: an entry for a young
-     * object follows its copy (the forwarding address is in its TIB word), stays for a resident, and is dropped
+     * object follows its copy (the forwarding address is its status word less FWD), stays for a resident, and is dropped
      * for one that died. One pass, no allocation: a removal and an insertion per move, as {@link #move} does.
      */
     static void afterMinor()
@@ -176,7 +176,7 @@ final class IdentityHash implements Uninterruptible
                     live = live - 1;
                     if ((st & Nursery.FWD) != 0L)
                     {
-                        if (insert(Address.fromLong(k).loadLong(), h))
+                        if (insert(st & -8L, h))             // the status word is `copy | FWD`
                         {
                             moves = moves + 1L;
                         }

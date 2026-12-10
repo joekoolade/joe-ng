@@ -101,6 +101,8 @@ final class ScratchMap
         add(Nursery.CROSS, Nursery.CROSS_END);              // ... their crossing map
         add(Nursery.WORK, Nursery.WORK_END);                // ... the minor collection's copy worklist
         add(Nursery.PINS, Nursery.PINS_END);                // ... and its pinned blocks
+        add(Nursery.CTX, Nursery.CTX_END);                  // ... and its copy workers' contexts
+        add(Nursery.LSTACK, Nursery.LSTACK_END);            // ... and their own worklists (gcpar=1)
         add(VMGc.CROSS_MAP, VMGc.CROSS_SAVE_END);           // the heap's crossing map, its filled windows, gcverify=2 save
         add(compiler.Symbols.SLOT_BITMAP, compiler.Symbols.SLOT_BITMAP + (compiler.Symbols.LOG_SPAN >> 6));   // the aastore slot log (S7-4d')
     }

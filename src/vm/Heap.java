@@ -1780,7 +1780,7 @@ public final class Heap implements Uninterruptible
     static final int PLAB_MAX_OBJ = 4 * 1024;
     static long plabCur;                          // package: Nursery.forward bumps it inline
     static long plabEnd;
-    private static int plabCore;
+    static int plabCore;                          // package: Nursery lends a worker's buffer for a slow copy
     /** Copies carved from a promotion buffer, and buffers taken (/gc). */
     static long promoPlab;
     static long plabRefills;
