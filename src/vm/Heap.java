@@ -386,7 +386,7 @@ public final class Heap implements Uninterruptible
     }
 
     /** A secondary's 64 MiB slot, and the block-start bitmap at its top: one bit per 8 bytes of the 63 MiB below. */
-    static final long ARENA_SLOT = 0x0400_0000L;
+    public static final long ARENA_SLOT = 0x0400_0000L;
     static final long ARENA_BITMAP_BYTES = 0x0010_0000L;
 
     /**
@@ -1583,6 +1583,8 @@ public final class Heap implements Uninterruptible
     static int lastPath;                                // 1 = exact-size list, 2 = general list, 3 = bump
     static long sizedProbes;                            // size classes looked at by takeSized, all callers
     static long promoProbes;
+    static long logBirth;              // 2026-12-10 census: mature blocks logged at birth (nursery on)
+    static long logBirthBytes;         // ... their bytes
     static long promoSized;
     static long promoGeneral;
     static long promoBump;
@@ -2138,6 +2140,8 @@ public final class Heap implements Uninterruptible
             // minor collection leaves its references stale (S7-4c, a VERIFY report). The first minor phase that
             // finds it names nothing young clears the bit.
             WriteBarrier.log(p.toLong());
+            logBirth = logBirth + 1L;
+            logBirthBytes = logBirthBytes + (long) size;
         }
         if ((daif & 0x80L) == 0L)
         {

@@ -4,6 +4,36 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **WRITE BARRIER LOGS ONLY A STORE OF A YOUNG VALUE; A REMEMBERED-SET CENSUS (2026-12-10).** Asked what the
+  remembered set's 53 M slots on Havlak were (2.87 s of 6.8 s of minor phases), with new counters on `/gc`.
+  - **Census (Pi, AWFY Havlak, 10 iterations):** 1.36 M logged objects. 6,381 of them reference arrays scanned whole
+    -- 33.0 M slots, 6,249 of 256 slots or more (about 5,300 each) -- logged whole by the VM, not the compiled
+    barrier: 52,908 mature blocks logged at birth (414 MB; a large array is born old) and 52,372 reference
+    `arraycopy`s (12.6 M slots). The other 1.35 M objects held 20.0 M slots; the slot log forwarded 16.3 M elements.
+  - **Per-card or per-slot logging of those arrays was NOT built, and the measurement is why:** the whole-array
+    scans found 18.6 M young slots of the 33 M (56%), and took 1.92 s of the remembered set's 2.69 s with the
+    copies they made. They are Havlak's vectors filling with new nodes that survive, so the time is promotion
+    copying that has to happen wherever the object is first reached; skipping the other 44% is sequential loads,
+    0.1 s at most. Havlak's GC cost is the promotion itself: 1.46 GB, 44% of what it allocates, 29.8 M objects.
+  - **The barrier's value test** (`Baseline.emitWriteBarrier`, both tiers) was "not in the image", so a store of a
+    MATURE value into a mature object logged the holder. Now `lsr #21` / `cmp #NURSERY_BASE>>21`: only a value in
+    a nursery -- an old->young edge -- logs. Same instruction count. `Symbols.NURSERY_BASE` is the one constant;
+    `Nursery.BASE` is defined from it.
+    - Havlak: logged objects 1.36 M -> 594 K (-56%), slots 53.0 -> 47.7 M, remembered set 2.87 -> 2.69 s (-6%).
+    - Pi suite vs main's code (3 fresh boots each, best of 3): geomean **-0.4%, noise** -- Havlak +0.3%, Richards
+      +1.4%, List +1.6%, Queens -1.7%, Permute -1.3%; Sieve -6.6% is its fast placement mode in two boots of three
+      (107 of 113 recorded Pi boots ran Sieve at 5.1-5.6 s, 6 at 4.7-5.0 s -- which is also all that main's
+      "+9.2% Sieve" against the `this` change was). Kept for the smaller remembered set, not for speed.
+  - **The barrier now depends on the memory map, so the build checks it** (`BootImageWriter.checkNurseryLayout`,
+    every image write): every mature region ends at or below `LOG_SPAN`, and `LOG_SPAN` is at or below
+    `NURSERY_BASE`. A mature region above the nurseries would have its old->young stores skipped, a silent stale
+    reference. Proven to fire: `NURSERY_BASE = 0x1C00_0000` -> the writer exits 1 naming both constants, no image.
+  - **Trap: `gcnursery=0` with `gcbarrier=1`.** The shadow census calls objects young by AGE there; no value is at
+    a nursery address, so the barrier logs almost nothing and `checkEdge` would report misses that are not barrier
+    bugs. Read that mode's misses as void until the census skips its check with the nursery off.
+  - `make test` 0 failures; OptDiff 0 mismatches both modes; virt 19/19 GC and exception probes in each of default,
+    `gcnursery=2` (verify), `--opt all`, and both together.
+
 - **WRITE BARRIER PRE-TEST REVERTED: IT MEASURED NO GAIN (2026-12-10).** #731's barrier change (`ldr`/`and`/`cbnz`
   ahead of the `ldxr`, skipping the atomic and the summary byte when the log bit is already set) is backed out;
   the two other changes of #731 stay. A Pi run splitting the two (3 fresh boots each, best of 3):

@@ -487,6 +487,19 @@ public final class VMStats
             i = put(arr, len, i, Pmu.gcSweepSum[sk]);
             sk += 1;
         }
+        i = put(arr, len, i, Nursery.remArrObjects);                       // 2026-12-10: remembered-set census
+        i = put(arr, len, i, Nursery.remArrSlots);
+        i = put(arr, len, i, Nursery.remBigObjects);
+        i = put(arr, len, i, Nursery.remBigSlots);
+        i = put(arr, len, i, Nursery.remYoungSlots);
+        i = put(arr, len, i, Nursery.remKeptObjects);
+        i = put(arr, len, i, Heap.logBirth);
+        i = put(arr, len, i, Heap.logBirthBytes);
+        i = put(arr, len, i, RawCopy.logArraycopy);
+        i = put(arr, len, i, RawCopy.logArraycopySlots);
+        i = put(arr, len, i, Nursery.logDrain);
+        i = put(arr, len, i, Nursery.logFullEdge);
+        i = put(arr, len, i, Nursery.remArrYoung);
         return (long) i;
     }
 

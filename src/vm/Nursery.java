@@ -53,7 +53,7 @@ final class Nursery implements Uninterruptible
 
     /** Core {@code c}'s nursery is [{@code BASE + c * SLOT_MAX}, + {@link #slot}). Above the log bitmap, so the
      *  barrier skips young sources for free: it logs only objects below {@link Symbols#LOG_SPAN}. */
-    static final long BASE = 0x1E80_0000L;
+    static final long BASE = Symbols.NURSERY_BASE;
     static final long SLOT_MAX = 0x0080_0000L;                  // 8 MiB per core
     static final long END = BASE + 4L * SLOT_MAX;               // 0x2080_0000
     /** The crossing map: per 4 KiB card of the nurseries, a block start at or below the card's first byte, kept by
@@ -137,6 +137,17 @@ final class Nursery implements Uninterruptible
     static long remObjects;                                      // logged objects scanned, summed
     static long remSlots;                                        // ... the slots they held, summed
     static long remSlotBits;                                     // slot-log bits (aastore elements) forwarded
+    // 2026-12-10 census: which logged objects the remembered set's whole-object scan reads (Havlak: 53 M slots).
+    static long remArrObjects;                                   // reference arrays scanned whole
+    static long remArrSlots;                                     // ... their slots
+    static long remBigObjects;                                   // ... of them 256 slots or more
+    static long remBigSlots;                                     // ... their slots
+    static long remYoungSlots;                                   // slots of whole-scanned objects that named the nursery
+    static long remArrYoung;                                     // young slots the whole-array scans found
+    static long remKeptObjects;                                  // logged objects whose bit was kept (still name a resident)
+    static long logDrain;                                        // whole-object logs: a copy naming a resident (drain)
+    static long logFullEdge;                                     // ... a full trace's edge into the nursery
+    private static boolean lastWasArray;                         // scanSlots: the block just scanned was a reference array
     private static long slotsSeen;
     private static int stalePrinted;
 
@@ -615,6 +626,7 @@ final class Nursery implements Uninterruptible
      */
     private static void fwdYoung(long a, long w)
     {
+        remYoungSlots = remYoungSlots + 1L;
         if (staticCheck)
         {
             checkStatic(a, w);
@@ -961,6 +973,7 @@ final class Nursery implements Uninterruptible
             if (stillYoung)
             {
                 WriteBarrier.log(b);                   // mature (a copy) -> a resident: next cycle's remembered set
+                logDrain = logDrain + 1L;
             }
         }
     }
@@ -1191,10 +1204,26 @@ final class Nursery implements Uninterruptible
                 continue;                              // freed since (a full collection clears these)
             }
             stillYoung = false;
+            lastWasArray = false;
+            long s0 = slotsSeen;
+            long y0 = remYoungSlots;
             scanSlots(o);
+            if (lastWasArray)
+            {
+                remArrYoung = remArrYoung + (remYoungSlots - y0);
+                long n = slotsSeen - s0;
+                remArrObjects = remArrObjects + 1L;
+                remArrSlots = remArrSlots + n;
+                if (n >= 256L)
+                {
+                    remBigObjects = remBigObjects + 1L;
+                    remBigSlots = remBigSlots + n;
+                }
+            }
             if (stillYoung)
             {
                 keep = keep | (1L << b);
+                remKeptObjects = remKeptObjects + 1L;
             }
         }
         wa.store(keep);
@@ -1372,6 +1401,7 @@ final class Nursery implements Uninterruptible
             long a = o + (long) ObjectModel.ARRAY_BASE_OFFSET;
             long e = a + len * 8L;
             slotsSeen = slotsSeen + len;
+            lastWasArray = true;
             while (a < e)
             {
                 long w = Address.fromLong(a).loadLong();
@@ -1662,6 +1692,7 @@ final class Nursery implements Uninterruptible
         if (src > 0L)
         {
             WriteBarrier.log(src);
+            logFullEdge = logFullEdge + 1L;
         }
         if (on != 2)
         {

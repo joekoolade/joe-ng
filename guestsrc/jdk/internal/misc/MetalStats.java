@@ -321,6 +321,19 @@ public final class MetalStats
         "... L1D refills",
         "... L2 refills",
         "... L1D TLB refills",
+        "remembered set: reference arrays scanned whole",
+        "... their slots",
+        "... of them 256 slots or more",
+        "... their slots",
+        "... slots of whole-scanned objects that named a nursery (all minor scans)",
+        "... logged objects kept (still name a resident)",
+        "whole-object logs: mature blocks logged at birth",
+        "... their bytes",
+        "... reference arraycopies (destination logged whole)",
+        "... the slots they copied",
+        "... promoted copies naming a resident (drain)",
+        "... full-trace edges into a nursery",
+        "remembered set: young slots the whole-array scans found",
     };
 
     public static final String[] LOCKS_NAMES = {
