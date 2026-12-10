@@ -169,6 +169,10 @@ public final class A64Select
     private static final int MAX_MULTI_DIMS = 4;             // Baseline's: the counts ride in x2..x5
 
     private final Graph g;
+    /** Null checks of `this` left out, over every selection (cumulative; OptCompiler takes a compile's delta). */
+    public static int thisChecksSkipped;
+    /** An instance method's receiver register (its PARAM 0), or -1: never null, so never null-checked. */
+    private int thisV = -1;
     private final Symbols syms;
     private final boolean uninterruptible;
     private MFunc f;
@@ -610,9 +614,13 @@ public final class A64Select
      */
     private void nullCheck(int ref, Instr x)
     {
-        if (!checks)
+        if (!checks || (ref == thisV && thisV >= 0))
         {
-            return;
+            if (checks)
+            {
+                thisChecksSkipped += 1;
+            }
+            return;                                          // `this` is never null: the caller checked it
         }
         if (nullPage)
         {
@@ -1727,6 +1735,10 @@ public final class A64Select
             {
                 defs[(int) x.aux] = vreg[x.id];
                 pins[(int) x.aux] = (int) x.aux;               // argument k arrives in xk (Baseline's convention)
+                if (x.aux == 0 && !g.isStatic)
+                {
+                    thisV = vreg[x.id];
+                }
             }
         }
         MInstr p = new MInstr(PARAMS, defs, null);

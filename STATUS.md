@@ -4,6 +4,27 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **WRITE BARRIER TESTS THE BIT BEFORE THE ATOMIC; NO NULL CHECK OF `this`; ARP BEFORE A LEASE (2026-12-09).**
+  Read off the board's code for Richards' `Scheduler.schedule` and `runTask` with `/prof/code`.
+  - **Barrier** (`Baseline.emitWriteBarrier`, both tiers): every reference store into a mature object ran the
+    `ldxr`/`orr`/`stxr` loop and the summary-byte store even when the object was already logged -- Richards'
+    scheduler and task blocks, on every store. Now `ldr` + `and` + `cbnz` skip both when the bit is set: a plain load
+    ahead of the `ldxr`, so no bail path leaves the monitor armed, and a set bit always has its summary byte dirty
+    (the collector cleans a window only when it keeps no bit there). +3 words per barrier: opt code +1.2%.
+  - **`this`** (`A64Select.nullCheck`): an instance method's receiver (PARAM 0) is never null, so the opt tier no
+    longer checks it before a call or field access on it. OptDiff lets opt lack at most
+    `OptCompiler.thisChecksSkipped` NPE blocks per compile. Checks-mode opt code 1,067,576 -> 1,016,045 words (-4.8%).
+  - **ARP** (`Ip.answerArp`): read `ourIp` with no lease yet -- address 0 -- when a frame arrived before DHCP (the web
+    server's `Tcp.accept` loop at boot): an NPE in `Ip.eq` that killed the web server's main thread, and the board
+    stopped answering (seen on the Pi with the barrier build; a pre-existing race the timing exposed). Now it
+    returns until `ourIp` is set, as `Tcp` and `NetStats` already did.
+  - `make test` 0 failures; OptDiff 0 mismatches both modes; virt 19/19 GC and exception probes in each of
+    default, `gcnursery=2` (verify) and `--opt all`.
+  - Pi suite vs main's code (3 fresh boots each, best of 3): geomean -2.0% (total 92.7-93.9 vs 94.3-97.0 s).
+    Richards -14.5% and Json -11.8% (every run better), Towers -6.6%, Permute -4.6%, Queens -4.2%, Havlak -2.7%;
+    List +17.9% is placement modes (main's best 8880 ms against its other 10.3 s), DeltaBlue +4.1% (4167-4430 vs
+    4002-4212 ms) possibly real.
+
 - **OPT TIER: AN INLINED DISPATCH TAKES ITS TARGET GUARD WITH IT: RICHARDS -10.1% (2026-12-09).** A Pi profile of
   Richards (core 1: 25.5 G instructions in 11.4 s, IPC 1.49, all opt-compiled JIT code; `runTask` and `schedule`
   about half) and the board's own code for `runTask` showed, ahead of every inlined virtual call, Baseline's
