@@ -2070,8 +2070,15 @@ public final class Baseline
         cb.emit(A64Enc.lslv(obj, obj, val));                  // obj = this word's bit (lslv takes val mod 64)
         // The OR is ATOMIC (S7-4d'''): a bitmap word covers 512 bytes, and two cores storing into neighbouring
         // objects -- two threads' arrays promoted side by side -- raced a plain load/orr/store and one lost its bit:
-        // an unlogged old->young slot (ArenaChurnProbe under a 64 KB VERIFY nursery). Unconditional, so a bit
-        // already set costs an exclusive pair rather than a test, and no bail path leaves the monitor armed.
+        // an unlogged old->young slot (ArenaChurnProbe under a 64 KB VERIFY nursery).
+        // Already logged: done, with a PLAIN load first (2026-12-09). A long-lived object stored into again and
+        // again -- Richards' scheduler and task blocks -- paid the exclusive pair and the summary store on every
+        // store. The test is ahead of the ldxr, so no bail path leaves the monitor armed; a set bit always has its
+        // summary byte dirty (the collector cleans a window only when it keeps no bit there), so skipping that
+        // store is exact. A core that sets the bit between this load and the ldxr costs only a redundant OR.
+        cb.emit(A64Enc.ldrx(SCRATCH, 17, 0));
+        cb.emit(A64Enc.andReg(SCRATCH, SCRATCH, obj));
+        int s4 = cb.emit(A64Enc.cbnz(SCRATCH, 0));
         int retry = cb.emit(A64Enc.ldxr(SCRATCH, 17));
         cb.emit(A64Enc.orrReg(SCRATCH, SCRATCH, obj));
         cb.emit(A64Enc.stxr(val, SCRATCH, 17));
@@ -2088,6 +2095,7 @@ public final class Baseline
         cb.set(s1, A64Enc.cbz(val, done - s1));
         cb.set(s2, A64Enc.bcond(COND_LO, done - s2));
         cb.set(s3, A64Enc.bcond(COND_HS, done - s3));
+        cb.set(s4, A64Enc.cbnz(SCRATCH, done - s4));
     }
 
     private static final long HEAP_BASE = 0x0600_0000L;   // vm.Heap.BASE (the compiler cannot see vm)
