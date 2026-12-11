@@ -4,6 +4,34 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE BOOT RETRIES THE WIFI JOIN AND DHCP; FIRST REFUSED WORD ON `/gc`; `gcpar=1..3` CAPS THE WORKERS (2026-12-11).**
+  - **Symptom:** some boots end with no network -- the join times out, or (serial log) the join holds and four DHCP
+    DISCOVERs draw no offer -- and the board then sits unreachable until a power-cycle. It stopped an unattended
+    soak twice.
+  - **Fix (`Cyw43.join`):** a round is join (up to 3 associations, as before) + DHCP + gateway ARP. A round that
+    ends without a lease or a gateway leaves the BSS, waits 2 s and starts again, `NET_ROUNDS` = 4. After the last,
+    the board reboots (`VM.boardReboot`); **`netreboot=0` in `/etc/init` keeps it up** (an absent access point is
+    otherwise a reboot loop). `/net` has a new row, "WiFi join + DHCP rounds at boot".
+    - **Pi, `nettest=1`** (a test switch: that many rounds' DHCP counted as failed): rounds 2, attempts 2, lease
+      and gateway ping on round 2; the serial log shows the leave and the second 4-way. A normal boot: 1 and 1.
+    - NOT exercised: the reboot branch, and a real (unforced) failure.
+  - **`/gc` keeps the first refused exact word of the boot** (the word, its status and header, the block being
+    traced and its header and status, `exactSrc`, the asker, major / minor counts): the UART report cannot be read
+    over the network. For the open `NullPointerException` of the card below. Note the refusal counter fires
+    WITHOUT `gcverify=1` when the word names a FREE block, which is what the failing run must have been.
+    - **Soak, serial Havlak, `gcpmu=1`, `gcpar=0` (the failing configuration): 109 fresh boots, 0 failures, 0
+      refused words.** Not reproduced.
+  - **`gcpar=1..3` caps the drain's workers** (4 = default, 0 = serial), for experiments.
+    - **TRAP: a capped-out core must still ANSWER the drain.** First version returned at once; under host load
+      (four QEMUs) ArenaChurnProbe then hung with `GC: STW TIMEOUT`, about 80% of runs (48 of 60), the default 0 of
+      60. A core that met a drain's `PAR_SEQ` late -- during the NEXT collection, with a new `gcCore` -- took it for
+      that one and entered `work` with no drain on. Every parked core now counts into `parExited` and the collector
+      waits for all of them: 0 of 40. The default path was never affected (all parked cores already answered).
+  - **DeltaBlue's +5-6% with the parallel drain is in the PROGRAM, not the collector** (Pi, one run each): minor
+    phases 0.37 s parallel vs 0.53 s serial, yet the run is 4.22 s vs 4.01 s. So "drain serially when little is
+    queued" would not help. Untested guess: the order four workers copy objects in. The cap is the tool for that.
+  - Host: `make test`; virt, 19 GC probes at default, `gcpar=1` and `gcpar=3`: 19/19 each.
+
 - **PARALLEL MINOR COLLECTION ON BY DEFAULT; `gcpar=0` TURNS IT OFF (2026-12-10).** Follows the card below.
   - **List's +16% was code placement, not the collector.** List's steady state depends on what was compiled before
     it: Havlak -> List gave 10.97 s with the flag on AND off; List -> Havlak -> List gave 9.42 / 9.34 s; List alone

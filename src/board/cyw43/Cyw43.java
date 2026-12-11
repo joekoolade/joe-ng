@@ -599,7 +599,8 @@ public final class Cyw43
     /**
      * M2/M5 join: read {@code ssid=}/{@code psk=} from {@code /etc/wifi.conf}. If a psk is present, configure
      * WPA2-PSK (in-chip supplicant offload); otherwise an open BSS. Fire WLC_SET_SSID and wait for E_LINK up,
-     * then run DHCP.
+     * then run DHCP. A round that ends with no lease or no gateway leaves the BSS and starts again
+     * ({@link #NET_ROUNDS} rounds); after the last the board reboots unless {@code netreboot=0}.
      */
     static void join()
     {
@@ -649,23 +650,84 @@ public final class Cyw43
             ss.plus(4 + i).store((byte) ssid.plus(i).loadUnsignedByte());
             i = i + 1;
         }
+        int failFirst = initInt(Magic.bytes("nettest"));  // a test: treat DHCP as failed in this many rounds
+        while (netRounds < NET_ROUNDS)
+        {
+            if (netRounds > 0)
+            {
+                board.Uart.write(Magic.bytes("wifi: no network, leaving the BSS and starting again, round "));
+                VM.printDec(netRounds + 1);
+                board.Uart.putc(0x0A);
+                readCtrl(sendBcdc(WLC_DISASSOC, Address.zero(), 0, true));
+                VM.delayMs(2000);
+            }
+            netRounds = netRounds + 1;
+            if (joinOnce(ss.toAddress()))
+            {
+                VM.delayMs(500);
+                if (netRounds <= failFirst)
+                {
+                    board.Uart.write(Magic.bytes("wifi: nettest, this round's DHCP counted as failed\n"));
+                }
+                else if (dhcp())
+                {
+                    return;
+                }
+            }
+        }
+        board.Uart.write(Magic.bytes("wifi: NO NETWORK after every round\n"));
+        if (initInt(Magic.bytes("netreboot")) != 0)
+        {
+            board.Uart.write(Magic.bytes("wifi: rebooting in 5 s (netreboot=0 in /etc/init keeps the board up)\n"));
+            VM.delayMs(5000);
+            VM.boardReboot();
+        }
+    }
+
+    /** Rounds of join + DHCP + ARP the boot makes before it gives up, and how many it has made (for /net). */
+    private static final int NET_ROUNDS = 4;
+    public static int netRounds;
+
+    /** The decimal digit {@code key=} has in {@code /etc/init}; 1 for {@code netreboot} when it is not there. */
+    private static int initInt(byte[] key)
+    {
+        int dflt = key[3] == 0x72 ? 1 : 0;                // netReboot defaults on, nettest off
+        Address e = VM.fileFind(Magic.bytes("/etc/init"));
+        if (e.isZero())
+        {
+            return dflt;
+        }
+        DataReference v = Heap.allocData(16);
+        int n = confValue(e.plus(16L).loadAddress(), (int) e.plus(24L).loadLong(), key, v.toAddress());
+        if (n != 1)
+        {
+            return dflt;
+        }
+        return v.loadUnsignedByte() - 0x30;
+    }
+
+    /** One round's association: up to {@link #JOIN_ATTEMPTS} tries, leaving the BSS between them. */
+    private static boolean joinOnce(Address ss)
+    {
         long joinT = Magic.readCNTPCT_EL0();
         boolean ok = false;
-        while (!ok && wpaAttempts < JOIN_ATTEMPTS)
+        int tries = 0;
+        while (!ok && tries < JOIN_ATTEMPTS)
         {
-            if (wpaAttempts > 0)
+            if (tries > 0)
             {
                 board.Uart.write(Magic.bytes("wifi: join again\n"));
                 readCtrl(sendBcdc(WLC_DISASSOC, Address.zero(), 0, true));
                 VM.delayMs(1000);
             }
+            tries = tries + 1;
             wpaAttempts = wpaAttempts + 1;
             heldLen = 0;                                 // a kept frame belongs to the attempt that read it
-            ok = associate(ss.toAddress());
+            ok = associate(ss);
         }
         if (!ok)
         {
-            return;
+            return false;
         }
         wpaJoinMs = (int) ((Magic.readCNTPCT_EL0() - joinT) * 1000L / Magic.readCNTFRQ_EL0());
         board.Uart.write(Magic.bytes("wifi: join "));
@@ -683,8 +745,7 @@ public final class Cyw43
         {
             board.Uart.write(Magic.bytes("wifi: offload link up (fw ran the 4-way)\n"));
         }
-        VM.delayMs(500);
-        dhcp();
+        return true;
     }
 
     private static final int WLC_DISASSOC = 52;          // ioctl: leave the BSS
@@ -1647,7 +1708,7 @@ public final class Cyw43
      * net.Ip, ping it (net.NetUp, shared with any other link) -- then hand the chip to the RX task (NAPI-style),
      * set the wall clock from a time server, and run the built-in DNS+HTTP showcase if this is one.
      */
-    static void dhcp()
+    static boolean dhcp()
     {
         if (ourMac.isZero())                                // normally read earlier (before the WPA2 4-way); open
         {                                                // networks reach dhcp() without that step
@@ -1655,7 +1716,7 @@ public final class Cyw43
         }
         if (!net.NetUp.configure())
         {
-            return;
+            return false;
         }
         WlanPoll.start();                                // the RX task owns the chip from here (NAPI-style)
         net.Sntp.sync();                                 // the wall clock from a time server, before any program runs
@@ -1666,6 +1727,7 @@ public final class Cyw43
         {
             dns();                                       // M4: resolve a hostname -> IP -> HTTP GET
         }
+        return true;
     }
 
     /** Our station MAC (heap address), read from the chip the first time it is asked for. */

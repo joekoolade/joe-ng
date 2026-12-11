@@ -123,7 +123,17 @@ public final class MetalStats
         "collections that built the block-start bitmap (S6d-3: only conservative probes need it)",
         "... exact marks made without it",
         "... checked against it every collection (gcverify=1)",
-        "... EXACT WORDS THAT WERE NOT A BLOCK BASE (gcverify=1; refused)",
+        "... EXACT WORDS REFUSED: a FREE block, or with gcverify=1 not a block base",
+        "... first refused: the word",
+        "... first refused: its status word",
+        "... first refused: its header word",
+        "... first refused: block being traced",
+        "... first refused: that block's header",
+        "... first refused: that block's status",
+        "... first refused: allocData struct or minus statics slot",
+        "... first refused: asked from (-1 = precise trace)",
+        "... first refused: major collections then",
+        "... first refused: minor collections then",
         "FALSE BLOCK BASES refused by the mark (status word fits no block)",
         "generational census on (S7-0; gcgen=1)",
         "... collections classified",
@@ -456,6 +466,7 @@ public final class MetalStats
         "WiFi tx waits >= 100 ms across a collection",
         "WiFi join ms", "WiFi join EAPOL msg1 received", "WiFi join EAPOL msg2 sent",
         "WiFi join EAPOL kept from the link wait", "WiFi join attempts",
+        "WiFi join + DHCP rounds at boot",
     };
 
     /** Columns of a task row: see {@link #task}. */

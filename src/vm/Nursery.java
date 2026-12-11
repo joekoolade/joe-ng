@@ -101,7 +101,7 @@ final class Nursery implements Uninterruptible
     // is made into the worker's own buffer first and then claimed with ONE compare-and-swap of the old block's
     // status word to `copy | FWD`; the loser gives its copy up and uses the winner's. Done when every worker is
     // idle with the pool empty. Off in VERIFY mode and in a census phase, which keep single-core state.
-    static int par;                                              // on by default; gcpar=0 turns it off
+    static int par;                                              // workers: 4 by default; gcpar=0 serial, 1..3 a cap
     // Bumped to start the parked cores, which poll it in gcPark's spin loop. A raw word on a cache line of its own,
     // NOT a static: three spinning cores keep the line they poll in the shared state, so every store the collector
     // made to a static beside it had to take the line back. MEASURED (Pi, AWFY Havlak, 2026-12-10): as a Nursery
@@ -117,6 +117,7 @@ final class Nursery implements Uninterruptible
     private static int parN;                                     // its workers
     private static int parIdle;                                  // ... of them idle (under PAR_LOCK)
     private static int parExited;                                // ... parked cores that have left it (under PAR_LOCK)
+    private static int parCap;                                   // worker indexes below this join the drain (4 = all parked cores)
     private static long poolSp;                                  // the pool is [WORK, poolSp) (under PAR_LOCK)
     private static final long PAR_LOCK = 0x0302_01C0L;           // a spinlock word beside GC_LOCK and IdentityHash's
     private static final long GIVE_MIN = 16L;                    // entries a worker keeps to itself
@@ -154,11 +155,19 @@ final class Nursery implements Uninterruptible
     private static void drainAll()
     {
         int n = 1;
+        int all = 1;
         if (parPlan)
         {
             n = 1 + VMGc.parkedCores();
+            all = n;
+            parCap = 4;
+            if (par < n)
+            {
+                n = n == 4 ? par : 1;                  // gcpar=1..3 caps the workers (by index: needs all three parked)
+                parCap = n;
+            }
         }
-        if (n == 1)
+        if (n == 1 && !parPlan)
         {
             drain(CTX);
             return;
@@ -186,8 +195,8 @@ final class Nursery implements Uninterruptible
         Magic.dsb();
         long tw = Magic.readCNTPCT_EL0();
         work(CTX);
-        while (parExited != n - 1)
-        {
+        while (parExited != all - 1)                   // EVERY parked core answers, a capped-out one too: a core that
+        {                                              //   met this drain's PAR_SEQ late would take it for the next
         }
         parWallTicks = parWallTicks + (Magic.readCNTPCT_EL0() - tw);
         parOn = false;
@@ -201,7 +210,10 @@ final class Nursery implements Uninterruptible
     static void worker(int core)
     {
         int k = (core - VM.gcCore) & 3;
-        work(CTX + (long) k * CTX_SIZE);
+        if (k < parCap)                                // gcpar=1..3: the rest only answer
+        {
+            work(CTX + (long) k * CTX_SIZE);
+        }
         parLock();
         parExited = parExited + 1;
         parUnlock();
