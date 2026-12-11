@@ -136,6 +136,12 @@ public final class Magic
         throw intrinsic();
     }
 
+    /** {@code PRFM PLDL1KEEP, [addr]} — hint that the line at {@code addr} will be loaded soon. Never faults. */
+    public static void prefetch(long addr)
+    {
+        throw intrinsic();
+    }
+
     /** {@code DC CVAU, addr} — clean the data-cache line at {@code addr} to the point of unification. */
     public static void dcCVAU(long addr)
     {

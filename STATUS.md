@@ -4,6 +4,33 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **PARALLEL MINOR COLLECTION ON BY DEFAULT; `gcpar=0` TURNS IT OFF (2026-12-10).** Follows the card below.
+  - **List's +16% was code placement, not the collector.** List's steady state depends on what was compiled before
+    it: Havlak -> List gave 10.97 s with the flag on AND off; List -> Havlak -> List gave 9.42 / 9.34 s; List alone
+    8.9-9.4 s. That removed the reason the flag was off.
+  - **`Magic.prefetch(long)`** -> `PRFM PLDL1KEEP, [Xn]` (`Intrinsics.PREFETCH` = 154; Baseline and the opt tier's
+    `CACHEOP`; encoding unit-tested). The array scan (`scanSlots`, `chunkTail`) prefetches the status word of the
+    element 4 slots ahead when it points into the nursery.
+  - **The "already copied" test is inline.** `forward` is a thin wrapper (FWD / RESIDENT tests) over a new `copy`;
+    `fwdYoung` makes the same two tests itself and calls `copy` only for an uncopied block.
+  - **Pi, serial Havlak, `gcpmu=1`, minor phases:** control 6.45 / 6.43 s (9.44 G cycles, 12.11 G instructions; 406
+    instructions per object copied -- the 544 in the card below was the inline-CAS build) -> array prefetch 6.31 s
+    -> inline test 6.21 s. About 3.6% of the minor phases. Parallel: 4.56 -> 4.44 s.
+    - Tried and removed: a prefetch pre-pass over a scalar object's reference fields slowed the drain, 3.61 -> 3.83 s.
+  - **Pi suite, this build (default on) vs main with the flag off, 3 fresh boots each, best of 3: geomean -0.4%.**
+    Havlak **-15.8%** (16.40 / 16.81 / 16.51 vs 19.50 / 19.48 / 19.50 s), Queens -5.6%, CD -3.8%, Permute -3.7%;
+    List +11.3% (the placement mode above), DeltaBlue +6.4%, Json +5.6% (the flag-off arm has one fast boot and two
+    slow), Bounce +3.1%; the rest within 2%. No failures.
+    - **DeltaBlue's +5-6% has now appeared in three comparisons** and is probably a small real cost of waking the
+      workers for little work. Not fixed (candidate: drain serially when little is queued).
+  - **Havlak stress, default on: 16 of 16 fresh boots pass**, 16.06-16.84 s, no refused reference words.
+  - **OPEN: ONE UNEXPLAINED FAILURE.** One serial Havlak run (prefetch + `copy` split, `gcpmu=1`, `gcpar` off) ended
+    in iteration 2 with `java.lang.NullPointerException`, and that run's `/gc` showed "EXACT WORDS THAT WERE NOT A
+    BLOCK BASE (gcverify=1; refused) 1". It has not recurred in 47 further runs (31 serial, 16 parallel); a VERIFY
+    (`gcnursery=2`) Pi run found no barrier misses; 310 older saved Havlak logs contain no failure; the disassembled
+    `fwdYoung` is correct. Whether it predates this change is NOT known.
+  - Host: `make test`; virt, 19 GC/exception probes in default, `gcpar=0`, `gcnursery=2` and `--opt all`: 19/19 each.
+
 - **PARALLEL MINOR COLLECTION BEHIND `gcpar=1`, OFF BY DEFAULT (2026-12-10).** The cores parked in
   `VMScheduler.gcPark` during a collection now help copy survivors; they used to spin. What HotSpot's Parallel and
   G1 young collections do, in outline.

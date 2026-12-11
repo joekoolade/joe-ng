@@ -2734,7 +2734,8 @@ public final class VM
      * turns it off; {@code gcnursery=2} verifies -- every collection full, evacuated space poisoned, stale references
      * reported. {@code nursery=<KB>} sizes each core's nursery (default and most 8192, least 64). The generational
      * census ({@code gcgen=1}) and the barrier's shadow check ({@code gcbarrier=1}) measure a heap with no nursery, so
-     * they are switched off unless {@code gcnursery=0} is given too.
+     * they are switched off unless {@code gcnursery=0} is given too. The parked cores help a minor phase copy
+     * ({@code Nursery.par}) unless {@code gcpar=0}.
      */
     private static void armNursery(Address conf, int flen)
     {
@@ -2791,10 +2792,11 @@ public final class VM
             Uart.write(Magic.bytes("gcpretenure: on\n"));
         }
         DataReference gpr = Heap.allocData(16);
-        if (manifestValue(conf, flen, Magic.bytes("gcpar"), gpr.toAddress(), 8) == 1 && gpr.loadUnsignedByte() == 0x31)
+        Nursery.par = 1;                               // the parked cores join a minor phase's drain: the default
+        if (manifestValue(conf, flen, Magic.bytes("gcpar"), gpr.toAddress(), 8) == 1 && gpr.loadUnsignedByte() == 0x30)
         {
-            Nursery.par = 1;                           // gcpar=1: the parked cores join a minor phase's drain
-            Uart.write(Magic.bytes("gcpar: on\n"));
+            Nursery.par = 0;                           // gcpar=0: the collecting core drains alone
+            Uart.write(Magic.bytes("gcpar: off\n"));
         }
         GenCensus.on = 0;
         WriteBarrier.on = 0;

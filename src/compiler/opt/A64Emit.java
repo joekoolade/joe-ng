@@ -855,7 +855,8 @@ public final class A64Emit
         }
         else if (op == A64Select.CACHEOP)
         {
-            int[] k = { A64Enc.dcCvau(a), A64Enc.dcCvac(a), A64Enc.icIvau(a), A64Enc.dcCivac(a) };
+            int[] k = { A64Enc.dcCvau(a), A64Enc.dcCvac(a), A64Enc.icIvau(a), A64Enc.dcCivac(a),
+                        A64Enc.prfmPldl1keep(a) };
             cb.emit(k[x.aux]);
         }
         else if (op == A64Select.RCALL)
