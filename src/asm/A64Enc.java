@@ -602,6 +602,11 @@ public final class A64Enc
     {
         return 0x889F_FC00 | (rn << 5) | rt;
     }
+    /** {@code PRFM PLDL1KEEP, [Xn]} — prefetch the line at Xn for a load, into L1. A hint: it never faults. */
+    public static int prfmPldl1keep(int rn)
+    {
+        return 0xF980_0000 | ((rn & 0x1F) << 5);
+    }
     /** {@code DC CVAU, Xt} — clean data cache line by VA to the point of unification. */
     public static int dcCvau(int rt)
     {

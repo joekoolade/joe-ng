@@ -119,6 +119,8 @@ public final class A64Test
         T.eqWord("ISB",    0xD5033FDF, A64.isb());
 
         // ---- cache maintenance ---------------------------------------------
+        T.eqWord("PRFM PLDL1KEEP [x0]", 0xF9800000, asm.A64Enc.prfmPldl1keep(0));
+        T.eqWord("PRFM PLDL1KEEP [x9]", 0xF9800120, asm.A64Enc.prfmPldl1keep(9));
         T.eqWord("DC CIVAC x0",  0xD50B7E20, asm.A64Enc.dcCivac(0));   // SYS #3,c7,c14,#1
         T.eqWord("DC CIVAC x9",  0xD50B7E29, asm.A64Enc.dcCivac(9));
 

@@ -114,7 +114,7 @@ public final class A64Select
     public static final int HALT = 65;       // term: wfe forever (after an unwind, which never returns)
     public static final int MSR = 66;        // the system register aux = uses[0]
     public static final int CACHEOP = 67;    // a cache maintenance op by address uses[0]: aux 0 dc cvau, 1 dc cvac,
-                                             //   2 ic ivau, 3 dc civac
+                                             //   2 ic ivau, 3 dc civac, 4 prfm pldl1keep
     public static final int FPOP = 69;       // a float/double bytecode aux (Baseline's sequence through v0/v1):
                                              //   arithmetic, neg, the compares, the conversions; uses/defs hold bits
     public static final int CSSAVE = 70;
@@ -2725,6 +2725,10 @@ public final class A64Select
         if (id == compiler.Intrinsics.IC_IVAU)
         {
             return 2;
+        }
+        if (id == compiler.Intrinsics.PREFETCH)
+        {
+            return 4;
         }
         return id == compiler.Intrinsics.DC_CIVAC ? 3 : -1;
     }

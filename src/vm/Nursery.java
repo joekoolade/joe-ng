@@ -94,14 +94,14 @@ final class Nursery implements Uninterruptible
     static final long LSTACK_END = LSTACK + 4L * LSTACK_BYTES;
 
     // ---- the parallel drain (2026-12-10) ------------------------------------------------------------------------
-    // gcpar=1: the cores a stop-the-world parked (VMScheduler.gcPark) drain the copy worklist with the collecting
+    // The parallel drain (off with gcpar=0): the cores a stop-the-world parked (VMScheduler.gcPark) drain the copy worklist with the collecting
     // core, as HotSpot's parallel young collections do. Roots and the remembered set are still the collecting
     // core's alone; when it reaches the drain its worklist becomes the POOL, every worker (it is worker 0) takes
     // chunks of it onto its own stack, and a worker with work to spare while another idles gives half back. A copy
     // is made into the worker's own buffer first and then claimed with ONE compare-and-swap of the old block's
     // status word to `copy | FWD`; the loser gives its copy up and uses the winner's. Done when every worker is
     // idle with the pool empty. Off in VERIFY mode and in a census phase, which keep single-core state.
-    static int par;                                              // gcpar=1
+    static int par;                                              // on by default; gcpar=0 turns it off
     // Bumped to start the parked cores, which poll it in gcPark's spin loop. A raw word on a cache line of its own,
     // NOT a static: three spinning cores keep the line they poll in the shared state, so every store the collector
     // made to a static beside it had to take the line back. MEASURED (Pi, AWFY Havlak, 2026-12-10): as a Nursery
@@ -120,6 +120,7 @@ final class Nursery implements Uninterruptible
     private static long poolSp;                                  // the pool is [WORK, poolSp) (under PAR_LOCK)
     private static final long PAR_LOCK = 0x0302_01C0L;           // a spinlock word beside GC_LOCK and IdentityHash's
     private static final long GIVE_MIN = 16L;                    // entries a worker keeps to itself
+    private static final long AHEAD = 4L;                        // elements an array scan prefetches ahead
     private static final long CHUNK = 256L;                      // slots of a large array one pool entry stands for
     static long parChunks;                                       // array chunks queued
     static long parBusyTicks;                                    // workers' time draining, summed over workers
@@ -149,7 +150,7 @@ final class Nursery implements Uninterruptible
         Address.fromLong(PAR_LOCK).store(0L);
     }
 
-    /** The drain, on every core the stop-the-world parked as well as this one when {@code gcpar=1} allows. */
+    /** The drain, on every core the stop-the-world parked as well as this one unless {@code gcpar=0}. */
     private static void drainAll()
     {
         int n = 1;
@@ -362,8 +363,17 @@ final class Nursery implements Uninterruptible
     private static void chunkTail(long a, long e, long cx)
     {
         Address young = Address.fromLong(cx + C_YOUNG);
+        long pe = e - AHEAD * 8L;
         while (a < e)
         {
+            if (a < pe)                                // as scanSlots' array loop: prefetch the block named ahead
+            {
+                long p = Address.fromLong(a + AHEAD * 8L).loadLong();
+                if (p >= BASE && p < END)
+                {
+                    Magic.prefetch(p);
+                }
+            }
             long w = Address.fromLong(a).loadLong();
             if (w >= BASE && w < END)
             {
@@ -1036,7 +1046,20 @@ final class Nursery implements Uninterruptible
             checkStatic(a, w);
             return;
         }
-        long n = forward(w, cx);
+        long s = Address.fromLong(w + ObjectModel.STATUS_OFFSET).loadLong();
+        long n;
+        if ((s & FWD) != 0L)                           // forward(), inline: MEASURED (Pi, AWFY Havlak, 2026-12-10)
+        {                                              //   many young slots name a block already copied
+            n = s & -8L;
+        }
+        else if ((s & RESIDENT) != 0L)
+        {
+            n = w;
+        }
+        else
+        {
+            n = copy(w, s, cx);
+        }
         if (n != w)
         {
             Address.fromLong(a).store(n);
@@ -1105,9 +1128,7 @@ final class Nursery implements Uninterruptible
     /** The address young block {@code w} lives at after this collection: its copy, or itself if resident. */
     private static long forward(long w, long cx)
     {
-        Address o = Address.fromLong(w);
-        Address st = o.plus(ObjectModel.STATUS_OFFSET);
-        long s = st.loadLong();
+        long s = Address.fromLong(w + ObjectModel.STATUS_OFFSET).loadLong();
         if ((s & FWD) != 0L)
         {
             return s & -8L;                            // the copy: the status word is `copy | FWD`
@@ -1116,6 +1137,18 @@ final class Nursery implements Uninterruptible
         {
             return w;
         }
+        return copy(w, s, cx);
+    }
+
+    /**
+     * Copy young block {@code w}, whose status word read {@code s} (neither forwarded nor resident), out of the
+     * nursery; the address it lives at afterwards. Apart from {@link #forward}'s two tests so a slot naming a block
+     * already forwarded -- {@link #fwdYoung} makes the same tests inline -- does not pay this method's frame.
+     */
+    private static long copy(long w, long s, long cx)
+    {
+        Address o = Address.fromLong(w);
+        Address st = o.plus(ObjectModel.STATUS_OFFSET);
         long size = s & -8L;
         if (size < (long) ObjectModel.HEADER_SIZE || size > slot || (w & 7L) != 0L)
         {
@@ -2023,8 +2056,19 @@ final class Nursery implements Uninterruptible
                 chunkTail(a, a + ((e - a) % (CHUNK * 8L)), cx);   // ... and the short rest at the front, here
                 return;
             }
+            // Prefetch the young block named AHEAD elements on: forwarding it reads its status word, in a nursery
+            // far bigger than L2, and the loads between here and there overlap that miss instead of waiting on it.
+            long pe = e - AHEAD * 8L;
             while (a < e)
             {
+                if (a < pe)
+                {
+                    long p = Address.fromLong(a + AHEAD * 8L).loadLong();
+                    if (p >= BASE && p < END)
+                    {
+                        Magic.prefetch(p);
+                    }
+                }
                 long w = Address.fromLong(a).loadLong();
                 if (w >= BASE && w < END)              // only a young slot is a call (fwdYoung)
                 {

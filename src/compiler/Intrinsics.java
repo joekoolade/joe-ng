@@ -181,5 +181,6 @@ public final class Intrinsics
     public static final int COPY_WORDS = 148;        // magic.copyWords(dst, src, bytes): ldp/stp loop, bytes % 8 == 0
     public static final int READ_TPIDR_EL1 = 152;    // MRS TPIDR_EL1: this core's running task's stack limit
     public static final int WRITE_TPIDR_EL1 = 153;   // MSR TPIDR_EL1 (vm.StackGuard, on every task switch)
+    public static final int PREFETCH = 154;          // magic.prefetch(addr): prfm pldl1keep, [addr]
     public static final int CALL3 = 147;             // magic.call3(addr, a, b, c): x0..x2 <- a..c, blr addr, x0 result
 }
