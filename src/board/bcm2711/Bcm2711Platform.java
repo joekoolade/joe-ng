@@ -318,6 +318,7 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         i = VMStats.put(arr, len, i, Cyw43.wpaMsg2);                   // ... msg2s sent
         i = VMStats.put(arr, len, i, Cyw43.wpaHeld);                   // ... EAPOL kept from a non-EAPOL wait
         i = VMStats.put(arr, len, i, Cyw43.wpaAttempts);               // ... associations tried
+        i = VMStats.put(arr, len, i, Cyw43.netRounds);                 // ... join + DHCP rounds
         return i;
     }
 

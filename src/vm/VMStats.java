@@ -324,6 +324,16 @@ public final class VMStats
         i = put(arr, len, i, VMGc.exactMarks);                             // ... exact marks (no bitmap)
         i = put(arr, len, i, (long) VMGc.verifyExact);                     // ... gcverify=1
         i = put(arr, len, i, VMGc.exactBad);                               // ... exact words gcverify refused
+        i = put(arr, len, i, VMGc.badWord);
+        i = put(arr, len, i, VMGc.badStatus);
+        i = put(arr, len, i, VMGc.badHeader);
+        i = put(arr, len, i, VMGc.badHolder);
+        i = put(arr, len, i, VMGc.badHolderHeader);
+        i = put(arr, len, i, VMGc.badHolderStatus);
+        i = put(arr, len, i, VMGc.badSrc);
+        i = put(arr, len, i, VMGc.badFrom);
+        i = put(arr, len, i, VMGc.badMajor);
+        i = put(arr, len, i, VMGc.badMinor);
         i = put(arr, len, i, VMGc.falseBases);                             // words markBlock refused: no block fits
         i = put(arr, len, i, (long) GenCensus.on);                         // S7-0: generational census on
         i = put(arr, len, i, GenCensus.collections);                       // ... collections it classified

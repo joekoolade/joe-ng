@@ -2792,11 +2792,15 @@ public final class VM
             Uart.write(Magic.bytes("gcpretenure: on\n"));
         }
         DataReference gpr = Heap.allocData(16);
-        Nursery.par = 1;                               // the parked cores join a minor phase's drain: the default
-        if (manifestValue(conf, flen, Magic.bytes("gcpar"), gpr.toAddress(), 8) == 1 && gpr.loadUnsignedByte() == 0x30)
+        Nursery.par = 4;                               // the parked cores join a minor phase's drain: the default
+        if (manifestValue(conf, flen, Magic.bytes("gcpar"), gpr.toAddress(), 8) == 1)
         {
-            Nursery.par = 0;                           // gcpar=0: the collecting core drains alone
-            Uart.write(Magic.bytes("gcpar: off\n"));
+            int pv = gpr.loadUnsignedByte() - 0x30;
+            if (pv >= 0 && pv <= 3)
+            {
+                Nursery.par = pv;                      // gcpar=0: the serial collector; 1..3: that many workers
+                Uart.write(Magic.bytes(pv == 0 ? "gcpar: off\n" : "gcpar: workers capped\n"));
+            }
         }
         GenCensus.on = 0;
         WriteBarrier.on = 0;
@@ -5035,6 +5039,12 @@ public final class VM
     static long boardIdAddr;           // <Platform>.boardId()J — MetalBoard.boardId0()
     static long boardRebootFlagsAddr;  // <Platform>.setRebootFlags(J)J — MetalBoard.setRebootFlags0(int)
     static long boardRebootAddr;       // <Platform>.reboot()V — MetalBoard.reboot0()
+
+    /** Reset the board through its platform class; never returns. For a driver that cannot bring its device up. */
+    public static void boardReboot()
+    {
+        Magic.call0(boardRebootAddr);
+    }
     static long blockReadAddr;         // <Platform>.blockRead(JLmagic/ObjectReference;JJ)J — MetalBlock.read0(long,byte[],int,int)
     static long blockWriteAddr;        // <Platform>.blockWrite(JLmagic/ObjectReference;JJ)J — MetalBlock.write0(long,byte[],int,int)
     static long consoleAvailAddr;      // VMNatives.consoleAvailable()J — MetalConsoleIn.available0()

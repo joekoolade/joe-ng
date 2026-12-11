@@ -1547,6 +1547,19 @@ final class VMGc implements Uninterruptible
         if (free || verifyExact != 0 && !isBlockBase(w))
         {
             exactBad = exactBad + 1L;
+            if (badWord == 0L)
+            {
+                badWord = w;
+                badStatus = Address.fromLong(w).plus(8).loadLong();
+                badHeader = Address.fromLong(w).loadLong();
+                badHolder = scanSrc;
+                badHolderHeader = scanSrc > 0L ? Address.fromLong(scanSrc).loadLong() : 0L;
+                badHolderStatus = scanSrc > 0L ? Address.fromLong(scanSrc).plus(8).loadLong() : 0L;
+                badSrc = exactSrc;
+                badFrom = from;
+                badMajor = collections;
+                badMinor = Nursery.minors;
+            }
             if (exactBadPrinted < 8)
             {
                 exactBadPrinted += 1;
@@ -1631,6 +1644,19 @@ final class VMGc implements Uninterruptible
     /** Exact marks attempted (words in a heap region), and those gcverify found were no block base. */
     static long exactMarks;
     static long exactBad;
+    /** The FIRST refused exact word of the boot, kept for /gc (the UART report is not readable over the network):
+     *  the word, its status and header words, the block being traced and that block's header and status, the
+     *  allocData struct or statics slot (exactSrc), who asked, and the major / minor collection counts then. */
+    static long badWord;
+    static long badStatus;
+    static long badHeader;
+    static long badHolder;
+    static long badHolderHeader;
+    static long badHolderStatus;
+    static long badSrc;
+    static long badFrom;
+    static long badMajor;
+    static long badMinor;
     private static int exactBadPrinted;
     /** 1 once this collection has built the block-start bitmap; how many collections built it, over the boot. */
     private static int bitmapBuilt;
