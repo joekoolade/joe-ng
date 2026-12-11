@@ -13,6 +13,7 @@ package vm;
 
 import board.Uart;
 import compiler.MapInputs;
+import magic.ObjectReference;
 import magic.Address;
 import magic.DataReference;
 import magic.Magic;
@@ -177,7 +178,9 @@ final class LazyMaps
             noMap += 1L;
             return;
         }
-        VM.setJitMap(start, Loader.mapOf(all, n));
+        ObjectReference map = Loader.mapOf(all, n);
+        VM.setJitMap(start, Loader.mapAddr(map));
+        Loader.mapHold = map.toObject();                // after the publish: see Loader.gcMapOf
         built += 1L;
     }
 

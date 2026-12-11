@@ -6270,10 +6270,25 @@ public final class Loader
      * entry is dropped, and the map goes with the next collection.
      */
     /** LazyMaps: a map built late, {@code words} = the code then the map words, kept as installCompiled keeps one. */
-    static long mapOf(int[] words, int codeLen)
+    static ObjectReference mapOf(int[] words, int codeLen)
     {
-        return gcMapOf(words, codeLen);
+        return gcMapOf(words, codeLen, null, null, null);
     }
+
+    /** The address a JIT table entry holds for map array {@code arr}: its first element, or 0 for none. */
+    static long mapAddr(ObjectReference arr)
+    {
+        return arr.isNull() ? 0L : arr.toAddress().plus(ObjectModel.ARRAY_BASE_OFFSET).toLong();
+    }
+
+    /** The map array last handed to a JIT table: the store is a use AFTER the publish, which keeps the reference
+     *  live (and so the array marked) across it. Nothing reads it. */
+    static Object mapHold;
+
+    /** {@code maptest=1|2} in /etc/init: a full collection at every 16th map allocation, with the new array held
+     *  by a reference (1: nothing may be refused) or only by a raw address (2: the old hazard, on purpose). */
+    static int mapTest;
+    private static int mapTestN;
 
     /**
      * A JIT body's reference map, copied out of its compile into a MATURE int[] (O4-1b): a map never moves. It used
@@ -6285,29 +6300,45 @@ public final class Loader
      * under optjit=1). Production JITs keep these maps with the compiled method, outside the young heap, for the
      * same reason; it also takes them out of every minor's root phase.
      */
-    private static long gcMapOf(int[] words, int codeLen)
-    {
-        return gcMapOf(words, codeLen, null, null, null);
-    }
-
     /**
      * O5-1: the same, with the body's implicit null checks after the map words -- {@code iw.length} pairs (the
      * access's word, the throw block's word), their count, then {@link VM#IMPLICIT_MARK} as the array's last
      * element -- so the table lives and dies with the body's map ({@link VM#implicitNullAt} reads it).
+     *
+     * <p>Returns the ARRAY, as a reference, and the caller holds it until the JIT table names it: until then nothing
+     * else does, and a raw address is no root. It used to return the address, with the fill loops below and
+     * {@code addJitFrame}'s prologue -- yieldpoints -- between the allocation and the publish: a collection taken at
+     * one swept the new array and left the table naming a FREE block. MEASURED on virt with {@code maptest=2} (a
+     * collection forced while only the raw address names the array): `GCVERIFY: an exact word names a FREE block
+     * ... marked from <the code-root table or a JIT map entry>` and ArenaChurnProbe fails; {@code maptest=1} (the
+     * same collection, the reference held): none, and it passes. A Pi soak (2026-12-11) had shown that report's
+     * state in 1 boot of 346 -- a free block named at every full collection after the eighth -- without recording
+     * which of the two tables named it, so that this was the Pi's case is INFERRED. {@code Deopt}'s counter cell
+     * had the same bug (see {@code cellHold}).
      */
-    private static long gcMapOf(int[] words, int codeLen, int[] iw, int[] it, int[] dw)
+    private static ObjectReference gcMapOf(int[] words, int codeLen, int[] iw, int[] it, int[] dw)
     {
         int n = words.length - codeLen;
         if (n <= 0)
         {
-            return 0L;
+            return ObjectReference.nullReference();
         }
         int ni = iw == null ? 0 : iw.length;
         int nd = dw == null ? 0 : dw.length;
         // O5-2: the trap records come first, then their length and VM.DEOPT_MARK; the implicit table always follows
         // them (with a count of 0 if it is empty), so a reader finds both from the array's end.
         int extra = (ni > 0 || nd > 0 ? 2 * ni + 2 : 0) + (nd > 0 ? nd + 2 : 0);
-        Address m = Heap.allocArrayOld(n + extra, 4).plus(ObjectModel.ARRAY_BASE_OFFSET);
+        Address raw = Heap.allocArrayOld(n + extra, 4);
+        if (mapTest == 2 && (mapTestN++ & 15) == 0)
+        {
+            VMNatives.runtimeGc();                      // maptest=2: a collection while only a raw address names it
+        }
+        ObjectReference arr = raw.toObjectReference();
+        if (mapTest == 1 && (mapTestN++ & 15) == 0)
+        {
+            VMNatives.runtimeGc();                      // maptest=1: ... while this reference does
+        }
+        Address m = arr.toAddress().plus(ObjectModel.ARRAY_BASE_OFFSET);
         int k = 0;
         while (k < n)
         {
@@ -6340,7 +6371,7 @@ public final class Loader
             m.plus((n + 2 * ni + 1) * 4L).store(VM.IMPLICIT_MARK);
             OptJit.implicitChecks += ni;
         }
-        return m.toLong();
+        return arr;
     }
 
     private static void emitMethod(int i)
@@ -6400,8 +6431,9 @@ public final class Loader
         }
         if (r.frameSize > 0)                            // let VM.unwind pop this JIT'd frame
         {
-            VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize,
-                           gcMapOf(words, codeLen, r.implicitW, r.implicitT, r.deoptW));
+            ObjectReference map = gcMapOf(words, codeLen, r.implicitW, r.implicitT, r.deoptW);
+            VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize, mapAddr(map));
+            mapHold = map.toObject();                   // after the publish: see gcMapOf
         }
         int h = 0;                                      // register try/catch ranges: a throw in another JIT'd
         while (h < r.handlerCount)                      // method can unwind into this method's catch (cross-method)

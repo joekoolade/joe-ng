@@ -334,6 +334,8 @@ public final class VMStats
         i = put(arr, len, i, VMGc.badFrom);
         i = put(arr, len, i, VMGc.badMajor);
         i = put(arr, len, i, VMGc.badMinor);
+        i = put(arr, len, i, VMGc.badKind);
+        i = put(arr, len, i, VMGc.badAux);
         i = put(arr, len, i, VMGc.falseBases);                             // words markBlock refused: no block fits
         i = put(arr, len, i, (long) GenCensus.on);                         // S7-0: generational census on
         i = put(arr, len, i, GenCensus.collections);                       // ... collections it classified
