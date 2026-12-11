@@ -23,7 +23,7 @@ Newest entries are at the top.
       refused words.** Not reproduced.
   - **`gcpar=1..3` caps the drain's workers** (4 = default, 0 = serial), for experiments.
     - **TRAP: a capped-out core must still ANSWER the drain.** First version returned at once; under host load
-      (four QEMUs) ArenaChurnProbe then hung with `GC: STW TIMEOUT`, about 80% of runs (49 of 60), the default 0 of
+      (four QEMUs) ArenaChurnProbe then hung with `GC: STW TIMEOUT`, about 80% of runs (48 of 60), the default 0 of
       60. A core that met a drain's `PAR_SEQ` late -- during the NEXT collection, with a new `gcCore` -- took it for
       that one and entered `work` with no drain on. Every parked core now counts into `parExited` and the collector
       waits for all of them: 0 of 40. The default path was never affected (all parked cores already answered).
