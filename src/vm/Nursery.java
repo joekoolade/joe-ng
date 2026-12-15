@@ -570,6 +570,9 @@ final class Nursery implements Uninterruptible
     // Statistics (/gc): over the boot unless noted.
     static long minors;
     static long fulls;                                           // collections that continued as full ones
+    static long roomFulls;                                       // ... only because the mature heap could not take every nursery
+    static int roomTest;                                         // roomtest=1: the need is the whole address space (every minor goes full)
+    static long roomLast;                                        // mature free bytes at the last check (counted up to the need)
     static long copiedBytes;
     static long copiedObjects;
     static long pinnedTotal;
@@ -1038,6 +1041,19 @@ final class Nursery implements Uninterruptible
             VM.printDec((int) (VMGc.arenaTrimmed >> 10));
             board.Uart.write(Magic.bytes(" promoOtherArena="));
             VM.printDec((int) Heap.promoOtherArena);
+            int fc = 0;
+            while (fc < 4)                                                 // every place a copy looks, not only this core's
+            {
+                board.Uart.write(Magic.bytes(" freeKB"));
+                VM.printDec(fc);
+                board.Uart.putc(0x3D);
+                VM.printDec((int) (Heap.oldFreeOf(fc, Long.MAX_VALUE) >> 10));
+                fc += 1;
+            }
+            board.Uart.write(Magic.bytes(" roomAtLastCheckKB="));
+            VM.printDec((int) (roomLast >> 10));
+            board.Uart.write(Magic.bytes(" roomFulls="));
+            VM.printDec((int) roomFulls);
             board.Uart.putc(0x0A);
             halt(Magic.bytes("nursery: pin list full"));
         }

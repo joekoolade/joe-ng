@@ -194,7 +194,7 @@ final class VirtPrelude
 
     private static final long CODE_BASE = asm.CodeBuffer.LOAD_ADDRESS;
     private static final long RAM_ATTR = 0x701L;            // block | AF | SH=inner | AttrIdx 0 (Normal WB)
-    private static final long DEV_ATTR = 0x405L;            // block | AF | AttrIdx 1 (Device-nGnRnE)
+    private static final long DEV_ATTR = 0x0060_0000_0000_0405L;  // block | AF | AttrIdx 1 (Device-nGnRnE) | UXN | PXN: never executable
     private static final long TCR = 0x2_0080_3520L;         // as VMScheduler.enableMmuThisCore
     private static final long SCTLR = 0x30D0_1805L;         // as VMScheduler.enableMmuThisCore
 

@@ -88,6 +88,7 @@ final class VMGc implements Uninterruptible
             return;
         }
         gcCore = (int) (Magic.readMPIDR() & 3L);
+        VMScheduler.irqOrphanAtCollect();              // a collector that took no interrupt for 50 ms
         lastScanFrom = scanFrom;
         long gcT0 = Magic.readCNTPCT_EL0();           // the pause /gc reports: entry to the world restarting
         long daif = Magic.readDaif();                 // no preemption mid-collection: a switched-in task
@@ -208,6 +209,31 @@ final class VMGc implements Uninterruptible
             // A minor that promoted past the trigger, or whose copies found no space, continues as a full one:
             // HotSpot's young collection falling back to a full GC when the old generation cannot absorb more.
             boolean promotedFull = Heap.volumeTrigger() || Nursery.promotionFailures != failedBefore;
+            // THE PROMOTION GUARANTEE, checked for the NEXT minor phase: if what is free in the mature heap could
+            // not take every nursery whole, go on as a full collection now. The next minor's copies that find no
+            // space stay pinned, and more than the pin list holds is a halt -- MEASURED 2026-12-12 (Pi, AWFY suite
+            // run 73 on one boot): 4096 failed copies in ONE minor, the boot's first, 7 MB after a full collection,
+            // `nursery: pin list full`. Why the mature heap was dry then is NOT known. HotSpot makes the same check
+            // before a young collection and runs a full one instead; here a full collection evacuates the
+            // nurseries first, so the check is made after each minor for the one to come.
+            long roomNeed = Nursery.roomTest != 0 ? 1L << 40 : Nursery.slot * 4L;
+            Nursery.roomLast = Heap.oldFreeUpTo(roomNeed);
+            if (Nursery.roomLast < roomNeed)
+            {
+                if (!promotedFull && Nursery.minorOnly != 0 && Nursery.on == 1)
+                {
+                    Nursery.roomFulls = Nursery.roomFulls + 1L;
+                    if (Nursery.roomFulls == 1L)
+                    {
+                        Uart.write(Magic.bytes("\nGC: promotion guarantee: mature free KB="));   // once a boot
+                        printDec((int) (Nursery.roomLast >> 10));
+                        Uart.write(Magic.bytes(" below the need KB="));
+                        printDec((int) (roomNeed >> 10));
+                        Uart.write(Magic.bytes(", this minor goes on as a full collection\n"));
+                    }
+                }
+                promotedFull = true;
+            }
             if (Nursery.minorOnly != 0 && Nursery.on == 1 && !promotedFull)
             {
                 probes = fullProbes;                  // lastProbes/roots/heap/nomap describe the last full trace;
@@ -619,6 +645,10 @@ final class VMGc implements Uninterruptible
             Uart.write(Magic.bytes(" loaderOwner="));
             printDec(loaderOwner);
             Uart.write(Magic.bytes(" (collection SKIPPED)\n"));
+            if (stwTimeouts <= 3L)
+            {
+                VMScheduler.irqStateReport();          // were the unparked cores still taking interrupts?
+            }
             gcStop = 0;                               // release whoever DID park: we are not collecting
             Magic.dsb();
             Magic.sev();

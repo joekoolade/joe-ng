@@ -529,6 +529,9 @@ public final class VMStats
             i = put(arr, len, i, Pmu.gcMinorSum[mk]);
             mk += 1;
         }
+        i = put(arr, len, i, Nursery.roomFulls);
+        i = put(arr, len, i, Nursery.roomLast);
+        i = put(arr, len, i, Nursery.slot * 4L);
         return (long) i;
     }
 
@@ -590,7 +593,11 @@ public final class VMStats
         long health = VM.boardHealthAddr != 0L ? Magic.call0(VM.boardHealthAddr) : 0L;
         i = put(arr, len, i, health & 0xFFFFL);                            // measured ARM clock, MHz (0 = no firmware)
         i = put(arr, len, i, (health >>> 16) & 0xFFFFL);                   // SoC temperature, C
-        i = put(arr, len, i, health >>> 32);                               // firmware throttle flags
+        i = put(arr, len, i, (health >>> 32) & 0xFFFFFL);                  // firmware throttle flags
+        i = put(arr, len, i, health >>> 52);                               // VPU core clock now, MHz (sets the UART baud)
+        i = put(arr, len, i, (long) (board.Uart.coreHz / 1_000_000));      // ... as measured when the boot set the baud
+        i = put(arr, len, i, (long) VM.irqOrphans);                        // IRQ ORPHAN: found stuck active, ended
+        i = put(arr, len, i, VMScheduler.irqSpurious());                   // acknowledges that answered "none", all cores
         i = put(arr, len, i, (long) OptJit.on);                            // O4-1b: optjit (1 = every compile tries opt)
         i = put(arr, len, i, (long) OptJit.compiled);                      // ... bodies the opt tier compiled
         i = put(arr, len, i, (long) OptJit.declined);                      // ... it declined (Baseline compiled them)

@@ -630,6 +630,22 @@ public final class VM
     // fallback that preempts a task that has not polled for a whole quantum.
     static int    noSafepoints;             // 1 = the timer preempts at any instruction, as before S3 (/etc/init)
     static long[] yieldReqAt;
+    static long[] switchAt;                 // index = core: CNTPCT when that core last reached pickNext (SCHED GAP)
+    static long   switchGapMs = 3000L;      // the SCHED GAP threshold (gaptest=1 in /etc/init: 5 ms)
+    static long   switchGaps;               // times a core reached no switch point for more than three seconds
+    static long[] irqAt;                    // index = core: CNTPCT when that core last took an interrupt (IRQ SILENT)
+    static int[]  irqLastId;                // index = core: the interrupt number it took then
+    static long   irqSilentMs = 3000L;      // the IRQ SILENT threshold (irqtest=1 in /etc/init: 5 ms)
+    static int    irqSilentSaid;            // bit = core: already reported this boot
+    static int[]  irqOpen;                  // index = core: interrupt number + 1 acknowledged there and not yet ended
+    static int    irqOpenSaid;              // IRQ OPEN reports so far (at most three a boot)
+    static long[] irqSpur;                  // per core: acknowledges that answered "none" (spurious interrupts)
+    static int    irqOrphans;               // IRQ ORPHAN: times an interrupt was found active with none open
+    static int    irqOrphanTest;            // irqtest=1 has left its one tick un-ended
+    static int    irqEndRead;               // endread=1 in /etc/init: read the running priority after every end (an A/B)
+    static int    watchdogSecs;             // watchdog=N in /etc/init: reset the board N s after a core stops ticking
+    static int    flightPrevUnasked;        // 1 = the flight record shows the previous boot ended without asking
+    static long   wdTestAt;                 // wdtest=1: the counter value at which core 1 stops in its tick (0 = off)
     static long   stwTimeouts;              // collections that started with a core still unparked (a bug signal)
     static long[] stwLate;                  // index = core: CNTPCT when a stop-the-world gave up on it, 0 = none --
                                             //   that core reports where it was when it next reaches pickNext
@@ -1018,6 +1034,38 @@ public final class VM
         gcParked = new long[4];
         stwLate = new long[4];
         yieldReqAt = new long[4];
+        long[] sw = new long[4];
+        sw[0] = 0L;
+        sw[1] = 0L;
+        sw[2] = 0L;
+        sw[3] = 0L;
+        switchAt = sw;                                      // published only once every element is zero
+        int[] il = new int[4];
+        il[0] = 0;
+        il[1] = 0;
+        il[2] = 0;
+        il[3] = 0;
+        irqLastId = il;
+        long[] ia = new long[4];
+        ia[0] = 0L;
+        ia[1] = 0L;
+        ia[2] = 0L;
+        ia[3] = 0L;
+        irqAt = ia;                                         // published last: schedule() tests this one
+        int[] io = new int[4];
+        io[0] = 0;
+        io[1] = 0;
+        io[2] = 0;
+        io[3] = 0;
+        irqOpen = io;
+        long[] sp = new long[4];
+        int spi = 0;
+        while (spi < 4)
+        {
+            sp[spi] = 0L;
+            spi = spi + 1;
+        }
+        irqSpur = sp;
         faultRegs = new long[4 * 40];
         // Initialise every element explicitly. Heap.allocArray does NOT zero its elements (a block off the
         // free list carries whatever the dead object left), and on real hardware DRAM starts full of
@@ -2806,6 +2854,61 @@ public final class VM
         {
             Loader.mapTest = gpr.loadUnsignedByte() - 0x30;
             Uart.write(Magic.bytes("maptest: a collection at every 16th reference-map allocation\n"));
+        }
+        if (manifestValue(conf, flen, Magic.bytes("roomtest"), gpr.toAddress(), 8) == 1)
+        {
+            Nursery.roomTest = 1;                      // proves the promotion guarantee fires: no heap has that room
+            Uart.write(Magic.bytes("roomtest: the promotion guarantee asks for more than any heap has\n"));
+        }
+        int wdLen = manifestValue(conf, flen, Magic.bytes("watchdog"), gpr.toAddress(), 8);
+        int wd = 0;
+        int wdI = 0;
+        while (wdI < wdLen)
+        {
+            int ch = gpr.plus(wdI).loadUnsignedByte() & 0xFF;
+            if (ch < 0x30 || ch > 0x39)
+            {
+                break;
+            }
+            wd = wd * 10 + (ch - 0x30);
+            wdI = wdI + 1;
+        }
+        if (manifestValue(conf, flen, Magic.bytes("wdtest"), gpr.toAddress(), 8) == 1)
+        {
+            // Proves the watchdog bites and the record survives: core 1 stops in its tick 120 s from now -- but only
+            // when the previous boot did not end that way, so the board does not reset for ever.
+            if (flightPrevUnasked == 0)
+            {
+                wdTestAt = Magic.readCNTPCT_EL0() + 120L * Magic.readCNTFRQ_EL0();
+                Uart.write(Magic.bytes("wdtest: core 1 stops taking interrupts in 120 s\n"));
+            }
+            else
+            {
+                Uart.write(Magic.bytes("wdtest: not armed (the previous boot ended without asking for its reset)\n"));
+            }
+        }
+        if (wd > 0)
+        {
+            watchdogSecs = wd > 15 ? 15 : wd;          // the BCM2711 counter holds 15 s at most
+            Uart.write(Magic.bytes("watchdog: the board resets "));
+            printDec(watchdogSecs);
+            Uart.write(Magic.bytes(" s after any core stops taking interrupts\n"));
+        }
+        if (manifestValue(conf, flen, Magic.bytes("endread"), gpr.toAddress(), 8) == 1)
+        {
+            irqEndRead = 1;                            // the A/B arm: IRQ ORPHAN also looks right after every end
+            Uart.write(Magic.bytes("endread: the running priority is read after every interrupt end\n"));
+        }
+        if (manifestValue(conf, flen, Magic.bytes("irqtest"), gpr.toAddress(), 8) == 1)
+        {
+            irqSilentMs = 5L;                          // proves IRQ SILENT prints: a core 5 ms without an interrupt reports
+            Uart.write(Magic.bytes("irqtest: IRQ SILENT reports at 5 ms\n"));
+            VMScheduler.irqStateReport();              // ... and that IRQ STATE prints (the STW TIMEOUT report's)
+        }
+        if (manifestValue(conf, flen, Magic.bytes("gaptest"), gpr.toAddress(), 8) == 1)
+        {
+            switchGapMs = 5L;                          // proves SCHED GAP prints: any switch-free 5 ms reports
+            Uart.write(Magic.bytes("gaptest: SCHED GAP reports at 5 ms\n"));
         }
         GenCensus.on = 0;
         WriteBarrier.on = 0;
@@ -5566,6 +5669,7 @@ public final class VM
         printDec(Uart.armHz / 1000000);
         Uart.write(Magic.bytes("MHz\n"));
         printBuildId();
+        VMScheduler.flightBoot();                         // what the previous boot was doing, if RAM kept it
 
         // The identity-mapped MMU went on in boot(), before anything ran (see there): RAM Normal cacheable, MMIO
         // Device; every secondary core enables it too (see secondaryMain).

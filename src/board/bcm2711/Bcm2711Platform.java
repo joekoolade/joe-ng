@@ -11,6 +11,7 @@
  */
 package board.bcm2711;
 
+import board.Flight;
 import board.Irq;
 import board.Platform;
 import board.Uart;
@@ -48,7 +49,7 @@ public final class Bcm2711Platform implements magic.Uninterruptible
 
     /**
      * {@code /threads}' board health, asked of the firmware: the MEASURED ARM clock in MHz (bits 0..15), the SoC
-     * temperature in degrees C (bits 16..31) and the throttle flags (bits 32..63: bit 0 under-voltage now, 1 ARM
+     * temperature in degrees C (bits 16..31) and the throttle flags (bits 32..51: bit 0 under-voltage now, 1 ARM
      * frequency capped now, 2 throttled now, 3 soft temperature limit now; bits 16..19 the same, since boot). A
      * benchmark that slows uniformly is first a clock question, and this is the only place to read the answer.
      */
@@ -62,7 +63,10 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         int[] f = new int[1];
         f[0] = 0;
         long flags = Mailbox.tag(Bcm2711.TAG_GET_THROTTLED, f) ? (long) f[0] & 0xFFFF_FFFFL : 0L;
-        return (mhz & 0xFFFFL) | ((tempC & 0xFFFFL) << 16) | (flags << 32);
+        // Bits 52..63: the VPU core clock measured NOW, in MHz. The mini-UART's baud is this clock over the divisor
+        // the boot computed, so a value that differs from the boot's means the console is off its baud rate.
+        long coreMhz = (long) Mailbox.coreClockHz() / 1_000_000L;
+        return (mhz & 0xFFFFL) | ((tempC & 0xFFFFL) << 16) | ((flags & 0xFFFFFL) << 32) | ((coreMhz & 0xFFFL) << 52);
     }
 
     /**
@@ -81,6 +85,7 @@ public final class Bcm2711Platform implements magic.Uninterruptible
     public static void reboot()
     {
         Uart.flush();
+        Flight.global(Flight.G_ENDED).store(1L);           // the next boot's flight report: this reset was asked for
         Reset.reboot();
     }
 
@@ -230,6 +235,21 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         Gic.enable(Bcm2711.GICD, (int) id);
     }
 
+    public static long irqState(long id)
+    {
+        return Gic.state(Bcm2711.GICD, (int) id);
+    }
+
+    public static long irqDiag(long which)
+    {
+        return Gic.diag(Bcm2711.GICD, Bcm2711.GICC, (int) which);
+    }
+
+    public static void watchdog(long secs)
+    {
+        Reset.watchdog((int) secs);
+    }
+
     /** The Pi's device interrupts: the WiFi chip's SDIO card interrupt (SPI 158) wakes the net RX task. */
     public static long irqDevice(long id)
     {
@@ -324,13 +344,17 @@ public final class Bcm2711Platform implements magic.Uninterruptible
 
     /**
      * The map for the 2 MiB block at virtual {@code a}: identity, RAM Normal Inner-Shareable Write-Back (attr 0),
-     * the peripheral window from 0xFC00_0000 (UART, mailbox, ARM-local, GIC) Device-nGnRnE (attr 1).
+     * the peripheral window from 0xFC00_0000 (UART, mailbox, ARM-local, GIC) Device-nGnRnE (attr 1) and never
+     * executable (UXN and PXN, bits 54 and 53). Without those bits the CPU may fetch instructions from the window
+     * speculatively, and a read of the GIC's acknowledge register is an acknowledge. MEASURED on the Pi,
+     * 2026-12-15: interrupts found active with no acknowledge recorded -- 24 in 18 stressed AWFY runs without the
+     * bits (3 boots), 0 in 36 with them (4 boots). See {@code VMScheduler.irqOrphanCheck}.
      */
     public static long pageBlock(long a)
     {
         if (a >= 0xFC00_0000L)
         {
-            return a | 0x405L;                             // block | AF | AttrIdx=1 (Device)
+            return a | 0x0060_0000_0000_0405L;             // block | AF | AttrIdx=1 (Device) | UXN | PXN: never executable
         }
         return a | 0x701L;                                 // block | AF | SH=inner | AttrIdx=0 (Normal WB)
     }

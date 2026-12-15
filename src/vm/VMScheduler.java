@@ -13,6 +13,7 @@ package vm;
 
 import asm.A64Enc;
 import board.Board;
+import board.Flight;
 import board.Irq;
 import board.Uart;
 import magic.Address;
@@ -576,7 +577,10 @@ public final class VMScheduler implements Uninterruptible
         Magic.disableIrq();
         if (smpSched != 0)
         {
+            int c = (int) (Magic.readMPIDR() & 3L);
+            Flight.mark(c, Flight.M_SCHED_LOCK, 1);        // flight record: waiting for the scheduler lock ...
             Magic.spinLock(SCHED_LOCK);
+            Flight.mark(c, Flight.M_SCHED_LOCK, 2);        // ... holding it
         }
         return daif;
     }
@@ -587,6 +591,7 @@ public final class VMScheduler implements Uninterruptible
         if (smpSched != 0)
         {
             Magic.spinUnlock(SCHED_LOCK);
+            Flight.mark((int) (Magic.readMPIDR() & 3L), Flight.M_SCHED_LOCK, 0);
         }
         if ((daif & 0x80L) == 0L)                          // the caller had IRQs on: give them back
         {
@@ -782,6 +787,7 @@ public final class VMScheduler implements Uninterruptible
         long parSeen = Address.fromLong(Nursery.PAR_SEQ).loadLong();   // BEFORE publishing parked: a parallel drain starts only
         Magic.dsb();                                       //   after every core has, so none is missed                                       // we got here by observing gcStop; order the gcGen
         long gen = gcGen;                                  //   read after it, then publish the generation we
+        Flight.mark(core, Flight.M_PARK, 1);               // flight record: parked for a collection
         gcParked[core] = gen;                              //   parked for -- never cleared, so the NEXT
         Magic.dsb();                                       //   collection cannot mistake it for parked
         long stuck = Magic.readCNTPCT_EL0() + Magic.readCNTFRQ_EL0() * 10L;
@@ -823,6 +829,7 @@ public final class VMScheduler implements Uninterruptible
             }
         }
         Magic.dsb();
+        Flight.mark(core, Flight.M_PARK, 0);
         return curSp;                                      // the world restarts exactly where it stopped
     }
 
@@ -838,6 +845,11 @@ public final class VMScheduler implements Uninterruptible
     {
         int core = (int) (Magic.readMPIDR() & 3L);
         clearYield(core);                                  // any switch answers this core's yieldpoint request
+        if (irqSpur != null && irqAt[core] != 0L
+            && Magic.readCNTPCT_EL0() - irqAt[core] >= Magic.readCNTFRQ_EL0() / 20L)
+        {
+            irqOrphanCheck(core, 2, curSp);                // no interrupt here for 50 ms: is one stuck active?
+        }
         if (taskSafe != null)
         {
             // Whether the context being saved below (here or by gcPark) was taken at a safepoint: the svc in
@@ -857,6 +869,16 @@ public final class VMScheduler implements Uninterruptible
         if (stwLate != null && core != 0 && stwLate[core] != 0L)
         {
             stwLateReport(core, curSp);                    // a stop-the-world gave up waiting for this core
+        }
+        if (switchAt != null)
+        {
+            long swNow = Magic.readCNTPCT_EL0();
+            long swLast = switchAt[core];
+            switchAt[core] = swNow;
+            if (swLast != 0L && switchGaps < 16L && swNow - swLast > Magic.readCNTFRQ_EL0() * switchGapMs / 1000L)
+            {
+                switchGapReport(core, curSp, swNow - swLast);  // this core passed no switch point for seconds
+            }
         }
         if (gcStop != 0 && core != gcCore)
         {
@@ -954,6 +976,23 @@ public final class VMScheduler implements Uninterruptible
     static long schedule(long curSp)
     {
         int id = Irq.acknowledge();
+        if (irqOpen != null)
+        {
+            int oc = (int) (Magic.readMPIDR() & 3L);
+            int open = irqOpen[oc];
+            if (open != 0 && irqOpenSaid < 3)
+            {
+                irqOpenReport(oc, open - 1, id, curSp);    // the previous interrupt on this core was never ended
+            }
+            if (id != Irq.NONE)
+            {
+                irqOpen[oc] = id + 1;                      // open until its Irq.end below
+            }
+        }
+        if (irqAt != null)
+        {
+            irqSeen(id);                                   // IRQ SILENT: has another core stopped taking interrupts?
+        }
         if (id == Irq.timer && Prof.on != 0)
         {
             Prof.sample(curSp);                            // /prof: what this core was running, before the restart
@@ -963,7 +1002,15 @@ public final class VMScheduler implements Uninterruptible
         {
             ticks = ticks + 1L;
             Magic.writeCNTP_TVAL_EL0(timerReload);         // re-arm the next tick
-            Irq.end(id);
+            if (irqSilentMs < 3000L && irqOrphanTest == 0 && ticks > 20000L)
+            {
+                irqOrphanTest = 1;                         // irqtest=1: leave ONE tick un-ended, to prove IRQ ORPHAN
+            }
+            else
+            {
+                Irq.end(id);
+            }
+            irqClosed();
             return switchOrRequest(curSp);
         }
         if (id == Uart.spi())                              // console UART (shared RX/TX) -> the driver's rings
@@ -973,14 +1020,22 @@ public final class VMScheduler implements Uninterruptible
                 semPostRaw(Console.RX_SEM);                // wake a blocked reader (ISR-safe post)
             }
             Irq.end(id);
+            irqClosed();
             return switchOrRequest(curSp);
         }
         if (id == Irq.NONE)                                // spurious: nothing to end, don't switch
         {
+            if (irqSpur != null)
+            {
+                int sc = (int) (Magic.readMPIDR() & 3L);
+                irqSpur[sc] = irqSpur[sc] + 1L;
+                irqOrphanCheck(sc, 0, 0L);                 // did the acknowledge that answered "none" leave one active?
+            }
             return curSp;
         }
         long dev = Irq.device(id);                         // the board's drivers (virtio-net, the WiFi chip, ...)
         Irq.end(id);
+        irqClosed();
         if (dev == Irq.DEV_UNKNOWN)                        // no driver claims it: EOI, don't switch
         {
             return curSp;
@@ -1177,6 +1232,525 @@ public final class VMScheduler implements Uninterruptible
         printDec((int) (late * 1000L / Magic.readCNTFRQ_EL0()));
         Uart.write(Magic.bytes("ms after the give-up, from:"));
         hangDumpStack(curSp);
+        Magic.spinUnlock(HANG_LOCK);
+    }
+
+    /**
+     * This core has just reached the scheduler after more than {@code switchGapMs} (three seconds) without doing so; at most 16 reports a boot -- no timer tick
+     * taken, no yield, no block. Says how long, which task, and the stack it switched from. A core that ran that
+     * long with interrupts masked shows the pc where they were unmasked; one parked for a collection that long
+     * shows where it stopped. What it does NOT show is why: it is where the core RESUMED, not where it waited.
+     */
+    private static void switchGapReport(int core, long curSp, long gap)
+    {
+        switchGaps = switchGaps + 1L;
+        Magic.spinLock(HANG_LOCK);
+        Uart.write(Magic.bytes("\nSCHED GAP: core "));
+        printDec(core);
+        Uart.write(Magic.bytes(" task "));
+        printDec(coreTask[core]);
+        Uart.write(Magic.bytes(taskIdle[coreTask[core]] != 0 ? " (idle)" : ""));
+        Uart.write(Magic.bytes(" reached no switch point for "));
+        printDec((int) (gap * 1000L / Magic.readCNTFRQ_EL0()));
+        Uart.write(Magic.bytes("ms; gcGen "));
+        printDec((int) gcGen);
+        Uart.write(Magic.bytes(" gcCore "));
+        printDec(gcCore);
+        Uart.write(Magic.bytes(" gcStop "));
+        printDec(gcStop);
+        Uart.write(Magic.bytes(" ticks "));
+        printDec((int) ticks);
+        Uart.write(Magic.bytes(", resumed from:"));
+        hangDumpStack(curSp);
+        Magic.spinUnlock(HANG_LOCK);
+    }
+
+    /** Acknowledges that answered "none" (spurious interrupts), summed over the cores; 0 before the scheduler starts. */
+    static long irqSpurious()
+    {
+        if (irqSpur == null)
+        {
+            return 0L;
+        }
+        return irqSpur[0] + irqSpur[1] + irqSpur[2] + irqSpur[3];
+    }
+
+    /** A core about to collect: if it took no interrupt for 50 ms, look for one stuck active (IRQ ORPHAN). */
+    static void irqOrphanAtCollect()
+    {
+        if (irqSpur == null)
+        {
+            return;
+        }
+        int core = (int) (Magic.readMPIDR() & 3L);
+        if (irqAt[core] != 0L && Magic.readCNTPCT_EL0() - irqAt[core] >= Magic.readCNTFRQ_EL0() / 20L)
+        {
+            irqOrphanCheck(core, 3, 0L);
+        }
+    }
+
+    /**
+     * Is an interrupt ACTIVE on this core's controller interface while the scheduler has none open? The running
+     * priority (GICC_RPR) reads 0xFF when nothing is active; anything else here is an interrupt the controller
+     * holds as acknowledged and not ended, which blocks every other one on this core (all share priority 0).
+     * MEASURED on the Pi, 2026-12-14: a core that had gone silent read rpr=0, active0 and pending0 bit 30 (the
+     * tick) set, DAIF clear, timer enabled and expired, nothing open in the scheduler. Seen about once per 30 to
+     * 90 AWFY runs, on every core, at 81 C and at 61 C alike, with the parallel drain on and off. The acknowledge
+     * register is read at one site, once per interrupt, and no such read was recorded before these. MEASURED
+     * 2026-12-15: with the peripheral window mapped execute-never ({@code Bcm2711Platform.pageBlock}) 0 in 36
+     * stressed runs over 4 boots; without it 24 in 18 runs over 3 boots. That the cause is a speculative
+     * instruction fetch reading the acknowledge register is INFERRED from that, not observed.
+     * {@code where}: 0 = right after an acknowledge that answered "none", 1 = right after an end (only with
+     * {@code endread=1} in /etc/init), 2 = at a switch point and 3 = at a
+     * collection, each on a core that took no interrupt for 50 ms. Reports the first six, counts all
+     * ({@link VM#irqOrphans}), and ENDS what it finds active (the tick, the console's and the last enabled device's
+     * interrupt) so the core takes interrupts again. MEASURED: 300 AWFY runs with six of these ended at a switch
+     * point and no silent core; before, every soak ended in one within 91 runs.
+     */
+    private static void irqOrphanCheck(int core, int where, long frame)
+    {
+        long rpr = Irq.diag(3);
+        if ((rpr & 0xFFL) == 0xFFL)
+        {
+            return;
+        }
+        long act = Irq.diag(7);
+        long pend = Irq.diag(6);
+        irqOrphans = irqOrphans + 1;
+        boolean say = irqOrphans <= 6;
+        if (say)
+        {
+            Magic.spinLock(HANG_LOCK);
+            Uart.write(Magic.bytes("\nIRQ ORPHAN #"));
+            printDec(irqOrphans);
+            Uart.write(Magic.bytes(where == 0 ? " (right after an acknowledge that answered none)"
+                                   : where == 1 ? " (right after an end)"
+                                   : where == 2 ? " (at a switch point)" : " (at a collection)"));
+            Uart.write(Magic.bytes(": core "));
+            printDec(core);
+            Uart.write(Magic.bytes(" rpr="));
+            printHex(rpr);
+            Uart.write(Magic.bytes(" active0="));
+            printHex(act);
+            Uart.write(Magic.bytes(" pending0="));
+            printHex(pend);
+            Uart.write(Magic.bytes("\n  last id "));
+            printDec(irqLastId[core]);
+            Uart.write(Magic.bytes(" open "));
+            printDec(irqOpen[core]);
+            Uart.write(Magic.bytes(" ms since this core's last interrupt "));
+            printDec((int) ((Magic.readCNTPCT_EL0() - irqAt[core]) * 1000L / Magic.readCNTFRQ_EL0()));
+            Uart.write(Magic.bytes(" acknowledges that answered none, per core: "));
+            int c = 0;
+            while (c < 4)
+            {
+                printDec((int) irqSpur[c]);
+                Uart.putc(0x20);
+                c = c + 1;
+            }
+            Uart.write(Magic.bytes("ticks "));
+            printDec((int) ticks);
+            Uart.write(Magic.bytes(" task "));
+            printDec(coreTask[core]);
+            Uart.write(Magic.bytes(" gcGen "));
+            printDec((int) gcGen);
+            if (frame != 0L)
+            {
+                Uart.write(Magic.bytes(" switching from:"));
+                hangDumpStack(frame);
+            }
+        }
+        if ((act & (1L << Irq.timer)) != 0L)
+        {
+            Irq.end(Irq.timer);
+        }
+        if ((Irq.state(Uart.spi()) & 4L) != 0L)
+        {
+            Irq.end(Uart.spi());
+        }
+        if (Irq.lastEnabled > 31 && (Irq.state(Irq.lastEnabled) & 4L) != 0L)
+        {
+            Irq.end(Irq.lastEnabled);
+        }
+        if (say)
+        {
+            Uart.write(Magic.bytes("\n  after ending what was active: rpr="));
+            printHex(Irq.diag(3));
+            Uart.write(Magic.bytes(" active0="));
+            printHex(Irq.diag(7));
+            Uart.write(Magic.bytes("\n"));
+            Magic.spinUnlock(HANG_LOCK);
+        }
+    }
+
+    /** The interrupt this core acknowledged has been ended: nothing is open on it. */
+    private static void irqClosed()
+    {
+        if (irqOpen != null)
+        {
+            int core = (int) (Magic.readMPIDR() & 3L);
+            irqOpen[core] = 0;
+            if (irqEndRead != 0 && irqSpur != null)
+            {
+                irqOrphanCheck(core, 1, 0L);               // endread=1: did the controller take the end just written?
+            }
+        }
+    }
+
+    /**
+     * This core has entered the interrupt path while the interrupt it acknowledged LAST TIME was never ended (its
+     * end was not reached on this core). Says which one, what was acknowledged now, and the stack this entry
+     * interrupted: inside the interrupt path means that path was itself interrupted; anywhere else means the path
+     * left this core without ending it. At most three a boot.
+     */
+    private static void irqOpenReport(int core, int was, int now, long curSp)
+    {
+        irqOpenSaid = irqOpenSaid + 1;
+        Magic.spinLock(HANG_LOCK);
+        Uart.write(Magic.bytes("\nIRQ OPEN: core "));
+        printDec(core);
+        Uart.write(Magic.bytes(" entered the interrupt path with id "));
+        printDec(was);
+        Uart.write(Magic.bytes(" acknowledged and not ended; acknowledged now: "));
+        printDec(now);
+        Uart.write(Magic.bytes(" (-1 = none); task "));
+        printDec(coreTask[core]);
+        Uart.write(Magic.bytes("; interrupted at:"));
+        hangDumpStack(curSp);
+        Magic.spinUnlock(HANG_LOCK);
+    }
+
+    /**
+     * Note that this core took interrupt {@code id} now, and on its own tick look at the other cores: one that took
+     * its first interrupt and then none for {@code irqSilentMs} is reported, once a boot per core. Runs in the
+     * interrupt path with IRQs masked, so the report is written to the wire before it returns.
+     */
+    private static void irqSeen(int id)
+    {
+        int core = (int) (Magic.readMPIDR() & 3L);
+        long now = Magic.readCNTPCT_EL0();
+        irqAt[core] = now;
+        irqLastId[core] = id;
+        if (id != Irq.timer)
+        {
+            return;
+        }
+        long limit = Magic.readCNTFRQ_EL0() * irqSilentMs / 1000L;
+        int c = 0;
+        while (c < 4)
+        {
+            long at = irqAt[c];
+            if (c != core && at != 0L && now - at > limit && (irqSilentSaid & (1 << c)) == 0)
+            {
+                irqSilentReport(core, c, now - at);
+            }
+            if (c != core && at != 0L && now - at > limit / 60L && yieldReqAt != null && coreSched[c] != 0)
+            {
+                requestYield(c);                           // 50 ms quiet: its next yieldpoint switches, and the
+            }                                              //   switch looks for an interrupt stuck active (IRQ ORPHAN)
+            c = c + 1;
+        }
+        if (watchdogSecs != 0)
+        {
+            flightTick(core, now);                         // the record and the watchdog go together: watchdog=N
+        }
+        if (wdTestAt != 0L && core == 1 && now > wdTestAt)
+        {
+            Uart.write(Magic.bytes("\nwdtest: core 1 stops here, in its tick, interrupts masked\n"));
+            while (true)
+            {
+            }
+        }
+    }
+
+    /**
+     * This core's tick: copy the scheduler's per-core state into the flight record (a frozen core's rows stop
+     * changing, a live core's keep moving), and feed the watchdog -- but only while EVERY scheduling core has taken
+     * an interrupt in the last two seconds. One core going quiet therefore resets the board {@code watchdogSecs}
+     * later, and the next boot prints what this copy held. Plain stores, no lock: two cores ticking together write
+     * the same values a few microseconds apart.
+     */
+    private static void flightTick(int core, long now)
+    {
+        long freq = Magic.readCNTFRQ_EL0();
+        boolean all = true;
+        int c = 0;
+        while (c < 4)
+        {
+            Flight.core(c, Flight.C_IRQ_AT).store(irqAt[c]);
+            Flight.core(c, Flight.C_IRQ_ID).store((long) irqLastId[c]);
+            Flight.core(c, Flight.C_SWITCH_AT).store(switchAt != null ? switchAt[c] : 0L);
+            Flight.core(c, Flight.C_TASK).store((long) coreTask[c]);
+            Flight.core(c, Flight.C_PARKED).store(gcParked != null ? gcParked[c] : 0L);
+            Flight.core(c, Flight.C_YIELD).store((long) Address.fromLong(Heap.YIELD_CELL).plus((long) c).loadByte());
+            if (coreSched != null && coreSched[c] != 0 && c != core && now - irqAt[c] > 2L * freq)
+            {
+                all = false;
+            }
+            c = c + 1;
+        }
+        Flight.global(Flight.G_GCGEN).store(gcGen);
+        Flight.global(Flight.G_GCSTOP).store(((long) gcStop << 8) | (long) (gcCore & 0xFF));
+        Flight.global(Flight.G_TICKS).store(ticks);
+        Flight.global(Flight.G_SCHED_LOCK).store((long) Address.fromLong(SCHED_LOCK).loadInt());
+        Flight.global(Flight.G_GC_LOCK).store(Address.fromLong(GC_LOCK).loadLong());
+        Flight.global(Flight.G_UART_LOCKS).store(Uart.diagLocks());
+        Flight.global(Flight.G_FREQ).store(freq);
+        Flight.global(Flight.G_SNAP_CORE).store((long) core);
+        Flight.global(Flight.G_SNAP_AT).store(now);
+        if (watchdogSecs != 0 && all && smpSched != 0)
+        {
+            Irq.watchdog(watchdogSecs);
+            Flight.global(Flight.G_KICK_AT).store(now);
+            Flight.global(Flight.G_KICKS).store(Flight.global(Flight.G_KICKS).loadLong() + 1L);
+            Flight.global(Flight.G_WDOG).store((long) watchdogSecs);
+        }
+        // A reset does not write the caches back: without this the next boot reads whichever old copy of each line
+        // RAM last received (MEASURED 2026-12-13: per-core times 32 s apart and negative in one record). Clean every
+        // line of the record to RAM, including the mark bytes the other cores wrote.
+        long line = Flight.BASE;
+        while (line < Flight.BASE + 0x200L)
+        {
+            Magic.dcCVAC(line);
+            line = line + 64L;
+        }
+    }
+
+    /**
+     * Boot: print the flight record the PREVIOUS boot left, if RAM still holds one, then start this boot's. Every
+     * figure is what the last tick before the reset copied; times are milliseconds before that last copy. A core
+     * whose "last interrupt" is far older than the others' had stopped taking them; its marks say where it was.
+     */
+    static void flightBoot()
+    {
+        // The report lock is raw scratch RAM and used to be zeroed only by hangdump=: on a cold boot it reads all ones
+        // (MEASURED 2026-12-13, 0xFFFFFFFF), and a report then waits on it for ever. Free it before any core can report.
+        Address.fromLong(HANG_LOCK).store(0);
+        Magic.dsb();
+        long boots = 0L;
+        if (Flight.valid())
+        {
+            boots = Flight.global(Flight.G_BOOTS).loadLong();
+            flightPrevUnasked = Flight.global(Flight.G_ENDED).loadLong() != 0L ? 0 : 1;
+            long freq = Flight.global(Flight.G_FREQ).loadLong();
+            long snap = Flight.global(Flight.G_SNAP_AT).loadLong();
+            Uart.write(Magic.bytes("FLIGHT RECORD of the previous boot (boot "));
+            printDec((int) boots);
+            Uart.write(Magic.bytes(" since power-on): "));
+            Uart.write(Magic.bytes(Flight.global(Flight.G_ENDED).loadLong() != 0L ? "it asked for the reset" : "it did NOT ask for the reset"));
+            Uart.write(Magic.bytes("; watchdog "));
+            printDec((int) Flight.global(Flight.G_WDOG).loadLong());
+            Uart.write(Magic.bytes("s, kicks "));
+            printDec((int) Flight.global(Flight.G_KICKS).loadLong());
+            if (freq != 0L)
+            {
+                Uart.write(Magic.bytes(", last kick "));
+                printDec((int) ((snap - Flight.global(Flight.G_KICK_AT).loadLong()) * 1000L / freq));
+                Uart.write(Magic.bytes("ms before the last tick copy (made by core "));
+                printDec((int) Flight.global(Flight.G_SNAP_CORE).loadLong());
+                Uart.write(Magic.bytes(")\n  ticks "));
+                printDec((int) Flight.global(Flight.G_TICKS).loadLong());
+                Uart.write(Magic.bytes(" gcGen "));
+                printDec((int) Flight.global(Flight.G_GCGEN).loadLong());
+                Uart.write(Magic.bytes(" gcStop "));
+                printDec((int) (Flight.global(Flight.G_GCSTOP).loadLong() >> 8));
+                Uart.write(Magic.bytes(" gcCore "));
+                printDec((int) (Flight.global(Flight.G_GCSTOP).loadLong() & 0xFFL));
+                Uart.write(Magic.bytes(" schedLock="));
+                printHex(Flight.global(Flight.G_SCHED_LOCK).loadLong());
+                Uart.write(Magic.bytes(" gcLock="));
+                printHex(Flight.global(Flight.G_GC_LOCK).loadLong());
+                Uart.write(Magic.bytes(" uartLocks="));
+                printHex(Flight.global(Flight.G_UART_LOCKS).loadLong());
+                Uart.write(Magic.bytes("\n"));
+                int c = 0;
+                while (c < 4)
+                {
+                    Uart.write(Magic.bytes("  core "));
+                    printDec(c);
+                    Uart.write(Magic.bytes(": last interrupt "));
+                    printDec((int) ((snap - Flight.core(c, Flight.C_IRQ_AT).loadLong()) * 1000L / freq));
+                    Uart.write(Magic.bytes("ms (id "));
+                    printDec((int) Flight.core(c, Flight.C_IRQ_ID).loadLong());
+                    Uart.write(Magic.bytes("), last switch point "));
+                    printDec((int) ((snap - Flight.core(c, Flight.C_SWITCH_AT).loadLong()) * 1000L / freq));
+                    Uart.write(Magic.bytes("ms, task "));
+                    printDec((int) Flight.core(c, Flight.C_TASK).loadLong());
+                    Uart.write(Magic.bytes(" parkedGen "));
+                    printDec((int) Flight.core(c, Flight.C_PARKED).loadLong());
+                    Uart.write(Magic.bytes(" yieldReq "));
+                    printDec((int) Flight.core(c, Flight.C_YIELD).loadLong());
+                    Uart.write(Magic.bytes(" marks(isr schedLock park ringLock collect)="));
+                    int m = 0;
+                    while (m < 5)
+                    {
+                        Uart.write(Magic.bytes(" "));
+                        printDec((int) Flight.core(c, Flight.C_MARKS).plus((long) m).loadByte() & 0xFF);
+                        m = m + 1;
+                    }
+                    Uart.write(Magic.bytes("\n"));
+                    c = c + 1;
+                }
+            }
+            else
+            {
+                Uart.write(Magic.bytes(" (it never reached a tick)\n"));
+            }
+        }
+        else
+        {
+            Uart.write(Magic.bytes("flight record: none in RAM (a power-on, or the first boot of this layout)\n"));
+        }
+        Flight.begin(boots + 1L);
+    }
+
+    /**
+     * Core {@code c} has taken no interrupt for {@code gap} counter ticks, as seen from {@code core}'s tick. Every
+     * value is read here, now, from this core: what {@code c} last took, what it runs, when it last reached the
+     * scheduler, the lock words, and the controller's enabled/pending/active bits for the console and the last
+     * device interrupt enabled. It does not say why: {@code c}'s own interrupt mask and its controller interface
+     * cannot be read from another core.
+     */
+    private static void irqSilentReport(int core, int c, long gap)
+    {
+        Magic.spinLock(HANG_LOCK);
+        if ((irqSilentSaid & (1 << c)) != 0)
+        {
+            Magic.spinUnlock(HANG_LOCK);
+            return;
+        }
+        irqSilentSaid = irqSilentSaid | (1 << c);
+        long freq = Magic.readCNTFRQ_EL0();
+        Uart.write(Magic.bytes("\nIRQ SILENT: core "));
+        printDec(c);
+        Uart.write(Magic.bytes(" took no interrupt for "));
+        printDec((int) (gap * 1000L / freq));
+        Uart.write(Magic.bytes("ms (seen from core "));
+        printDec(core);
+        Uart.write(Magic.bytes("); its last was id "));
+        printDec(irqLastId[c]);
+        Uart.write(Magic.bytes(" (tick is "));
+        printDec(Irq.timer);
+        Uart.write(Magic.bytes(")\n  runs task "));
+        printDec(coreTask[c]);
+        Uart.write(Magic.bytes(taskIdle[coreTask[c]] != 0 ? " (idle)" : ""));
+        Uart.write(Magic.bytes(" state="));
+        printDec(taskState[coreTask[c]]);
+        Uart.write(Magic.bytes(" last switch point "));
+        if (switchAt != null && switchAt[c] != 0L)
+        {
+            printDec((int) ((Magic.readCNTPCT_EL0() - switchAt[c]) * 1000L / freq));
+            Uart.write(Magic.bytes("ms ago"));
+        }
+        else
+        {
+            Uart.write(Magic.bytes("never"));
+        }
+        Uart.write(Magic.bytes(" yieldReq="));
+        printDec((int) Address.fromLong(Heap.YIELD_CELL).plus((long) c).loadByte());
+        Uart.write(Magic.bytes("\n  gcGen "));
+        printDec((int) gcGen);
+        Uart.write(Magic.bytes(" gcCore "));
+        printDec(gcCore);
+        Uart.write(Magic.bytes(" gcStop "));
+        printDec(gcStop);
+        Uart.write(Magic.bytes(" ticks "));
+        printDec((int) ticks);
+        Uart.write(Magic.bytes(" schedLock="));
+        printHex((long) Address.fromLong(SCHED_LOCK).loadInt());
+        Uart.write(Magic.bytes(" gcLock="));
+        printHex(Address.fromLong(GC_LOCK).loadLong());
+        Uart.write(Magic.bytes(" uartLocks(ring<<32|line)="));
+        printHex(Uart.diagLocks());
+        Uart.write(Magic.bytes("\n  console: id "));
+        printDec(Uart.spi());
+        Uart.write(Magic.bytes(" gic(enabled=1 pending=2 active=4)="));
+        printDec((int) Irq.state(Uart.spi()));
+        Uart.write(Magic.bytes(" ier="));
+        printDec(Uart.diagIer());
+        Uart.write(Magic.bytes(" txQueued="));
+        printDec(Uart.diagQueued());
+        Uart.write(Magic.bytes("; device: id "));
+        printDec(Irq.lastEnabled);
+        Uart.write(Magic.bytes(" gic="));
+        printDec(Irq.lastEnabled != 0 ? (int) Irq.state(Irq.lastEnabled) : -1);
+        Uart.write(Magic.bytes("\n  other cores, ms since an interrupt:"));
+        int o = 0;
+        while (o < 4)
+        {
+            Uart.write(Magic.bytes(" "));
+            printDec(irqAt[o] != 0L ? (int) ((Magic.readCNTPCT_EL0() - irqAt[o]) * 1000L / freq) : -1);
+            o = o + 1;
+        }
+        Uart.write(Magic.bytes("\n"));
+        Magic.spinUnlock(HANG_LOCK);
+    }
+
+    /**
+     * The interrupt state THIS core can read, now, on one block of lines: how long since each core took an
+     * interrupt, this core's mask and timer control, the controller's registers as this core sees them, and the
+     * enabled/pending/active bits of the console and device interrupts. Callable from any context; it reports
+     * values only and names no cause.
+     */
+    static void irqStateReport()
+    {
+        int core = (int) (Magic.readMPIDR() & 3L);
+        long freq = Magic.readCNTFRQ_EL0();
+        Magic.spinLock(HANG_LOCK);
+        Uart.write(Magic.bytes("IRQ STATE from core "));
+        printDec(core);
+        Uart.write(Magic.bytes(": ms since each core took an interrupt (-1 never):"));
+        int o = 0;
+        while (o < 4)
+        {
+            Uart.write(Magic.bytes(" "));
+            printDec(irqAt != null && irqAt[o] != 0L ? (int) ((Magic.readCNTPCT_EL0() - irqAt[o]) * 1000L / freq) : -1);
+            Uart.write(Magic.bytes("(id "));
+            printDec(irqLastId != null ? irqLastId[o] : -1);
+            Uart.write(Magic.bytes(")"));
+            o = o + 1;
+        }
+        Uart.write(Magic.bytes(" ticks "));
+        printDec((int) ticks);
+        Uart.write(Magic.bytes("\n  this core: daif="));
+        printHex(Magic.readDaif());
+        Uart.write(Magic.bytes(" cntp_ctl(enable=1 imask=2 istatus=4)="));
+        printDec((int) Magic.readCNTP_CTL_EL0());
+        Uart.write(Magic.bytes(" gicd_ctlr="));
+        printDec((int) Irq.diag(0));
+        Uart.write(Magic.bytes(" gicc_ctlr="));
+        printDec((int) Irq.diag(1));
+        Uart.write(Magic.bytes(" pmr="));
+        printDec((int) Irq.diag(2));
+        Uart.write(Magic.bytes(" runningPrio(255=none active)="));
+        printDec((int) Irq.diag(3));
+        Uart.write(Magic.bytes(" highestPending(1023=none)="));
+        printDec((int) Irq.diag(4));
+        Uart.write(Magic.bytes("\n  ints 0..31 on this core: enabled="));
+        printHex(Irq.diag(5));
+        Uart.write(Magic.bytes(" pending="));
+        printHex(Irq.diag(6));
+        Uart.write(Magic.bytes(" active="));
+        printHex(Irq.diag(7));
+        Uart.write(Magic.bytes(" (tick is id "));
+        printDec(Irq.timer);
+        Uart.write(Magic.bytes(")\n  console id "));
+        printDec(Uart.spi());
+        Uart.write(Magic.bytes(" gic(enabled=1 pending=2 active=4)="));
+        printDec((int) Irq.state(Uart.spi()));
+        Uart.write(Magic.bytes(" ier="));
+        printDec(Uart.diagIer());
+        Uart.write(Magic.bytes(" txQueued="));
+        printDec(Uart.diagQueued());
+        Uart.write(Magic.bytes("; device id "));
+        printDec(Irq.lastEnabled);
+        Uart.write(Magic.bytes(" gic="));
+        printDec(Irq.lastEnabled != 0 ? (int) Irq.state(Irq.lastEnabled) : -1);
+        Uart.write(Magic.bytes("; schedLock="));
+        printHex((long) Address.fromLong(SCHED_LOCK).loadInt());
+        Uart.write(Magic.bytes(" uartLocks="));
+        printHex(Uart.diagLocks());
+        Uart.write(Magic.bytes("\n"));
         Magic.spinUnlock(HANG_LOCK);
     }
 

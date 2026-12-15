@@ -37,6 +37,22 @@ public final class Reset
     private static final int  PM_RSTC_FULL_RESET = 0x0000_0020;
 
     /** Reset the SoC; never returns (the firmware reloads {@code kernel8.img} and reboots). */
+    /**
+     * Arm (or re-arm) the watchdog for a full reset {@code secs} seconds from now; the counter runs at 65536 Hz and
+     * is 20 bits wide, so 15 s is the most it holds. Calling this again before it expires is the "kick".
+     */
+    public static void watchdog(int secs)
+    {
+        int t = secs * 65536;
+        if (t > 0xFFFFF)
+        {
+            t = 0xFFFFF;
+        }
+        Address.fromLong(PM_WDOG).store(PM_PASSWORD | t);
+        int r = Address.fromLong(PM_RSTC).loadInt() & PM_RSTC_WRCFG_CLR;
+        Address.fromLong(PM_RSTC).store(PM_PASSWORD | r | PM_RSTC_FULL_RESET);
+    }
+
     public static void reboot()
     {
         Address.fromLong(PM_WDOG).store(PM_PASSWORD | 10);            // ~10 watchdog ticks, then bite

@@ -4,6 +4,68 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE PERIPHERAL WINDOW IS MAPPED EXECUTE-NEVER; THE STUCK-ACTIVE INTERRUPTS STOP (2026-12-15).** Follows the
+  card below, whose "NOT known" this answers in part.
+  - **The change.** `Bcm2711Platform.pageBlock` mapped everything from 0xFC00_0000 as Device memory WITHOUT the
+    execute-never bits (descriptor `a | 0x405`). It now sets UXN and PXN (bits 54, 53). The QEMU `virt` mappings
+    (`VirtPlatform.pageBlock`, `VirtPrelude.DEV_ATTR`) had the same omission and get the same bits.
+  - **A reproducer.** A 41 MB staged upload looped during each AWFY run (`PUT /boot/kernel8.img.new`, then
+    `POST /boot/discard`) raises the rate from about 1 per 30 to 90 runs to more than 1 per run on most boots.
+  - **MEASURED, Pi, two images from one source and one `/etc/init` (`watchdog=15`, `endread=1`), differing in that
+    one line, alternating fresh boots, 6 stressed runs per boot** (stuck interrupts ended, from `/threads`):
+    without the bits (`6398d23258025ddb`) 10, 9, 5; with them (`e29901b406c4b25f`) 0, 0. Earlier the same day the
+    image with the bits had 0 in 24 more stressed runs over two boots. Total: 24 in 18 runs without, 0 in 36 with.
+    No run failed in either arm; no core went silent.
+  - **The comparison stopped early: 5 boots were planned, 3 and 2 ran.** The third trial boot of the image with
+    the bits never came up: the serial capture ends at `boot: tryboot.txt written, flag set; resetting` and the
+    board did not answer on the network afterwards. Why is NOT known (the same image had booted four times).
+  - **One non-reproducing boot.** An image without the bits and with the plain `/etc/init` (`9e75e47a4614a725`)
+    had 0 in 8 stressed runs. So a clean boot without the bits does happen; the three above did not have one.
+  - **INFERRED, not observed:** the mechanism is a speculative instruction fetch from the window that reads the
+    GIC's acknowledge register (a read there acknowledges). What is measured is only that the bits remove it.
+  - **Spurious acknowledges are unchanged** (about 50,000 per stressed run in both arms, nearly all on core 0).
+    INFERRED: the WiFi interrupt is masked while still pending; harmless.
+  - **Ruled out on the way (MEASURED):** reading the running priority after every end (`endread=1`) makes no
+    difference (30 runs per arm); uploads alone, with no benchmark running, gave about 10,000 spurious each and no
+    stuck interrupt.
+  - The heal below stays as a backstop, with its `/threads` counters.
+  - `make test`: rc 0, 0 FAIL. `virt`, TickProbe: `TickProbe TICKS` under HVF and under TCG. NOT yet run: an
+    unstressed soak on the Pi with the bits.
+
+- **A CORE THAT STOPS TAKING INTERRUPTS HAS THE TICK STUCK ACTIVE IN THE GIC; THE SCHEDULER NOW ENDS IT
+  (2026-12-14).** The cause was OPEN when this was written (see the card above); the hang it produced is gone in
+  521 runs.
+  - **The symptom.** In the no-reboot AWFY soak on the Pi one core stopped taking interrupts after 25 to 91 runs
+    (four trial builds), the world then would not stop, and the board hung.
+  - **MEASURED on the silent core (`IRQ SELF`, since removed):** `GICC_RPR=0`, `active0` and `pending0` bit 30 (the
+    tick, PPI 30) set, `HPPIR=0x3FF`, DAIF clear, `CNTP_CTL=5` (enabled, expired), nothing open in the scheduler.
+    Every interrupt has priority 0, so an active one blocks all the others on that core. A healthy core reads
+    `RPR=0xFF`, `active0=0`.
+  - **The fix is a heal, not a cure.** `VMScheduler.irqOrphanCheck`: a core that took no interrupt for 50 ms reads
+    its running priority at its next switch point and at a collection's entry, and after any acknowledge that
+    answered "none"; if one is active it ends the tick, the console's and the last enabled device's interrupt.
+    A core's tick also asks any core quiet for 50 ms to yield, so it reaches a switch point. `IRQ ORPHAN` reports
+    the first six; `/threads` counts all, with the spurious acknowledges.
+  - **Pi, 521 runs on one boot (7 h 10 min to run 300), 0 failed, no silent core, no reset.** Six stuck ticks in the
+    first 195 runs (near runs 13, 100, 136, 157, 183, 195; all four cores), each ended at a switch point 65 to
+    191 ms after the core's last interrupt, `RPR` back to 0xFF. The count after run 195 was not recorded (that
+    build printed six and exposed no counter).
+  - **`irqtest=1` proof** (one tick deliberately left un-ended after tick 20000): `IRQ ORPHAN #1 (at a switch
+    point)` 64 ms later, healed, counter 1 on `/threads`. The forced case prints the SAME state as the wild one.
+  - **What it is NOT (each MEASURED):** not a task resuming with IRQs masked (DAIF clear; a resume check never
+    fired); not the parallel drain (`gcpar=0`: three more, one on a core that was collecting); not heat (61 C with
+    a fan: 6 in 195 runs; before the fan about 1 per 30 to 90); not always after a spurious acknowledge (five of
+    the six above had none recorded; two on another build were caught right after one).
+  - **NOT known:** how the controller gets there. The acknowledge register is read at one site, once per interrupt,
+    and the GIC is device-mapped. `OptTier` already records an opt-compiled `irqAck` leaving an interrupt active.
+    INFERRED only: under doubled load at 81 C the rate was 6 in 15 minutes -- load or heat, not separated.
+  - **Also in this change.** `watchdog=N` in `/etc/init` (the board resets when a scheduling core goes quiet, and
+    the next boot prints the flight record); `IRQ SILENT` / `IRQ OPEN` reports; the promotion guarantee and its
+    `/gc` rows; the VPU core clock on `/threads`.
+  - **Serial garbage, MEASURED:** at 81 C the firmware drops the VPU core clock 166 -> 133 MHz and the mini-UART
+    baud follows (44 garbled lines in one hot run, 0 in 521 runs at 60-62 C). Not fixed in software.
+  - `make test`: rc 0, 0 FAIL.
+
 - **A NEW REFERENCE MAP IS HELD BY A REFERENCE UNTIL THE JIT TABLE NAMES IT; THE PARALLEL DRAIN SCANS ITS ROOTS IN
   ORDER FIRST (2026-12-11).** One unexplained stall is OPEN at the end of this card.
   - **The dangling map.** `Loader.gcMapOf` allocated a mature `int[]` and returned its ADDRESS; the fill loops and

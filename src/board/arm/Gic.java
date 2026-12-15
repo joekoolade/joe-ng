@@ -36,6 +36,8 @@ public final class Gic implements magic.Uninterruptible
     private static final long GICD_IGROUPR    = 0x080;   // 1 bit/INTID: 0 = group0, 1 = group1
     private static final long GICD_ISENABLER  = 0x100;   // 1 bit/INTID: write 1 to enable forwarding
     private static final long GICD_ICENABLER  = 0x180;   // 1 bit/INTID: write 1 to disable forwarding
+    private static final long GICD_ISPENDR    = 0x200;   // 1 bit/INTID: reads 1 while pending
+    private static final long GICD_ISACTIVER  = 0x300;   // 1 bit/INTID: reads 1 while active (acknowledged, not ended)
     private static final long GICD_IPRIORITYR = 0x400;   // 1 byte/INTID
     private static final long GICD_ITARGETSR  = 0x800;   // 1 byte/INTID: CPU target list (SPIs only)
 
@@ -136,6 +138,67 @@ public final class Gic implements magic.Uninterruptible
     public static void disable(long gicd, int intid)
     {
         word(gicd + GICD_ICENABLER, intid).store(bit(intid));
+    }
+
+    /**
+     * The distributor's view of {@code intid}, for a diagnostic: bit 0 = forwarding enabled, bit 1 = pending,
+     * bit 2 = active. INTIDs below 32 are banked per core, so for those this is the CALLING core's view.
+     */
+    public static long state(long gicd, int intid)
+    {
+        long s = 0L;
+        if ((word(gicd + GICD_ISENABLER, intid).loadInt() & bit(intid)) != 0)
+        {
+            s = s | 1L;
+        }
+        if ((word(gicd + GICD_ISPENDR, intid).loadInt() & bit(intid)) != 0)
+        {
+            s = s | 2L;
+        }
+        if ((word(gicd + GICD_ISACTIVER, intid).loadInt() & bit(intid)) != 0)
+        {
+            s = s | 4L;
+        }
+        return s;
+    }
+
+    /**
+     * One controller register as it reads now, for a diagnostic: 0 = GICD_CTLR, 1 = GICC_CTLR, 2 = GICC_PMR,
+     * 3 = GICC_RPR (running priority; 0xFF = no interrupt active on this core), 4 = GICC_HPPIR (highest pending
+     * for this core; 1023 = none), 5/6/7 = GICD_ISENABLER0 / ISPENDR0 / ISACTIVER0 (this core's SGIs and PPIs).
+     * The GICC registers and the three banked words are the CALLING core's.
+     */
+    public static long diag(long gicd, long gicc, int which)
+    {
+        if (which == 0)
+        {
+            return (long) Address.fromLong(gicd).loadInt() & 0xFFFFFFFFL;
+        }
+        if (which == 1)
+        {
+            return (long) Address.fromLong(gicc + GICC_CTLR).loadInt() & 0xFFFFFFFFL;
+        }
+        if (which == 2)
+        {
+            return (long) Address.fromLong(gicc + GICC_PMR).loadInt() & 0xFFFFFFFFL;
+        }
+        if (which == 3)
+        {
+            return (long) Address.fromLong(gicc + 0x014).loadInt() & 0xFFFFFFFFL;
+        }
+        if (which == 4)
+        {
+            return (long) Address.fromLong(gicc + 0x018).loadInt() & 0xFFFFFFFFL;
+        }
+        if (which == 5)
+        {
+            return (long) Address.fromLong(gicd + GICD_ISENABLER).loadInt() & 0xFFFFFFFFL;
+        }
+        if (which == 6)
+        {
+            return (long) Address.fromLong(gicd + GICD_ISPENDR).loadInt() & 0xFFFFFFFFL;
+        }
+        return (long) Address.fromLong(gicd + GICD_ISACTIVER).loadInt() & 0xFFFFFFFFL;
     }
 
     /** Resume forwarding {@code intid} (GICD_ISENABLER) after servicing. */
