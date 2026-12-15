@@ -18,7 +18,7 @@ layout, relocation and image emission.
 Exactly two things are taken rather than built: a stock JVM to run the writer,
 and whatever the machine uses to load the image (on the Pi, its GPU firmware).
 Nothing else touches it. The seed JVM is a permanent build-time tool, like
-`javac`: the writer is not meant to run on the metal.
+`javac`.
 
 ```
   your .class files
