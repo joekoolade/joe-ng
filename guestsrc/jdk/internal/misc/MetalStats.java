@@ -134,6 +134,8 @@ public final class MetalStats
         "... first refused: asked from (-1 = precise trace)",
         "... first refused: major collections then",
         "... first refused: minor collections then",
+        "... first refused: named by (1 = a JIT reference map, 2 = a code root)",
+        "... first refused: that method's code start, or the root's owning buffer",
         "FALSE BLOCK BASES refused by the mark (status word fits no block)",
         "generational census on (S7-0; gcgen=1)",
         "... collections classified",

@@ -4,6 +4,41 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A NEW REFERENCE MAP IS HELD BY A REFERENCE UNTIL THE JIT TABLE NAMES IT; THE PARALLEL DRAIN SCANS ITS ROOTS IN
+  ORDER FIRST (2026-12-11).** One unexplained stall is OPEN at the end of this card.
+  - **The dangling map.** `Loader.gcMapOf` allocated a mature `int[]` and returned its ADDRESS; the fill loops and
+    `VM.addJitFrame`'s prologue are yieldpoints, and a raw address is no root. A collection taken there swept the
+    array and the JIT table then named a FREE block; once the block was reused the method's frames were walked by
+    whatever lay there. `gcMapOf` now returns an `ObjectReference`, held across the publish (`Loader.mapHold` is
+    the use after it); the same for `LazyMaps`. `Deopt`'s counter cell had this bug before (`cellHold`).
+    - **Pi soak (serial Havlak, 346 fresh boots): boot 190 had 29 refused exact words** -- a FREE block (status
+      0x65, in core 1's arena) named by the code-root table or a JIT map entry at every full collection after the
+      eighth, and no benchmark failure in that boot. That build did not record which table.
+    - **Virt, `maptest=2`** (a collection forced while only the raw address names the array): `GCVERIFY: an exact
+      word names a FREE block ... marked from <the code-root table or a JIT map entry>`, ArenaChurnProbe fails.
+      **`maptest=1`** (the same collection, the reference held): no report, passes.
+    - That this was the Pi's case, and the cause of the one Havlak `NullPointerException` (card of 2026-12-10), is
+      INFERRED from the matching report. `/gc` now also records which table named the first refused word and the
+      method's code start.
+    - NOT audited: code roots (`noteCodeRoot`) and `VMNatives.allocOldBytes`, which also hand out raw addresses.
+  - **Copy order.** DeltaBlue's +5-6% with the parallel drain was in the PROGRAM (Pi, 5 boots per arm, mean ms;
+    program = run - minor phases): serial 4034 / 3513; 1 worker 4529 / 3758; 2: 4279 / 3785; 3: 4259 / 3845;
+    4: 4167 / 3798. The same with one worker as with four, so it is what the parallel path does, not the cores.
+    - The remembered set queued every root and the workers POPPED that queue, so each root's whole subtree was
+      copied between two roots' children. `Nursery.rootsPar`: workers claim the roots in queue order, 32 at a time,
+      and scan every one before any copy -- the serial order (remset, then drain).
+    - After: 1 worker 4280 / 3498; 4 workers 3950 / 3561. Suite, 3 boots, best of 3, against the default-on build
+      before: geomean +0.0%; DeltaBlue -5.3%, CD +4.2% (not looked into), Havlak +0.5%.
+  - Host: `make test`; virt, 19 GC probes at default, `gcpar=1`, `gcpar=3`, `--opt all`, `gcnursery=2`: 19/19 each;
+    ArenaChurnProbe under four-way load, default and `gcpar=3`: 0 hangs in 64.
+  - **OPEN: A ~40 s STALL, 2 SUITE BOOTS IN 52 ON THIS BUILD, 0 IN THE 115 SUITE LOGS SAVED FROM 7-10 DECEMBER.**
+    - Boot A (serial log): at the start of List, `LOADER LOCK stuck >10s: owner task 6 state 4 ... lazy first-call
+      compile held 13481ms`; no `GC:` line; List's harness wall 49.5 s around a normal 9.06 s run.
+    - Boot B (`/gc`): Havlak's fourth iteration took 44.1 s; "skipped: the world would not stop" 42; the web
+      server did not answer during it.
+    - Both recover by themselves, and both sit near the same uptime. An UNTESTED lead: 2^31 counter ticks at 54 MHz
+      are 39.8 s. Whether today's changes cause it is NOT known; the control is a suite soak on main.
+
 - **THE BOOT RETRIES THE WIFI JOIN AND DHCP; FIRST REFUSED WORD ON `/gc`; `gcpar=1..3` CAPS THE WORKERS (2026-12-11).**
   - **Symptom:** some boots end with no network -- the join times out, or (serial log) the join holds and four DHCP
     DISCOVERs draw no offer -- and the board then sits unreachable until a power-cycle. It stopped an unattended

@@ -1021,7 +1021,10 @@ final class VMGc implements Uninterruptible
             if (m > 0L)                                // a map array; a stub frame's entry holds a descriptor
             {
                 exactFrom = 0L;
+                exactKind = 1L;
+                exactAux = VM.jitLocalTable.plus(i * 24L).loadLong();
                 tryMarkExact(m - ObjectModel.ARRAY_BASE_OFFSET);
+                exactKind = 0L;
             }
             i += 1L;
         }
@@ -1041,10 +1044,13 @@ final class VMGc implements Uninterruptible
             {
                 // S6d: the entry says what it is -- an object (marked at w) or an allocData payload (one header lower)
                 exactFrom = 0L;
+                exactKind = 2L;
+                exactAux = p.plus(8L).loadLong();
                 if (tryMarkExact((e & 1L) != 0L ? w - 16L : w))
                 {
                     found = found + 1L;
                 }
+                exactKind = 0L;
             }
             else
             {
@@ -1559,6 +1565,8 @@ final class VMGc implements Uninterruptible
                 badFrom = from;
                 badMajor = collections;
                 badMinor = Nursery.minors;
+                badKind = exactKind;
+                badAux = exactAux;
             }
             if (exactBadPrinted < 8)
             {
@@ -1657,6 +1665,12 @@ final class VMGc implements Uninterruptible
     static long badFrom;
     static long badMajor;
     static long badMinor;
+    /** ... and which table named it: 1 a JIT reference map (aux = the method's code start), 2 a code root (aux =
+     *  the owning code buffer), 0 neither. */
+    static long badKind;
+    static long badAux;
+    private static long exactKind;
+    private static long exactAux;
     private static int exactBadPrinted;
     /** 1 once this collection has built the block-start bitmap; how many collections built it, over the boot. */
     private static int bitmapBuilt;

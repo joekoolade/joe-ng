@@ -118,7 +118,10 @@ final class Nursery implements Uninterruptible
     private static int parIdle;                                  // ... of them idle (under PAR_LOCK)
     private static int parExited;                                // ... parked cores that have left it (under PAR_LOCK)
     private static int parCap;                                   // worker indexes below this join the drain (4 = all parked cores)
-    private static long poolSp;                                  // the pool is [WORK, poolSp) (under PAR_LOCK)
+    private static long poolSp;                                  // the pool is [poolBase, poolSp) (under PAR_LOCK)
+    private static long poolBase;                                // ... above the roots: [WORK, poolBase), what the
+    private static long rootNext;                                //   remembered set queued, handed out in order from here
+    private static final long ROOT_BATCH = 32L;                  // root entries a worker claims at a time
     private static final long PAR_LOCK = 0x0302_01C0L;           // a spinlock word beside GC_LOCK and IdentityHash's
     private static final long GIVE_MIN = 16L;                    // entries a worker keeps to itself
     private static final long AHEAD = 4L;                        // elements an array scan prefetches ahead
@@ -172,7 +175,9 @@ final class Nursery implements Uninterruptible
             drain(CTX);
             return;
         }
-        poolSp = Address.fromLong(CTX + C_SP).loadLong();     // the collecting core's worklist is the pool
+        poolSp = Address.fromLong(CTX + C_SP).loadLong();     // the collecting core's worklist: the roots, the pool above
+        poolBase = poolSp;
+        rootNext = WORK;
         int k = 0;
         while (k < 4)
         {
@@ -225,11 +230,12 @@ final class Nursery implements Uninterruptible
         Address c = Address.fromLong(cx);
         long t0 = Magic.readCNTPCT_EL0();
         long idle = 0L;
+        rootsPar(cx);
         while (true)
         {
             drainPar(cx);
             parLock();
-            if (poolSp > WORK)
+            if (poolSp > poolBase)
             {
                 take(c);
                 parUnlock();
@@ -242,10 +248,10 @@ final class Nursery implements Uninterruptible
             // by a worker that is not idle: once every worker is idle none can leave, so the count is final.
             while (true)
             {
-                if (poolSp > WORK)
+                if (poolSp > poolBase)
                 {
                     parLock();
-                    if (poolSp > WORK)
+                    if (poolSp > poolBase)
                     {
                         parIdle = parIdle - 1;
                         take(c);
@@ -272,7 +278,7 @@ final class Nursery implements Uninterruptible
     /** Under PAR_LOCK, the worker's stack empty: move a chunk of the pool onto it. */
     private static void take(Address c)
     {
-        long have = (poolSp - WORK) >> 3;
+        long have = (poolSp - poolBase) >> 3;
         long k = have / (long) (2 * parN);                 // a share, so a short pool -- a few array chunks -- is
         if (k < 1L)                                        //   not one worker's
         {
@@ -425,6 +431,68 @@ final class Nursery implements Uninterruptible
         return c.plus(C_SP).loadLong();
     }
 
+    /**
+     * The roots of a parallel drain -- the residents and what the remembered set queued -- in the order they were
+     * queued, a batch at a time, and every one scanned BEFORE this worker scans any copy: the serial order (remset,
+     * then drain), so the blocks one logged object names are copied side by side. Popping the queue instead copied
+     * each root's whole subtree between two roots' children, and the program ran 7-9% slower on what that laid
+     * out (DeltaBlue, MEASURED 2026-12-11: the same with one worker as with four).
+     */
+    private static void rootsPar(long cx)
+    {
+        Address c = Address.fromLong(cx);
+        Address young = c.plus(C_YOUNG);
+        while (true)
+        {
+            parLock();
+            long r = rootNext;
+            long e = r + ROOT_BATCH * 8L;
+            if (e > poolBase)
+            {
+                e = poolBase;
+            }
+            rootNext = e;
+            parUnlock();
+            if (r >= e)
+            {
+                return;
+            }
+            while (r < e)
+            {
+                long b = Address.fromLong(r).loadLong();
+                young.store(0L);
+                if ((b & 3L) != 0L)
+                {
+                    if ((b & 1L) != 0L)
+                    {
+                        queuedSlot(b - 1L, cx);
+                    }
+                    else
+                    {
+                        chunkTail(b - 2L, b - 2L + CHUNK * 8L, cx);
+                    }
+                }
+                else
+                {
+                    scanSlots(b, cx);
+                    if (young.loadLong() != 0L)
+                    {
+                        WriteBarrier.log(b);
+                    }
+                }
+                r += 8L;
+            }
+            if (parIdle != 0 && poolSp == poolBase)
+            {
+                long n = (c.plus(C_SP).loadLong() - c.plus(C_BASE).loadLong()) >> 3;
+                if (n >= GIVE_MIN)
+                {
+                    give(c, n >> 1);
+                }
+            }
+        }
+    }
+
     /** {@link #drain} for a parallel worker: the same, and it gives half its stack up when the pool is empty and
      *  another worker is idle. */
     private static void drainPar(long cx)
@@ -462,7 +530,7 @@ final class Nursery implements Uninterruptible
                     WriteBarrier.log(b);               // atomic: the remembered set is not being scanned now
                 }
             }
-            if (parIdle != 0 && poolSp == WORK)
+            if (parIdle != 0 && poolSp == poolBase)
             {
                 long n = (c.plus(C_SP).loadLong() - base) >> 3;
                 if (n >= GIVE_MIN)

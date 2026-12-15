@@ -2802,6 +2802,11 @@ public final class VM
                 Uart.write(Magic.bytes(pv == 0 ? "gcpar: off\n" : "gcpar: workers capped\n"));
             }
         }
+        if (manifestValue(conf, flen, Magic.bytes("maptest"), gpr.toAddress(), 8) == 1)
+        {
+            Loader.mapTest = gpr.loadUnsignedByte() - 0x30;
+            Uart.write(Magic.bytes("maptest: a collection at every 16th reference-map allocation\n"));
+        }
         GenCensus.on = 0;
         WriteBarrier.on = 0;
         Nursery.arm(mode, kb);
