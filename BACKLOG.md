@@ -3,6 +3,35 @@
 Open work items, highest value first. When one is taken, its result goes in `STATUS.md` as an increment card and
 the item leaves this list; new findings that are not fixed on the spot come here.
 
+## Interrupts stuck active in the GIC (state at 2026-12-15)
+
+Where the hunt stands; the detail and every measurement are in the two top cards of `STATUS.md`.
+
+- **In the tree as of this change:** the execute-never bits on the device mappings (`Bcm2711Platform.pageBlock`,
+  `VirtPlatform.pageBlock`, `VirtPrelude.DEV_ATTR`), the heal (`VMScheduler.irqOrphanCheck`) with its `/threads`
+  counters, `watchdog=N`, `endread=1`, `irqtest=1`, the flight record and `demo/GcPage`.
+- **State of the Pi.** It runs the execute-never image (`e29901b406c4b25f`) as a trial boot. The card's committed
+  image is still the baseline `9ecb83f289affbd6`, which has neither the bits nor the heal; a power cycle returns
+  to it. Still to do: make an image built from main the committed one.
+- **What is MEASURED.** Without the bits: 24 stuck interrupts in 18 stressed AWFY runs (3 boots), and 19 in 65
+  unstressed runs on one boot. With them: 0 in 36 stressed runs (4 boots) and 0 in 51 unstressed runs on one boot
+  (1 h 14 min, 0 failed, 0 spurious acknowledges). The reproducer is `/tmp/awfy/upstress.sh` (a looping 41 MB
+  staged upload during each run); it is not in the repository.
+- **Open: the mechanism is INFERRED.** A speculative instruction fetch from the device window reading the GIC's
+  acknowledge register fits, but nothing observed it. A direct test: leave the bits off and unmap only the 2 MiB
+  block holding the GIC CPU interface from the instruction side, or move the bits block by block.
+- **Open: one trial boot never came up.** At the end of the third boot WITHOUT the bits the board wrote
+  `boot: tryboot.txt written, flag set; resetting`, printed nothing more and stayed off the network until it was
+  power-cycled. The image it was to start then booted five times in a row. So the reset (`board/bcm2711/Reset`,
+  changed in this tree) or the firmware's tryboot is suspect, not that image. Not reproduced.
+- **Open: is a longer soak needed?** 51 unstressed runs is short beside the 521-run soak of the heal alone.
+- **Open: keep or drop `endread=1`.** It made no measurable difference (30 runs per arm). The heal and its
+  counters stay as a backstop either way.
+- **Open: about 50,000 spurious acknowledges per stressed run on core 0,** with or without the bits. INFERRED: the
+  WiFi interrupt (SPI 158) is masked in its handler while still pending. Harmless so far; not confirmed.
+- **Open: serial garbage when the firmware throttles** (81 C: VPU clock 166 -> 133 MHz and the mini-UART baud
+  follows). Re-reading the clock on a timer and resetting the divisor would fix it; not started.
+
 ## WiFi
 
 - **Key install stalls on slow boots (2026-11-14).** On some boots the firmware leaves ioctls unanswered for ~7 s
@@ -281,6 +310,44 @@ Constraints that hold across all phases:
   stopped with `nursery: a block with a bad size @0x0000000020000003` and hung (log:
   /tmp/joeng-regress/20261201-075744-32784). Built before the Throwable-sentinel fix; not reproduced in 3 solo boots
   and every batch after it. The odd address (+3) is the first thing to explain if it recurs.
+
+## Class loading
+
+- **Bytecode verification (2026-12-12).** Loaded classes are compiled without being verified: nothing in `src/` reads
+  a `StackMapTable` (checked by grep, 2026-12-12). `PLAN.md` §3 names verification as one of the three things that
+  stand in for hardware protection at a single privilege level, so a malformed or hostile class -- one uploaded
+  through `/run`, say -- can make the compiler emit code that reads or branches anywhere. The work is the JVMS §4.10.1
+  type-checking verifier (classfile version 50 and up, driven by `StackMapTable`), run at link time before a
+  method's first compile, with a `VerifyError` on failure; §4.10.2 type inference only if pre-50 classes must load.
+  HotSpot verifies every class not on the boot class path by default, and trusts the boot image.
+
+## Runtime checks in image code
+
+- **Code compiled into `kernel8.img` carries no JVMS runtime checks (2026-12-14).** The image writer compiles with
+  `Symbols.implicitChecks()` false (`WriterSymbols`, `MetalWriterSymbols`), and every check in `Baseline` is gated on
+  it (read in the source, 2026-12-14; not measured by a probe). The same bytecode compiled on the board by the JIT
+  has all of them. To add to image code:
+  - **Null check** (`nullCheck`): a field access, array access, `arraylength` or dispatch on null reads through
+    address 0 instead of throwing `NullPointerException`.
+  - **Bounds check** (`boundsCheck`): an index outside the array reads or writes the neighbouring heap instead of
+    throwing `ArrayIndexOutOfBoundsException`.
+  - **Divide by zero** (`divisorCheck`): `idiv`/`ldiv`/`irem`/`lrem` by 0 answer 0 (AArch64 `SDIV` does not trap)
+    instead of throwing `ArithmeticException`.
+  - **Negative array size** (`negativeSizeCheck`): `new T[-1]` allocates, and its length then passes every unsigned
+    bounds test, instead of throwing `NegativeArraySizeException`.
+  - **Array-store type check** (`aastore`): gated off with the rest, so a value of the wrong class is stored instead
+    of throwing `ArrayStoreException`.
+  - **`checkcast`** (`imageCheckCast`): a failed cast reaches `Symbols.CHECK_CAST`, which halts; it should throw
+    `ClassCastException` as the JIT's path does.
+  - **Guards on virtual and interface dispatch**: the null-vtable-slot guard and the itable directory-sentinel guard
+    are "metal JIT only", so a dispatch through a pruned or missing slot in image code is a wild branch (#237 minted
+    stubs for three `Object` slots only).
+  - HotSpot's AOT/CDS code, Graal native-image and Jikes RVM's boot image all keep these checks in ahead-of-time
+    code; null checks are mostly implicit (a fault on an unmapped page turned into the exception), which the opt
+    tier here already does with page 0 unmapped and is the cheap route for image code too.
+  - Measure before and after: image size, and AWFY on the Pi (image-baked `String.equals` and collections are on
+    the hot path; the 2026-12-06 `checkcast` card shows how much an out-of-line check can cost there). Code marked
+    `Uninterruptible` and the boot path before exceptions can be thrown need to stay check-free.
 
 ## Startup: java.base code in the image
 

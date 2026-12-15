@@ -190,6 +190,21 @@ public final class VirtPlatform implements magic.Uninterruptible
         Gic.enable(Board.VIRT_GICD, (int) id);
     }
 
+    public static long irqState(long id)
+    {
+        return Gic.state(Board.VIRT_GICD, (int) id);
+    }
+
+    public static long irqDiag(long which)
+    {
+        return Gic.diag(Board.VIRT_GICD, Board.VIRT_GICC, (int) which);
+    }
+
+    /** virt has no watchdog wired: nothing to arm. */
+    public static void watchdog(long secs)
+    {
+    }
+
     /** virt's device interrupts: the virtio-net transport's (its INTID is found at probe time) wakes the net RX task. */
     public static long irqDevice(long id)
     {
@@ -281,7 +296,7 @@ public final class VirtPlatform implements magic.Uninterruptible
         }
         if (a < Board.VIRT_DEV_HI)
         {
-            return (a - Board.VIRT_DEV_VA) | 0x405L;     // block | AF | AttrIdx=1 (Device)
+            return (a - Board.VIRT_DEV_VA) | 0x0060_0000_0000_0405L;  // block | AF | AttrIdx=1 (Device) | UXN | PXN: never executable
         }
         return 0L;
     }

@@ -1656,6 +1656,42 @@ public final class Heap implements Uninterruptible
         return got;
     }
 
+    /**
+     * The free bytes a minor phase's copies could be given -- every core's exact-size lists, its general free list
+     * and the room above its bump pointer, the four places {@link #allocInGc} looks -- counted only until
+     * {@code need} is reached, so with room to spare the walk ends after a few blocks. World stopped, promotion
+     * buffers retired. Bytes, not fit: a free run smaller than a copy is counted and cannot hold it.
+     */
+    static long oldFreeUpTo(long need)
+    {
+        long free = 0L;
+        int core = 0;
+        while (core < 4 && free < need)
+        {
+            free = free + oldFreeOf(core, need - free);
+            core += 1;
+        }
+        return free;
+    }
+
+    /** Core {@code core}'s share of {@link #oldFreeUpTo}: its free bytes, the general list walked until {@code need}. */
+    static long oldFreeOf(int core, long need)
+    {
+        long free = arenaLimit(core).toLong() - Address.fromLong(PTR_CELL + core * 8L).loadLong();
+        if (free < 0L)
+        {
+            free = 0L;
+        }
+        free = free + Address.fromLong(SIZE_BYTES + core * 8L).loadLong();
+        Address f = Address.fromLong(FREE_CELL + core * 8L).loadAddress();
+        while (!f.isZero() && free < need)
+        {
+            free = free + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+            f = f.loadAddress();
+        }
+        return free;
+    }
+
     /** Copies a minor phase put in another core's arena because the collecting core's was full (/gc). */
     static long promoOtherArena;
 

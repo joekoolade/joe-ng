@@ -37,6 +37,12 @@ public final class Irq implements magic.Uninterruptible
     public static long hwMaskAddr;        // irqMask(J)V
     public static long hwUnmaskAddr;      // irqUnmask(J)V
     public static long hwDeviceAddr;      // irqDevice(J)J: run the device's handler; DEV_* below
+    public static long hwStateAddr;       // irqState(J)J: bit 0 enabled, bit 1 pending, bit 2 active (diagnostic)
+    public static long hwDiagAddr;        // irqDiag(J)J: one controller register, by index (diagnostic)
+    public static long hwWatchdogAddr;    // watchdog(J)V: reset the board unless called again within that many seconds
+
+    /** The device interrupt {@link #enable} routed last (the network link's on both boards); 0 = none yet. */
+    public static int lastEnabled;
 
     /** {@link #acknowledge}'s answer when nothing is pending (a spurious interrupt). */
     public static final int NONE = -1;
@@ -73,6 +79,7 @@ public final class Irq implements magic.Uninterruptible
     /** Route device interrupt {@code id} to core 0 and enable it. */
     public static void enable(int id)
     {
+        lastEnabled = id;
         long u = Magic.call2(hwEnableAddr, id, 0L);
     }
 
@@ -86,6 +93,28 @@ public final class Irq implements magic.Uninterruptible
     public static void unmask(int id)
     {
         long u = Magic.call2(hwUnmaskAddr, id, 0L);
+    }
+
+    /** The controller's view of {@code id}, for a diagnostic: bit 0 = enabled, bit 1 = pending, bit 2 = active. */
+    public static long state(int id)
+    {
+        return Magic.call2(hwStateAddr, id, 0L);
+    }
+
+    /** (Re)start the board's hardware watchdog: it resets the board unless this is called again within {@code secs}. */
+    public static void watchdog(int secs)
+    {
+        long u = Magic.call2(hwWatchdogAddr, secs, 0L);
+    }
+
+    /**
+     * One controller register as the calling core reads it now, for a diagnostic: 0 distributor control, 1 this
+     * core's interface control, 2 its priority mask, 3 its running priority, 4 its highest pending interrupt,
+     * 5/6/7 its enabled / pending / active bits for interrupts 0..31.
+     */
+    public static long diag(int which)
+    {
+        return Magic.call2(hwDiagAddr, which, 0L);
     }
 
     /** Hand interrupt {@code id} to the board's driver for it: {@link #DEV_UNKNOWN}, {@link #DEV_DONE} or {@link #DEV_WAKE_NET}. */

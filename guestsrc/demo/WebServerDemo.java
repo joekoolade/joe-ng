@@ -131,9 +131,14 @@ public class WebServerDemo
         {
             body = statsPage("Memory", now, MetalStats.MEMORY);
         }
-        else if (path.equals("/gc"))
+        else if (path.equals("/gc") || path.startsWith("/gc/"))
         {
-            body = statsPage("Garbage collector", now, MetalStats.GC);
+            body = GcPage.render(path, now);
+            if (body == null)
+            {
+                status = "404 Not Found";
+                body = head("Not found") + "<h1>404</h1><p>No page at " + escape(path) + "</p>\n" + FOOT;
+            }
         }
         else if (path.equals("/locks"))
         {
@@ -280,7 +285,7 @@ public class WebServerDemo
                 + "<html><head><meta charset=\"utf-8\"><title>" + escape(title) + " - joe-ng</title>"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
                 + "<style>body{font-family:system-ui,sans-serif;margin:3em auto;max-width:44em;padding:0 1em}"
-                + "p.t{font-size:1.4em}nav a{margin-right:1em}"
+                + "p.t{font-size:1.4em}nav a{margin-right:1em;display:inline-block}h2{font-size:1.1em;margin-top:1.6em}"
                 + "table{border-collapse:collapse}td,th{padding:.2em .8em;border-bottom:1px solid #ddd;text-align:left}"
                 + "td.n{text-align:right;font-variant-numeric:tabular-nums}</style></head>\n"
                 + "<body><nav><a href=\"/\">home</a><a href=\"/memory\">memory</a><a href=\"/gc\">gc</a>"
@@ -316,8 +321,7 @@ public class WebServerDemo
         int i = 0;
         while (i < names.length)
         {
-            sb.append("<tr><td>").append(escape(names[i])).append("</td><td class=\"n\">")
-                    .append(grouped(v[i])).append("</td></tr>\n");
+            row(sb, names[i], v[i]);
             i = i + 1;
         }
         sb.append("</table>\n").append(FOOT);
@@ -335,8 +339,7 @@ public class WebServerDemo
         int i = 0;
         while (i < names.length)
         {
-            sb.append("<tr><td>").append(escape(names[i])).append("</td><td class=\"n\">")
-                    .append(grouped(v[i])).append("</td></tr>\n");
+            row(sb, names[i], v[i]);
             i = i + 1;
         }
         sb.append("</table>\n<h2>Tasks</h2>\n<table>\n");
@@ -425,6 +428,60 @@ public class WebServerDemo
             return "";
         }
         return th.isDaemon() ? "yes" : "no";
+    }
+
+    /**
+     * One table row. A counter whose name ends {@code (us)} or {@code (ms)} is a time: the unit leaves the name
+     * and the value is shown with three decimals, in milliseconds below a second and in seconds from there up.
+     */
+    static void row(StringBuilder sb, String name, long v)
+    {
+        String label = name;
+        String value;
+        if (name.endsWith(" (us)"))
+        {
+            label = name.substring(0, name.length() - 5);
+            value = time(v);
+        }
+        else if (name.endsWith(" (ms)"))
+        {
+            label = name.substring(0, name.length() - 5);
+            value = time(v * 1000L);
+        }
+        else
+        {
+            value = grouped(v);
+        }
+        sb.append("<tr><td>").append(escape(label)).append("</td><td class=\"n\">").append(value)
+                .append("</td></tr>\n");
+    }
+
+    /** {@code us} microseconds: {@code 163.556 ms} below a second, {@code 3.108 s} (rounded) from there up. */
+    static String time(long us)
+    {
+        long a = Math.abs(us);
+        long whole;
+        long frac;
+        String unit;
+        if (a < 1000000L)
+        {
+            whole = a / 1000L;
+            frac = a % 1000L;
+            unit = " ms";
+        }
+        else
+        {
+            long ms = (a + 500L) / 1000L;
+            whole = ms / 1000L;
+            frac = ms % 1000L;
+            unit = " s";
+        }
+        String f = Long.toString(frac);
+        while (f.length() < 3)
+        {
+            f = "0" + f;
+        }
+        return (us < 0 ? "-" : "") + grouped(whole) + "." + f + unit;
     }
 
     /** {@code v} with thousands separators. */

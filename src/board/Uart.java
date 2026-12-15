@@ -293,6 +293,24 @@ public final class Uart implements magic.Uninterruptible
         return got;
     }
 
+    /** Diagnostic, read without the ring lock: bytes queued in the TX ring. */
+    public static int diagQueued()
+    {
+        return (txHead - txTail) & TX_MASK;
+    }
+
+    /** Diagnostic: the interrupt-enable value last written (bit set = that direction's interrupt is on). */
+    public static int diagIer()
+    {
+        return ier;
+    }
+
+    /** Diagnostic: the ring lock word and the line lock word, as they read now (0 = free). */
+    public static long diagLocks()
+    {
+        return ((long) Address.fromLong(RING_LOCK).loadInt() << 32) | ((long) Address.fromLong(UART_LOCK).loadInt() & 0xFFFFFFFFL);
+    }
+
     /** TX interrupt on exactly while bytes are queued; RX always. Writes IER only on a change. Ring lock held. */
     private static void setIer()
     {
@@ -315,7 +333,10 @@ public final class Uart implements magic.Uninterruptible
         Magic.disableIrq();
         if (lockArmed != 0)
         {
+            int c = (int) (Magic.readMPIDR() & 3L);
+            Flight.mark(c, Flight.M_RING_LOCK, 1);           // flight record: waiting for the ring lock ...
             Magic.spinLock(RING_LOCK);
+            Flight.mark(c, Flight.M_RING_LOCK, 2);           // ... holding it
         }
         return daif;
     }
@@ -326,6 +347,7 @@ public final class Uart implements magic.Uninterruptible
         if (lockArmed != 0)
         {
             Magic.spinUnlock(RING_LOCK);
+            Flight.mark((int) (Magic.readMPIDR() & 3L), Flight.M_RING_LOCK, 0);
         }
         if ((daif & 0x80L) == 0L)
         {
