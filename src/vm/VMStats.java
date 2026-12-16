@@ -627,6 +627,7 @@ public final class VMStats
         i = put(arr, len, i, (long) BoardCallees.guardNoClass);            // ... declined: no class for the TIB
         i = put(arr, len, i, (long) BoardCallees.guardDeclined);           // ... declined: the method
         i = put(arr, len, i, (long) BoardCallees.chaInlined);              // O4-5: inlined behind a patch point
+        i = put(arr, len, i, (long) BoardCallees.chaNestedInlined);        // ... inside an inlined callee
         i = put(arr, len, i, (long) BoardCallees.chaOverridden);           // ... declined: a loaded subclass overrides
         i = put(arr, len, i, (long) BoardCallees.chaDeclined);             // ... declined: the method
         i = put(arr, len, i, (long) ChaDeps.installed);                    // ... patch points installed

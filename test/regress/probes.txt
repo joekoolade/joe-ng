@@ -76,6 +76,7 @@ ImplicitNullProbe
 DeoptProbe
 DeoptGuardProbe
 ChaInheritProbe
+ChaNestProbe
 OsrProbe
 InvokeGapProbe
 ThrowableStockProbe

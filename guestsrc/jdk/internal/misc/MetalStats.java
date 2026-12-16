@@ -433,6 +433,7 @@ public final class MetalStats
         "... declined: no initialized class has the profiled type",
         "... declined: the selected method cannot be inlined",
         "dispatches inlined by class hierarchy analysis (no loaded subclass overrides; behind a patch point)",
+        "... of them, inside an inlined callee (optchanest=0 turns these off)",
         "... declined: a loaded subclass overrides the method",
         "... declined: the method cannot be inlined",
         "... patch points installed",

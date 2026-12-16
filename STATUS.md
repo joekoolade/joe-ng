@@ -4,6 +4,41 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE INLINER LOOKS AT THE HIERARCHY INSIDE INLINED CALLEES; THE CALLEE CAP IS 64 (2026-12-16).** Two defaults
+  of the board's optimizing tier change: class hierarchy analysis (O4-5) now also runs inside an inlined callee
+  (`BoardCallees.chaNested`, `optchanest=0` turns it off), and the largest callee inlined goes from 35 to 64
+  bytecode bytes (`BoardCallees.INLINE_MAX`, `optinlinemax=35` is the old). The writer's cap is untouched.
+  - **How it was found.** A cap of 64 alone made Richards 7-10% slower. Richards alone on the Pi at caps 35, 41,
+    46, 57, 61, 64 (`optinlinemax=`, three runs of ten iterations per boot): 835-880 ms up to 61, 950-1000 ms at 64.
+    The one callee of 62-64 bytes that `optinlinelog=1` (new) names is `TaskControlBlock.runTask` (63), inlined
+    into `Scheduler.schedule`. `speculate()` answered false at depth above 0, so runTask's own virtual calls, which
+    hierarchy analysis inlines when runTask is compiled alone, were dispatches once it was spliced into schedule.
+  - **MEASURED, Pi, AWFY steady state (second run of each boot, two boots per arm, boots in the order new, old,
+    old, new; old = `optinlinemax=35` + `optchanest=0`, build `65486d174118e686`; new = no keys,
+    `1a590da89373dbcc`), ms old -> new:** List 904/912 -> 487/457 (-48%), Queens 354/355 -> 229/227 (-36%),
+    Towers 355/360 -> 278/277 (-22%), Richards 868/863 -> 755/763 (-12%), Havlak 1619/1621 -> 1535/1540 (-5%),
+    Storage 674/681 -> 648/635 (-5%), Sieve 473/484 -> 506/497 (+5%); the other seven within 2%. Geometric mean
+    of the 14: -10.6%. All 8 runs completed 14 of 14, none failed.
+  - **Each change alone (an earlier four-arm run the same day, same method, the changes as switches):** nested
+    analysis at cap 35 -4.9% (List -46%, Richards -7%, Havlak -6%); cap 64 without it -3.6% (Queens -35%, Towers
+    -22%, Richards +10%); both -9.6%.
+  - **Counters per boot after two AWFY runs, old -> new:** callees inlined 706 -> 1,213; hierarchy-analysis
+    inlines 89 -> 228, of them 126 inside an inlined callee; time recompiling 1.56 -> 2.64 s.
+  - **A patch point inside an inlined callee that is then broken:** new probe `ChaNestProbe` (static helper,
+    private method, hierarchy-inlined method and a callee of a callee, each with a dispatch inside; overriding
+    classes loaded by name afterwards and from inside a running loop; a null receiver; a throw from the innermost
+    body). On QEMU virt, opt image, `opthot=30000`: output identical to the host JVM's; the report shows
+    `cha=16 chaNested=8 patchpts=16 broken=12`, against `cha=8 chaNested=0 patchpts=8 broken=5` with
+    `optchanest=0`. On the Pi no AWFY run broke a patch point (0 of 212), so the broken case is QEMU-only evidence.
+  - **Checks.** `make test` rc 0, 0 FAIL. Nine inlining and deopt probes on virt, solo, pass (ChaNestProbe,
+    ChaInlineProbe, ChaInheritProbe, GuardInlineProbe, DeoptGuardProbe, DeoptProbe, JitInlineTraceProbe,
+    ImplicitNullProbe, CtorChainTraceProbe). The full probe regression was not run.
+  - **Tried and not kept: a caller-size budget** (`optinlinebudget=`, callees over 35 bytes declined when the
+    caller plus the callee would pass N machine instructions). At 300 and 800 it declined 77 and 27 callees per
+    boot and was no better than cap 64 alone on any benchmark (geometric mean -4.1% and -3.9% against -4.5%).
+    The reason it was proposed, Json +7.6% at cap 64 on 2026-12-06, no longer shows (Json -4% to 0% at 64).
+  - **NOT known:** why Sieve is 5% slower with the new defaults (it was in both comparisons).
+
 - **THE PERIPHERAL WINDOW IS MAPPED EXECUTE-NEVER; THE STUCK-ACTIVE INTERRUPTS STOP (2026-12-15).** Follows the
   card below, whose "NOT known" this answers in part.
   - **The change.** `Bcm2711Platform.pageBlock` mapped everything from 0xFC00_0000 as Device memory WITHOUT the

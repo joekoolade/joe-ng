@@ -238,6 +238,8 @@ final class OptJit
         VM.printDec(BoardCallees.guardDeclined);
         Uart.write(Magic.bytes(" cha="));
         VM.printDec(BoardCallees.chaInlined);
+        Uart.write(Magic.bytes(" chaNested="));
+        VM.printDec(BoardCallees.chaNestedInlined);
         Uart.write(Magic.bytes(" choverridden="));
         VM.printDec(BoardCallees.chaOverridden);
         Uart.write(Magic.bytes(" chdeclined="));
