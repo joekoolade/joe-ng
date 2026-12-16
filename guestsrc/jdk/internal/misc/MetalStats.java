@@ -442,6 +442,8 @@ public final class MetalStats
         "... hot bodies the caller compiled instead (the queue was full)",
         "... time from queued to installed, summed (ms)",
         "... the longest wait (ms)",
+        "opt-first bodies installed with an entry counter (optjit=1; opttier=0 turns it off)",
+        "... whose count ran out and which the compiler task recompiled or gave up on",
         "null checks left to the access (page 0 unmapped; a fault there throws)",
         "... faults resumed as a NullPointerException",
         "deoptimization traps installed in optimized code",

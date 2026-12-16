@@ -106,6 +106,8 @@ final class OptJit
                                  long base, boolean relocatable, boolean real)
     {
         ClassFileView v = Loader.gView;
+        long hotCell = firstCell;                    // read once: a nested compile sets its own
+        firstCell = 0L;
         if (!selected(v))
         {
             return null;
@@ -136,7 +138,8 @@ final class OptJit
             {
                 oc.inliner = inline ? new BoardCallees(codeAddr, syms) : null;   // O4-3a: same-class callees
                 oc.relocatable = relocatable;
-                oc.entryNop = Deopt.entryNop();     // O5-2 D2: so the body can be made not entrant
+                oc.entryNop = Deopt.entryNop() || hotCell != 0L;   // O5-2 D2: so the body can be made not entrant
+                oc.hotCell = hotCell;               // an opt-first body counts its entries (tier-up)
                 oc.memoryBudget = MEMORY_BUDGET;
                 r = oc.generateA64(syms, false, base, code.length);
             }
@@ -404,6 +407,85 @@ final class OptJit
         return c.toLong();
     }
 
+    // ---- Tier-up of opt-first bodies (optjit=1) ------------------------------------------------------------------
+
+    /**
+     * {@code opttier=0} turns this off. A body the tier compiles FIRST ({@code optjit=1}) has no profile and is
+     * compiled before most classes are loaded, so its virtual calls stay calls -- MEASURED on the Pi, 2026-12-15,
+     * AWFY against the default (Baseline first): Richards 844 -> 1940 ms, NBody 558 -> 1174, Towers 354 -> 526.
+     * Such a body now counts its entries down in a counter cell like a Baseline body's (no call: the count is three
+     * instructions), and the compiler task recompiles it once the count is used up, with the classes loaded by then.
+     * HotSpot's tiered ahead-of-time code is the precedent: it carries invocation counters and is recompiled when
+     * hot. NOT done: back edges are not counted, and the recompile has no receiver profile (only class hierarchy
+     * analysis can inline its dispatches).
+     */
+    static boolean tierUp = true;
+
+    /** Set by the loader just before {@link #compile}: the cell the opt-first body is to count in; 0 = none. */
+    static long firstCell;
+
+    static int firstBodies;       // opt-first bodies installed with a counter
+    static int firstHot;          // ... whose count ran out and which the compiler task took
+    private static final long FIRST = 1L << 63;       // cell +40: the counted body is an opt-first one
+
+    /**
+     * The opt-first body counting in {@code cell} is installed at {@code body}. Only the first install counts: the
+     * recompile of the same method comes through the same install path. Under the loader lock.
+     */
+    static void setFirstBody(long cell, long body)
+    {
+        Address c = Address.fromLong(cell);
+        if (c.plus(24L).loadLong() != 0L)
+        {
+            return;
+        }
+        c.plus(40L).store(c.plus(40L).loadLong() | FIRST);
+        c.plus(24L).store(body);
+        firstBodies += 1;
+        if (compilerTask < 0)
+        {
+            startCompiler();                            // it is what reads the counts
+        }
+    }
+
+    /** The compiler task, every 20 ms it has nothing queued: recompile the opt-first bodies whose count ran out. */
+    private static void scanFirst()
+    {
+        int k = 0;
+        while (k < nCells)
+        {
+            Address c = cells.toAddress().plus((long) k * CELL_BYTES);
+            k += 1;
+            if (c.plus(40L).loadLong() >= 0L || c.loadLong() > 0L)
+            {
+                continue;                               // not an opt-first body, or not hot yet
+            }
+            long body = c.plus(24L).loadLong();
+            if (body == 0L || (body & 1L) != 0L)
+            {
+                continue;                               // given up on, or done
+            }
+            firstHot += 1;
+            long t0 = Magic.readCNTPCT_EL0();
+            VM.loaderLock(VM.LOCK_OPT_HOT);
+            try
+            {
+                recompileLocked(c);
+            }
+            catch (Throwable t)
+            {
+                notRecompiled += 1;
+                c.plus(24L).store(0L);                  // never again
+            }
+            finally
+            {
+                VM.loaderUnlock();
+            }
+            recompileTicks += Magic.readCNTPCT_EL0() - t0;
+            bgDone += 1;
+        }
+    }
+
     /** Baseline bodies given a counter cell. */
     static int counted()
     {
@@ -593,7 +675,15 @@ final class OptJit
     {
         while (true)
         {
-            VMScheduler.semWait(qReady);
+            if (firstBodies == 0)
+            {
+                VMScheduler.semWait(qReady);
+            }
+            else if (!VMScheduler.semWaitTimeout(qReady, 20L))
+            {
+                scanFirst();                            // nothing queued: read the opt-first bodies' counts
+                continue;
+            }
             VMScheduler.semWait(qLock);
             long cell = queue[qHead];
             long at = queuedAt[qHead];
@@ -828,7 +918,7 @@ final class OptJit
                 }
                 long w40 = c.plus(40L).loadLong();
                 long times = ((w40 >>> 34) & 0xFFL) + 1L;
-                c.plus(40L).store((w40 & 0x3_FFFF_FFFFL) | (times << 34));
+                c.plus(40L).store((w40 & (FIRST | 0x3_FFFF_FFFFL)) | (times << 34));
                 if (times >= MAX_INVALIDATIONS || b == 0L)
                 {
                     c.plus(24L).store(0L);              // given up: Baseline for good

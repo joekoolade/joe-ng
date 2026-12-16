@@ -159,6 +159,8 @@ public final class OptCompiler
     public boolean relocatable;
     /** O5-2 D2: start the body with a NOP that making it not entrant rewrites (the board, with guard traps on). */
     public boolean entryNop;
+    /** The board's opt-first bodies: the counter cell the body counts its entries down in ({@link A64Emit#hotCell}). */
+    public long hotCell;
     public boolean baseRead;
     /** Dispatch target guards the last generate's inlining dropped with their calls ({@link Inliner}). */
     public int targetGuardsDropped;
@@ -209,12 +211,14 @@ public final class OptCompiler
         A64Emit e = new A64Emit(f, syms, sel.nonLeaf);
         e.relocatable = relocatable;
         e.entryNop = entryNop;
+        e.hotCell = hotCell;
         words = e.emit(base, codeLength);
         if (words == null && e.tbzFar)
         {
             e = new A64Emit(f, syms, sel.nonLeaf);          // a bit test too far for tbz: tst + b.cond instead
             e.relocatable = relocatable;
             e.entryNop = entryNop;
+            e.hotCell = hotCell;
             e.noTbz = true;
             words = e.emit(base, codeLength);
         }

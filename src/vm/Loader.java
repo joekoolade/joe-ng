@@ -5970,6 +5970,15 @@ public final class Loader
         if (OptJit.on != 0 || optRecompile)
         {
             // O4-1b: the optimizing tier first (optjit=1). Both passes of a two-pass compile ask it, so they agree.
+            if (!optRecompile && OptJit.tierUp)
+            {
+                if (mCell[i] == 0L && mLen[i] <= OptJit.HUGE_METHOD)
+                {
+                    mCell[i] = OptJit.newCell(mCode[i], gView.base.toLong(), gView.bytes.length, gView.thisNameOff,
+                                              mDescOff[i], mStatic[i], mSync[i]);
+                }
+                OptJit.firstCell = mCell[i];            // the opt-first body counts its entries in it (tier-up)
+            }
             CompileResult o = OptJit.compile(mCode[i], extractCode(i), mDescOff[i], mStatic[i] != 0, mSync[i] != 0, mLocals[i],
                                              es, ee, eh, ec, n, METAL_SYMBOLS, base, relocatable, real);
             if (o != null)
@@ -6428,6 +6437,10 @@ public final class Loader
         if (mCell[i] != 0L && r.pcBci == null)
         {
             OptJit.setBody(mCell[i], mBuf.get(i));         // O4-2b: the counted Baseline entry a recompile patches
+        }
+        else if (mCell[i] != 0L && OptJit.on != 0 && OptJit.tierUp)
+        {
+            OptJit.setFirstBody(mCell[i], mBuf.get(i));    // an opt-first body: the entry its tier-up patches
         }
         if (r.frameSize > 0)                            // let VM.unwind pop this JIT'd frame
         {

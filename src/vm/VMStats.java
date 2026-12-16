@@ -636,6 +636,8 @@ public final class VMStats
         i = put(arr, len, i, (long) OptJit.queueFull);                     // ... the caller compiled: queue full
         i = put(arr, len, i, ticksToUs(OptJit.bgWaitTicks) / 1000L);       // ... ms from queued to done, summed
         i = put(arr, len, i, ticksToUs(OptJit.bgWaitMax) / 1000L);         // ... the longest, ms
+        i = put(arr, len, i, (long) OptJit.firstBodies);                   // tier-up: opt-first bodies counted
+        i = put(arr, len, i, (long) OptJit.firstHot);                      // ... whose count ran out
         i = put(arr, len, i, (long) OptJit.implicitChecks);                // O5-1: null checks left to the access
         i = put(arr, len, i, VM.implicitNullTraps);                        // ... faults resumed as an NPE
         i = put(arr, len, i, (long) OptJit.trapSites);                     // O5-2: deoptimization traps installed
