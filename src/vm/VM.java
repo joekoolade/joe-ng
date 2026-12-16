@@ -3097,6 +3097,18 @@ public final class VM
             VM.printDec(t);
             Uart.putc(0x0A);
         }
+        DataReference ochn = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("optchanest"), ochn.toAddress(), 8) > 0 && ochn.loadUnsignedByte() == 0x30)
+        {
+            BoardCallees.chaNested = false;               // optchanest=0: no hierarchy analysis inside inlined callees
+            Uart.write(Magic.bytes("optchanest off\n"));
+        }
+        DataReference oil = Heap.allocData(16);
+        if (manifestValue(conf, flen, Magic.bytes("optinlinelog"), oil.toAddress(), 8) > 0 && oil.loadUnsignedByte() == 0x31)
+        {
+            BoardCallees.log = true;                      // optinlinelog=1: name each inlined callee over 35 bytes (debug)
+            Uart.write(Magic.bytes("optinlinelog on\n"));
+        }
         DataReference ocl = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("optcold"), ocl.toAddress(), 8) > 0 && ocl.loadUnsignedByte() == 0x31)
         {

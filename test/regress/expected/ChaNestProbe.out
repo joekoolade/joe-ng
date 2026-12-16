@@ -1,0 +1,15 @@
+warm 7230000
+box 104 15 2 20
+heavy 104 1005 2 2000
+box again 104 15 2 20
+loop with crate 270
+crate 21 104 15 2 20
+circle 100 15
+plain again 104 15 2 20
+null: NullPointerException
+scaled circle: java.lang.ArithmeticException
+  ChaNestProbe$Shape.perSide:41
+  ChaNestProbe$Shape.scaled:47
+  ChaNestProbe.viaTwo:117
+  ChaNestProbe.main:202
+ChaNestProbe done

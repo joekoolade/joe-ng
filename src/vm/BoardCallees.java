@@ -10,6 +10,7 @@
  * Created: 2026-12-01
  */
 package vm;
+import board.Uart;
 import classfile.ClassReader;
 import compiler.Symbols;
 import compiler.opt.A64Select;
@@ -44,8 +45,20 @@ import magic.Magic;
  */
 final class BoardCallees implements CalleeBodies
 {
-    /** The largest callee inlined, in bytecode bytes: HotSpot's {@code MaxInlineSize}, as the writer's. */
-    static final int INLINE_MAX = 35;
+    /**
+     * The largest callee inlined, in bytecode bytes. The writer's is 35, HotSpot's {@code MaxInlineSize}; everything
+     * compiled here is hot, where HotSpot allows {@code FreqInlineSize} (325). MEASURED on the Pi, 2026-12-16, AWFY
+     * steady state, 64 against 35 with {@link #chaNested} off in both: Queens -35%, Towers -22%, Richards +10%,
+     * Sieve +5%, geometric mean of the 14 -3.6%. With {@link #chaNested} on in both the mean goes from -4.9% to
+     * -9.6% and Richards from -7% to -11% (all against 35 with it off).
+     */
+    static final int INLINE_MAX = 64;
+
+    /** {@code optinlinelog=1} names each inlined callee over this many bytecode bytes (HotSpot's MaxInlineSize). */
+    static final int LOG_OVER = 35;
+
+    /** {@code optinlinelog=1}: name each callee over {@link #LOG_OVER} bytes as it is inlined (a diagnostic). */
+    static boolean log;
 
     /** The cap in force: {@link #INLINE_MAX} unless {@code optinlinemax=<bytes>} in {@code /etc/init} (an A/B). */
     static int inlineMax = INLINE_MAX;
@@ -79,6 +92,18 @@ final class BoardCallees implements CalleeBodies
 
     /** O4-5: inline what no loaded subclass overrides, behind a patch point; {@code optcha=0} turns it off. */
     static boolean cha = true;
+
+    /**
+     * Class hierarchy analysis inside an inlined callee too (depth above 0); {@code optchanest=0} turns it off. It
+     * needs no profile, and the patch point's other arm there is the dispatch itself (an inlined body never
+     * deoptimizes). MEASURED on the Pi, 2026-12-16: without it, inlining {@code TaskControlBlock.runTask} (63 bytes)
+     * into Richards' {@code Scheduler.schedule} left runTask's own virtual calls as dispatches, which compiled alone
+     * it had inlined -- Richards 970 ms against 865 with runTask not inlined, and 735 with this on. AWFY's geometric
+     * mean at a cap of 35: -4.9% (List -46%, Richards -7%, Havlak -6%, Sieve +5%).
+     */
+    static boolean chaNested = true;
+
+    static int chaNestedInlined;  // O4-5: ... of them, inside an inlined callee
 
     static int chaInlined;        // O4-5: dispatches given an inlined arm behind a patch point
     static int chaOverridden;     // ... declined: a loaded subclass overrides the method (or might: no vtable entry)
@@ -149,7 +174,9 @@ final class BoardCallees implements CalleeBodies
     {
         if (depth > 0)
         {
-            return false;                               // a callee's bci is not the profiled method's: no guesses
+            // a callee's bci is not the profiled method's: no profile's guess (receiverBody declines), but the
+            // hierarchy's answer needs none
+            return chaNested;
         }
         return Deopt.speculate(callerCode, bci - bciShift);         // O5-2 D2: not where a guard kept trapping
     }
@@ -204,7 +231,7 @@ final class BoardCallees implements CalleeBodies
     public MFunc chaBody(int cp)
     {
         chaDepIndex = -1;
-        if (depth > 0 || !cha || !foreign || !Loader.optRecompile)
+        if ((depth > 0 && !chaNested) || !cha || !foreign || !Loader.optRecompile)
         {
             return null;
         }
@@ -243,6 +270,10 @@ final class BoardCallees implements CalleeBodies
         }
         chaDepIndex = ChaDeps.pend(c, slot, decl);
         chaInlined += 1;
+        if (depth > 0)
+        {
+            chaNestedInlined += 1;
+        }
         return g;
     }
 
@@ -606,6 +637,19 @@ final class BoardCallees implements CalleeBodies
         {
             foreignNeedsPool += 1;
             return null;
+        }
+        if (log && len > LOG_OVER)
+        {
+            Address cb = Loader.gView.base.toAddress();
+            Uart.write(Magic.bytes("optinline big "));
+            Loader.writeName(cb.plus(Loader.gView.thisNameOff + 2), ClassBytes.u2(cb.plus(Loader.gView.thisNameOff)));
+            Uart.putc(0x2E);
+            Loader.writeName(cb.plus(nameOff + 2), ClassBytes.u2(cb.plus(nameOff)));
+            Uart.write(Magic.bytes(" len "));
+            VM.printDec(len);
+            Uart.write(Magic.bytes(" depth "));
+            VM.printDec(depth);
+            Uart.putc(0x0A);
         }
         InlineSite id = new InlineSite();
         id.blob = base;

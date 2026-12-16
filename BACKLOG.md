@@ -10,9 +10,8 @@ Where the hunt stands; the detail and every measurement are in the two top cards
 - **In the tree as of this change:** the execute-never bits on the device mappings (`Bcm2711Platform.pageBlock`,
   `VirtPlatform.pageBlock`, `VirtPrelude.DEV_ATTR`), the heal (`VMScheduler.irqOrphanCheck`) with its `/threads`
   counters, `watchdog=N`, `endread=1`, `irqtest=1`, the flight record and `demo/GcPage`.
-- **State of the Pi.** It runs the execute-never image (`e29901b406c4b25f`) as a trial boot. The card's committed
-  image is still the baseline `9ecb83f289affbd6`, which has neither the bits nor the heal; a power cycle returns
-  to it. Still to do: make an image built from main the committed one.
+- **State of the Pi.** The card's committed image is `de24cbcfdeb3b24b`, built from main at `e9f27c5` (the
+  execute-never bits and the heal; committed 2026-12-15). A cold power-cycle boot of it has not been checked.
 - **What is MEASURED.** Without the bits: 24 stuck interrupts in 18 stressed AWFY runs (3 boots), and 19 in 65
   unstressed runs on one boot. With them: 0 in 36 stressed runs (4 boots) and 0 in 51 unstressed runs on one boot
   (1 h 14 min, 0 failed, 0 spurious acknowledges). The reproducer is `/tmp/awfy/upstress.sh` (a looping 41 MB
@@ -273,9 +272,11 @@ Constraints that hold across all phases:
   (1) **More shared throw paths** -- the other implicit exceptions (ArithmeticException, ClassCastException,
   ArrayStoreException, NegativeArraySize, the indexed AIOOBE message) still build a ~14-word block per check, and
   a check inside its own method's try keeps the inline delivery.
-  (2) **A size-aware inlining budget** -- stop growing a caller past a total code budget, as HotSpot's
-  `DesiredMethodLimit` / `InlineSmallCode` do; today only the callee's bytecode size (`optinlinemax=`) and depth
-  are limited.
+  (2) **A size-aware inlining budget -- TRIED 2026-12-16, no benefit, not kept.** A caller-size budget of 300 or
+  800 machine instructions (declining 77 and 27 callees over 35 bytes per boot) did no better than a cap of 64 with
+  no budget on any benchmark, and Json's cost at 64 was already gone (-4% to 0%). The cap is 64 now (STATUS,
+  "THE INLINER LOOKS AT THE HIERARCHY INSIDE INLINED CALLEES"). Open from that work: Sieve is 5% slower with the new
+  defaults in both comparisons and nobody has looked at why.
   (3) **Live-range splitting in `LinearScan`** -- intervals are hulls in layout order, so `ColdLayout` cannot move
   a throw block past its values' last hot use without lengthening their intervals (unbounded: Json 1.86 -> 1.74 s
   but Permute +13.5%, geomean +0.6%). With splitting, the unbounded layout costs no registers. The largest change.
