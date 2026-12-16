@@ -3149,6 +3149,13 @@ public final class VM
             OptJit.background = false;                    // O4-6: optbg=0, recompile on the caller's thread
             Uart.write(Magic.bytes("optbg off\n"));
         }
+        DataReference otu = Heap.allocData(16);
+        int otun = manifestValue(conf, flen, Magic.bytes("opttier"), otu.toAddress(), 8);
+        if (otun > 0 && otu.loadUnsignedByte() == 0x30)
+        {
+            OptJit.tierUp = false;                        // opttier=0: opt-first bodies are never recompiled
+            Uart.write(Magic.bytes("opttier off\n"));
+        }
         DataReference on = Heap.allocData(16);
         int onn = manifestValue(conf, flen, Magic.bytes("optnull"), on.toAddress(), 8);
         if (onn > 0 && on.loadUnsignedByte() == 0x30)

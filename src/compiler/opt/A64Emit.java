@@ -63,6 +63,8 @@ public final class A64Emit
     public int[] deoptWords = new int[0];
     /** O5-2 D2: word 0 is a NOP, so the body can be made not entrant (HotSpot's patchable verified entry). */
     public boolean entryNop;
+    /** A hotness counter cell this body counts its entries down in (the board's opt-first bodies); 0 = none. */
+    public long hotCell;
     public int nDeoptWords;
     public int[] implicitWord = new int[4];
     public int[] implicitTarget = new int[4];
@@ -532,6 +534,15 @@ public final class A64Emit
             {
                 cb.emit(A64Enc.strx(A64Enc.XZR, 31, slotBase + s * 8));   // a reference home starts null
             }
+        }
+        if (hotCell != 0L)
+        {
+            // Count this entry, and nothing else: no branch and no call, so no reference map is needed here. The
+            // board's compiler task reads the cell and recompiles the method once the count is used up.
+            cb.emitAll(A64Enc.loadImm64(SCRATCH, hotCell));
+            cb.emit(A64Enc.ldrx(17, SCRATCH, 0));
+            cb.emit(A64Enc.subImm(17, 17, 1));
+            cb.emit(A64Enc.strx(17, SCRATCH, 0));
         }
         for (int b = 0; b < f.nBlocks; b++)
         {
