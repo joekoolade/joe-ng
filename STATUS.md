@@ -4,29 +4,6 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **OPT-FIRST BODIES COUNT THEIR ENTRIES AND ARE RECOMPILED WHEN HOT (2026-12-15).** `optjit=1` is still not
-  faster than the default; the large losses are gone.
-  - **Before, MEASURED (Pi, AWFY, main at `9ae7ffe`, second run of a boot, two boots per arm, ms).** Default
-    (Baseline first) against `optjit=1`: Richards 841/847 -> 1920/1960, NBody 557/558 -> 1180/1168, Towers 354/354
-    -> 528/523, Havlak 1600/1631 -> 1776/1751, Json 673/687 -> 702/718. First run after boot, all 14 benchmarks:
-    86.6 s -> 109.1 s. Recompiles 332 -> 15, class-hierarchy inlines 89 -> 11, guarded inlines 13 -> 0. A body the
-    tier compiles first is compiled before most classes are loaded and was never compiled again.
-  - **The change.** An opt-first body counts its entries down in a counter cell like a Baseline body's
-    (`A64Emit.hotCell`: load, subtract, store after the frame is set up; no branch and no call, so no reference
-    map). The compiler task wakes every 20 ms it has nothing queued, and recompiles the bodies whose count ran out
-    (`OptJit.scanFirst`), patching the first body's entry as for a Baseline body. `opttier=0` turns it off;
-    `/threads` counts the bodies and the ones taken. HotSpot's tiered ahead-of-time code is the precedent.
-  - **After, MEASURED (same conditions, two boots).** `optjit=1`: Richards 1067/1013, NBody 557/557, Towers
-    357/358, Havlak 1642/1651, Json 683/736; default in the same session 845, 558, 358, 1607, 676. First run after
-    boot 89.1 and 89.3 s against 86.6 s. Recompiles 313, class-hierarchy inlines 66, guarded 0; 4,272 bodies
-    counted, 298 taken; 0 failed in 6 runs.
-  - **What is left: Richards +20 to 26%.** The recompile has no receiver profile (an opt body records none), so
-    no dispatch is inlined behind a type guard. INFERRED to be the cause from the guarded count of 0; not tested.
-  - **NOT done:** back edges are not counted (a long loop entered once stays in its first body); the first body
-    stays pinned after the recompile.
-  - `make test`: rc 0, 0 FAIL. `virt`, FrameBench with `optjit=1 opthot=1000`: recompiled 50 with tier-up, 4
-    with `opttier=0`, same checksums.
-
 - **THE PERIPHERAL WINDOW IS MAPPED EXECUTE-NEVER; THE STUCK-ACTIVE INTERRUPTS STOP (2026-12-15).** Follows the
   card below, whose "NOT known" this answers in part.
   - **The change.** `Bcm2711Platform.pageBlock` mapped everything from 0xFC00_0000 as Device memory WITHOUT the
