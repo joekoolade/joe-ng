@@ -277,6 +277,14 @@ Constraints that hold across all phases:
   no budget on any benchmark, and Json's cost at 64 was already gone (-4% to 0%). The cap is 64 now (STATUS,
   "THE INLINER LOOKS AT THE HIERARCHY INSIDE INLINED CALLEES"). Open from that work: Sieve is 5% slower with the new
   defaults in both comparisons and nobody has looked at why.
+  **A cap above 64, MEASURED 2026-12-16 on the Pi (main `25eea9f`, AWFY steady state, two boots per arm, against
+  64):** `optinlinemax=` 100: nothing moves (-0.1%). 150: Bounce -24%, Json +19%, mean -0.5%. 325: Bounce -25%,
+  Json +20%, mean -1.4%. Time recompiling per boot 2.6 -> 4.9 / 5.6 / 5.9 s. Raised at the hot method's own
+  sites only (`optinlinetop=`): 150: Bounce -22%, Json +12%, mean -0.6%; 325: Bounce -22%, Json -1%, mean
+  -1.2%, recompiling 4.4 s. Json is worse at top 150 than at top 325 in both boots of each, which is NOT
+  explained. Defaults left alone. The lead is Bounce: one callee of 101-150 bytes is worth 22% there
+  (`optinlinelog=1` will name it); Json's cost at 150 is presumably the code-size effect of item (2) again
+  (inferred, not measured this time).
   (3) **Live-range splitting in `LinearScan`** -- intervals are hulls in layout order, so `ColdLayout` cannot move
   a throw block past its values' last hot use without lengthening their intervals (unbounded: Json 1.86 -> 1.74 s
   but Permute +13.5%, geomean +0.6%). With splitting, the unbounded layout costs no registers. The largest change.
