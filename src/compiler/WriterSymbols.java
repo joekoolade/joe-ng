@@ -33,7 +33,7 @@ import compiler.BaselineCompiler.TypeRef;
  * different {@code Symbols} that emits resolved addresses from its loaded-class
  * registries; the shared lowering above the seam is identical either way (§M5.4.4).
  */
-final class WriterSymbols implements Symbols, ClassFile.Resolver
+public final class WriterSymbols implements Symbols, ClassFile.Resolver
 {
     /**
      * Runtime-helper method keys, indexed by the ids in {@link Symbols}, and SPARSE: the host writer emits
@@ -105,6 +105,42 @@ final class WriterSymbols implements Symbols, ClassFile.Resolver
     public boolean implicitChecks()
     {
         return TEST_CHECKS;
+    }
+
+    /**
+     * {@code JOENG_IMAGE_CHECKS=0} in the build's environment: image code with no runtime checks at all, as it was
+     * before 2026-12-16 (the control for a size or speed comparison).
+     */
+    static final boolean IMAGE_CHECKS = !"0".equals(System.getenv("JOENG_IMAGE_CHECKS"));
+
+    /**
+     * The packages of the VM itself (everything under {@code src/}): their image code stays check-free for now.
+     * It runs before an exception can be allocated, reads raw memory through arrays it sized itself, and casts
+     * values that are not objects; which of those survive a check is not yet measured.
+     */
+    private static final String[] VM_PACKAGES = { "vm/", "board/", "magic/", "compiler/", "classfile/", "objectmodel/",
+        "asm/", "writer/", "util/", "net/", "crypto/", "zip/" };
+
+    /** Whether class {@code name}'s image code carries the JVMS runtime checks: every class outside the VM's own. */
+    public static boolean checkedClass(String name)
+    {
+        if (!IMAGE_CHECKS)
+        {
+            return false;
+        }
+        for (String p : VM_PACKAGES)
+        {
+            if (name.startsWith(p))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public boolean runtimeChecks()
+    {
+        return TEST_CHECKS || checkedClass(cf.thisClassName());
     }
 
     public boolean captureTraces()

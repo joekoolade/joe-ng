@@ -188,6 +188,9 @@ public final class A64Select
     /** O4-1a: the on-board JIT's implicit checks ({@link Symbols#implicitChecks}), Baseline's metal sequences --
      *  null, bounds, divide, casts, array stores and sizes, dispatch targets. The writer's image code has none. */
     private boolean checks;
+
+    /** The JVMS runtime checks ({@link Symbols#runtimeChecks}): the board always, the image writer per class. */
+    private boolean rtChecks;
     /** ... and its stop polls at loop headers (a stoppable /run program), and throw-site trace capture. */
     private boolean stopPolls;
     private boolean captureTraces;
@@ -614,9 +617,9 @@ public final class A64Select
      */
     private void nullCheck(int ref, Instr x)
     {
-        if (!checks || (ref == thisV && thisV >= 0))
+        if (!rtChecks || (ref == thisV && thisV >= 0))
         {
-            if (checks)
+            if (rtChecks)
             {
                 thisChecksSkipped += 1;
             }
@@ -870,7 +873,7 @@ public final class A64Select
      *  ArrayIndexOutOfBoundsException naming both. */
     private void boundsCheck(int arr, int index, Instr x)
     {
-        if (!checks)
+        if (!rtChecks)
         {
             return;
         }
@@ -886,7 +889,7 @@ public final class A64Select
     /** Baseline's divisorCheck: an integer divide or remainder by zero throws ArithmeticException. */
     private void divisorCheck(int div, Instr x)
     {
-        if (!checks)
+        if (!rtChecks)
         {
             return;
         }
@@ -898,7 +901,7 @@ public final class A64Select
      *  negative one throws NegativeArraySizeException. Answers the canonical length for the allocation. */
     private int sizeCheck(int len, Instr x)
     {
-        if (!checks)
+        if (!rtChecks)
         {
             return len;
         }
@@ -920,7 +923,7 @@ public final class A64Select
      */
     private void storeCheck(int arr, int val, Instr x)
     {
-        if (!checks)
+        if (!rtChecks)
         {
             return;
         }
@@ -1502,6 +1505,7 @@ public final class A64Select
     private int screen()
     {
         checks = syms.implicitChecks();
+        rtChecks = syms.runtimeChecks();
         stopPolls = checks && syms.stopPolls() && syms.stopCellAddr() != 0L;
         captureTraces = syms.captureTraces();
         polls = syms.yieldCellAddr() != 0L && !uninterruptible;
@@ -2036,7 +2040,7 @@ public final class A64Select
             }
             callInstr(HCALL, d, args, Symbols.MULTI_NEW_ARRAY, 0, x);
         }
-        else if (op == Op.CHECKCAST && checks)
+        else if (op == Op.CHECKCAST && rtChecks)
         {
             checkCast(x, d);
         }
@@ -2518,7 +2522,7 @@ public final class A64Select
             if (intrinsic && syms.intrinsicId(idx) >= compiler.Intrinsics.AA_NEW
                 && syms.intrinsicId(idx) <= compiler.Intrinsics.AA_LENGTH)
             {
-                if (syms.intrinsicId(idx) == compiler.Intrinsics.AA_NEW || checks)
+                if (syms.intrinsicId(idx) == compiler.Intrinsics.AA_NEW || rtChecks)
                 {
                     return true;                             // checks: a BL on the throw path (Baseline's rule)
                 }
@@ -2545,7 +2549,7 @@ public final class A64Select
                     return true;
                 }
             }
-            else if (checks && (op == 0xB4 || op == 0xB5 || op == 0xBE || (op >= 0x2E && op <= 0x35)
+            else if (rtChecks && (op == 0xB4 || op == 0xB5 || op == 0xBE || (op >= 0x2E && op <= 0x35)
                                 || (op >= 0x4F && op <= 0x56) || op == 0x6C || op == 0x6D || op == 0x70 || op == 0x71))
             {
                 return true;                                 // checks: the throw path's helper call (Baseline's)

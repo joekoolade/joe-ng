@@ -170,6 +170,12 @@ public final class OptDiff implements OptTier.Diff
         for (int t = 0; t < trials; t++)
         {
             long[] a = args(desc, isStatic, r);
+            if (!isStatic && a[0] == 0L && compiler.WriterSymbols.checkedClass(key.substring(0, key.lastIndexOf('.', key.indexOf('(')))))
+            {
+                // A method compiled with the runtime checks: its caller's invoke checked the receiver, which is why
+                // the optimizing tier leaves the check of `this` out and Baseline does not. Not a case to compare.
+                a[0] = 0x4000_0000L + 8L * r.nextInt(1 << 20);
+            }
             long seed = r.nextLong();
             Callee cb = new Callee(baseline, seed, 1, cf, method, null, base);
             cb.inlined = inlinedKeys(cf, oc);
@@ -474,6 +480,12 @@ public final class OptDiff implements OptTier.Diff
             }
             clobber(e);
             e.x[0] = result(d.charAt(d.indexOf(')') + 1), h);
+            if (e.x[0] == 0L && key.startsWith("vm/Heap.alloc"))
+            {
+                // an allocation never answers null: the opt tier knows a new object needs no null check, and with
+                // the runtime checks on Baseline tests it (a null here would throw in one tier only)
+                e.x[0] = 0x4000_0000L + 8L * (h & 0xFFFFF) + 8L;
+            }
         }
 
         /** The registers a Magic raw call hands its callee (x0..), or -1: not one. */
