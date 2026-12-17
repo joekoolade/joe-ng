@@ -1733,7 +1733,7 @@ public final class Baseline
      */
     private void checkCast(CodeBuffer cb, int classIndex, int pos)
     {
-        if (!symbols.implicitChecks())
+        if (!symbols.runtimeChecks())
         {
             imageCheckCast(cb, classIndex);
             return;
@@ -3943,7 +3943,7 @@ public final class Baseline
     /** Throw ArithmeticException if the divisor {@code divReg} is zero (AArch64 SDIV/UDIV return 0, don't trap). */
     private void divisorCheck(CodeBuffer cb, int divReg, int pos)
     {
-        if (!symbols.implicitChecks())
+        if (!symbols.runtimeChecks())
         {
             return;
         }
@@ -3955,7 +3955,7 @@ public final class Baseline
     /** Throw NPE if {@code refReg} is null (a deref/receiver/arraylength of null). */
     private void nullCheck(CodeBuffer cb, int refReg, int pos)
     {
-        if (!symbols.implicitChecks())
+        if (!symbols.runtimeChecks())
         {
             return;
         }
@@ -3987,7 +3987,7 @@ public final class Baseline
      *  and JVMS 6.5 checks them all before allocating anything. */
     private void negativeSizeCheckAt(CodeBuffer cb, int slot, int pos)
     {
-        if (!symbols.implicitChecks())
+        if (!symbols.runtimeChecks())
         {
             return;                                             // resolve the length's register only INSIDE the
         }                                                       //   guard: opSlot can EMIT in a deep method, and
@@ -4063,7 +4063,7 @@ public final class Baseline
     /** Null-check the array, then throw AIOOBE unless {@code indexReg} is in {@code [0, length)}. */
     private void boundsCheck(CodeBuffer cb, int arrReg, int indexReg, int pos)
     {
-        if (!symbols.implicitChecks())
+        if (!symbols.runtimeChecks())
         {
             return;
         }
@@ -4567,7 +4567,7 @@ public final class Baseline
     /** {@code barrier}: emit the write barrier after the store ({@code aastore}, and the unboxed-array set). */
     private void arrayStore(CodeBuffer cb, int scale, int pos, boolean isRef, boolean barrier)
     {
-        if (isRef && symbols.implicitChecks())
+        if (isRef && symbols.runtimeChecks())
         {
             // aastore covariant check BEFORE popping: operands are [.., arr(sp-3), index(sp-2), val(sp-1)].
             arrayStoreCheck(cb, opSlot(sp - 3), opSlot(sp - 1), pos);
@@ -5379,7 +5379,7 @@ public final class Baseline
             if (op == 0xB6 || op == 0xB8)
             {
                 int aa = addressArrayOp(u2(code, pos + 1));
-                if (aa == Intrinsics.AA_NEW || (aa >= 0 && symbols.implicitChecks()))
+                if (aa == Intrinsics.AA_NEW || (aa >= 0 && symbols.runtimeChecks()))
                 {
                     return true;
                 }
@@ -5428,7 +5428,7 @@ public final class Baseline
             // With implicit checks on, a deref/index emits a BL to newNpe/newAioobe on its throw path — so a
             // method with getfield/putfield/arraylength/array-load/store is non-leaf and must save LR (else a
             // cross-method unwind can't read its return address). Image code (checks off) is unaffected.
-            if (symbols.implicitChecks()
+            if (symbols.runtimeChecks()
                 && (op == 0xB4 || op == 0xB5 || op == 0xBE
                     || (op >= 0x2E && op <= 0x35) || (op >= 0x4F && op <= 0x56)))
             {
@@ -5437,7 +5437,7 @@ public final class Baseline
             // idiv/ldiv/irem/lrem emit divisorCheck, whose throw path is a BL to newArith -- the same reason.
             // MEASURED missing: `static int divideDeep(int a, int b) { return a / b; }` saved no LR, so a divide
             // by zero in it unwound to an `<unclaimed pc>` and skipped its caller's catch (ArithMessageProbe).
-            if (symbols.implicitChecks()
+            if (symbols.runtimeChecks()
                 && (op == 0x6C || op == 0x6D || op == 0x70 || op == 0x71))
             {
                 return true;

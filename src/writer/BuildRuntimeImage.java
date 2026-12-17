@@ -162,6 +162,9 @@ public final class BuildRuntimeImage
                 + (compiler.Baseline.gcMapCodeWords * 4 / 1024) + " KB of code; " + compiler.Baseline.gcMapsUnsolved
                 + " methods unsolved; methods=" + compiler.RefMaps.statMethods + " sites=" + compiler.RefMaps.statSites
                 + " uniqueWords=" + compiler.RefMaps.statUniqueWords);
+        System.out.println("runtime checks: " + ImageBuilder.checkedMethods + " methods (" + (ImageBuilder.checkedWords * 4 / 1024)
+                + " KB) compiled with the JVMS checks; " + ImageBuilder.uncheckedMethods + " methods ("
+                + (ImageBuilder.uncheckedWords * 4 / 1024) + " KB) without");
         System.out.println("yieldpoints: " + compiler.Baseline.yieldPollsEmitted + " baked");
         return out;
     }

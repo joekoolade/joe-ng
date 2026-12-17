@@ -4,6 +4,39 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **IMAGE CODE OUTSIDE THE VM'S OWN PACKAGES CARRIES THE JVMS RUNTIME CHECKS (2026-12-17).** First increment of
+  BACKLOG "Runtime checks in image code".
+  - **The change.** `Symbols.runtimeChecks()` (new) gates the null, bounds, divide-by-zero, negative-size and
+    array-store checks and the throwing `checkcast`, in `Baseline` and in `A64Select` (with the leaf rules that go
+    with them). `implicitChecks()` still gates the rest: dispatch guards, stack check, synchronized-method
+    monitors, stop polls, traps, fast allocation. The board's JIT answers true to both. The writer answers per
+    class (`WriterSymbols.checkedClass`): true unless the class is under `vm/ board/ magic/ compiler/ classfile/
+    objectmodel/ asm/ writer/ util/ net/ crypto/ zip/`. `JOENG_IMAGE_CHECKS=0` in the build's environment is the
+    old image.
+  - **How much code that is (MEASURED, Pi image, `JOENG_IMAGE_METHODS=<file> make image`, new):** 773 methods
+    (173 KB) get the checks, 3,406 (1,974 KB) do not. Of the 773, 598 are 40-word stubs; 175 are real bodies
+    (80 KB), mostly String, StringUTF16, Integer, Long, ArrayList, ImmutableCollections. The image is 41,735,092
+    bytes against 41,707,140 without (+27,952).
+  - **MEASURED, Pi, AWFY steady state, checks on (`3e58c2fbb6a201d2`) against off (`da959e4b6ce55642`), second
+    run of each boot, two boots per arm, order on, off, off, on:** geometric mean of the 14 +0.4%; largest moves
+    DeltaBlue +4% (335/334 -> 337/358, one boot) and Json -3%. All 8 runs 14 of 14, none failed. No cost shows.
+  - **MEASURED, Pi, soak on that same boot (`3e58c2fbb6a201d2`), the whole AWFY suite over and over, no reboot:**
+    52 runs in 75 minutes, each 14 of 14, none failed; 76-87 s a run; longest pause 203 ms; no skipped collection,
+    no promotion failure. Stopped by hand. The full probe regression was not run.
+  - **What the checks change, MEASURED on QEMU virt with `ImageCheckProbe` (new), checks on against off:** a
+    failed cast inside an image method (`Integer.compareTo(Object)` given a String) throws ClassCastException;
+    without the checks the VM halts there. A null dereference (`new String((char[]) null)`,
+    `Integer.compareTo(null)`) and `new StringBuilder(-1)` gave the right exception in BOTH builds (INFERRED: the
+    unmapped page 0 and the allocator). No public path was found to an image method that indexes an array out of
+    bounds, divides by zero or stores a wrong type, so those three are covered only by `OptDiff` on the host.
+  - **A trap on the way:** `runtimeChecks()` as an interface default only was a branch to 0x7FFFC from the baked
+    `Baseline.compileBody` (the board's `MetalSymbols` had no slot for it). Declared on both metal Symbols.
+  - **`OptDiff` (host, both tiers on the same inputs):** it now never passes a null `this` to a checked method
+    and its simulated allocator never answers null; both gave mismatches that cannot happen in a run (Baseline
+    checks `this` and a new object, the optimizing tier leaves those out). `make test` rc 0, 0 mismatches.
+  - **Not done:** the VM's own 3,406 methods; the dispatch guards in image code; an implicit-null table for image
+    code (its null checks are explicit branches).
+
 - **THE INLINER LOOKS AT THE HIERARCHY INSIDE INLINED CALLEES; THE CALLEE CAP IS 64 (2026-12-16).** Two defaults
   of the board's optimizing tier change: class hierarchy analysis (O4-5) now also runs inside an inlined callee
   (`BoardCallees.chaNested`, `optchanest=0` turns it off), and the largest callee inlined goes from 35 to 64

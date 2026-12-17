@@ -40,6 +40,27 @@ import util.Vec;
  */
 public final class ImageBuilder implements BaselineCompiler.ClassResolver
 {
+    /** Methods and code words compiled with the JVMS runtime checks (WriterSymbols.checkedClass), and without. */
+    static int checkedMethods;
+    static int checkedWords;
+    static int uncheckedMethods;
+    static int uncheckedWords;
+
+    /** {@code JOENG_IMAGE_METHODS=<file>} in the build's environment: one line per image method -- words, checked or plain, key. */
+    private static final java.io.PrintStream METHOD_LIST = methodList();
+
+    private static java.io.PrintStream methodList()
+    {
+        String f = System.getenv("JOENG_IMAGE_METHODS");
+        try
+        {
+            return f == null ? null : new java.io.PrintStream(f);
+        }
+        catch (java.io.IOException e)
+        {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private static final int WORDS_PER_SLOT = ObjectModel.WORD / 4;   // 8-byte slot = 2 image ints
     private static final int TYPE_WORDS = ObjectModel.TYPE_SIZE / 4;  // Type = { instanceSize, superType }
@@ -397,6 +418,24 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
             }
             CompiledMethod cm = compileOrStub(k, CodeBuffer.LOAD_ADDRESS, k.equals(entryKey));
             sizeWords.put(k, cm.words().length);
+            int paren = k.indexOf('(');
+            int dot = paren < 0 ? -1 : k.lastIndexOf('.', paren);
+            boolean checked = dot > 0 && compiler.WriterSymbols.checkedClass(k.substring(0, dot));
+            if (checked)
+            {
+                checkedMethods += 1;
+                checkedWords += cm.words().length;
+            }
+            else
+            {
+                uncheckedMethods += 1;
+                uncheckedWords += cm.words().length;
+            }
+            if (METHOD_LIST != null)
+            {
+                METHOD_LIST.println(cm.words().length + (checked ? " checked " : " plain ") + k);
+                METHOD_LIST.flush();
+            }
             lineTabIndex.put(k, lineTabList.size());
             lineTabList.add(buildLineTable(cm.bcToWord(), k));
             // M8 world unification COMPLETE for dispatch and type checks: invokevirtual links

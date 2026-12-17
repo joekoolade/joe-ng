@@ -360,6 +360,12 @@ class MetalSymbols implements Symbols
     {
         return true;
     }
+    // Declared here, not left to the interface's default: baked code dispatched to the default through an empty
+    // slot (MEASURED 2026-12-16: a branch to 0x7FFFC from Baseline.compileBody).
+    public boolean runtimeChecks()
+    {
+        return true;
+    }
     public boolean fastAlloc()
     {
         return AllocStub.enabled();

@@ -544,6 +544,18 @@ public interface Symbols
     }
 
     /**
+     * Whether the method being compiled carries the JVMS runtime checks: null, array bounds, divide by zero,
+     * negative array size, the array-store type check, and a {@code checkcast} that throws ClassCastException.
+     * The board's JIT always does ({@link #implicitChecks}); the image writer answers per class
+     * ({@code WriterSymbols.runtimeChecks}). Everything else {@link #implicitChecks} gates -- the dispatch guards,
+     * the stack check, synchronized-method monitors, stop polls, traps -- is not part of this.
+     */
+    default boolean runtimeChecks()
+    {
+        return implicitChecks();
+    }
+
+    /**
      * Whether the method being compiled belongs to a program that can be STOPPED (a {@code /run} program: its
      * classes came from {@code defineClass} while the runner marked them). Then every loop header polls
      * {@link #stopCellAddr} and, when a stop is pending anywhere, asks {@link #STOP_POLL} whether it is this

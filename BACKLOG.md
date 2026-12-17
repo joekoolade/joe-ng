@@ -332,10 +332,18 @@ Constraints that hold across all phases:
 
 ## Runtime checks in image code
 
-- **Code compiled into `kernel8.img` carries no JVMS runtime checks (2026-12-14).** The image writer compiles with
-  `Symbols.implicitChecks()` false (`WriterSymbols`, `MetalWriterSymbols`), and every check in `Baseline` is gated on
-  it (read in the source, 2026-12-14; not measured by a probe). The same bytecode compiled on the board by the JIT
-  has all of them. To add to image code:
+- **STATE 2026-12-17: the checks below are ON for image code outside the VM's own packages** (773 methods, 175 of
+  them real bodies; STATUS "IMAGE CODE OUTSIDE THE VM'S OWN PACKAGES CARRIES THE JVMS RUNTIME CHECKS"; no AWFY
+  cost, +28 KB). Still to do, in order: (1) **the VM's own image code** -- 3,406 methods, 1,974 KB, nearly all of
+  the image's code. Unknown how much of it survives a check: it runs before an exception can be allocated, and
+  some of it casts values that are not objects. Turn it on a package at a time (`WriterSymbols.VM_PACKAGES`),
+  classes marked `Uninterruptible` excepted. (2) **The dispatch guards**: they need a late-resolve path the host
+  writer does not have (`virtualSite`, `helperInto(VIRTUAL_RESOLVE)`); a null slot in image code could throw
+  instead. (3) **Implicit null checks for image code**: the fault handler's table (`VM.implicitNullAt`) covers
+  JIT bodies only.
+- **Code compiled into `kernel8.img` carried no JVMS runtime checks (2026-12-14).** The image writer compiled with
+  `Symbols.implicitChecks()` false (`WriterSymbols`, `MetalWriterSymbols`), and every check in `Baseline` was gated on
+  it. The same bytecode compiled on the board by the JIT has all of them. The list:
   - **Null check** (`nullCheck`): a field access, array access, `arraylength` or dispatch on null reads through
     address 0 instead of throwing `NullPointerException`.
   - **Bounds check** (`boundsCheck`): an index outside the array reads or writes the neighbouring heap instead of
