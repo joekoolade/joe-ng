@@ -232,6 +232,10 @@ final class MetalWriterSymbols implements Symbols
     {
         return false;
     }
+    public boolean typeChecks()
+    {
+        return false;
+    }
 
     /** Reserve a 2-word address-load placeholder (MOVZ+MOVK width), record its site. */
     private void reserve(CodeBuffer cb, int reg)

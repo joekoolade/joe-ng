@@ -420,7 +420,8 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
             sizeWords.put(k, cm.words().length);
             int paren = k.indexOf('(');
             int dot = paren < 0 ? -1 : k.lastIndexOf('.', paren);
-            boolean checked = dot > 0 && compiler.WriterSymbols.checkedClass(k.substring(0, dot));
+            ClassFile kcf = dot > 0 ? registry.resolve(k.substring(0, dot)) : null;
+            boolean checked = kcf != null && compiler.WriterSymbols.checkedClass(kcf);
             if (checked)
             {
                 checkedMethods += 1;

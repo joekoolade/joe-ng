@@ -366,6 +366,10 @@ class MetalSymbols implements Symbols
     {
         return true;
     }
+    public boolean typeChecks()
+    {
+        return true;
+    }
     public boolean fastAlloc()
     {
         return AllocStub.enabled();

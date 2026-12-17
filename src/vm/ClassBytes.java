@@ -82,9 +82,12 @@ final class ClassBytes
         {
             return 2;    // bipush/ldc/iload/lload/fload/dload/aload/istore/lstore/fstore/dstore/astore/ret/newarray
         }
-        if (op == 0xb9 || op == 0xba)
+        if (op == 0xb9 || op == 0xba || op == 0xc8 || op == 0xc9)
         {
-            return 5;    // invokeinterface: index(2)+count(1)+zero(1) / invokedynamic: index(2)+zero(2)
+            // invokeinterface: index(2)+count(1)+zero(1) / invokedynamic: index(2)+zero(2) / goto_w, jsr_w: a 4-byte
+            // offset. The last two answered 1 until 2026-12-17, so a scan fell into the offset's bytes: MEASURED in
+            // a generated LambdaForm$MH (`C8 00 00 00 13`), whose 0x13 read as ldc_w of constant 11712 of 62.
+            return 5;
         }
         if (op == 0x11 || op == 0x13 || op == 0x14 || op == 0x84 || (op >= 0x99 && op <= 0xa8) || op == 0xc6 || op == 0xc7
                 || op == 0xb2 || op == 0xb3 || op == 0xb4 || op == 0xb5 || op == 0xb6 || op == 0xb7 || op == 0xb8
