@@ -114,21 +114,45 @@ public final class WriterSymbols implements Symbols, ClassFile.Resolver
     static final boolean IMAGE_CHECKS = !"0".equals(System.getenv("JOENG_IMAGE_CHECKS"));
 
     /**
-     * The packages of the VM itself (everything under {@code src/}): their image code stays check-free for now.
-     * It runs before an exception can be allocated, reads raw memory through arrays it sized itself, and casts
-     * values that are not objects; which of those survive a check is not yet measured.
+     * {@code JOENG_IMAGE_UNCHECKED=<prefix>,<prefix>...} in the build's environment: class-name prefixes
+     * ({@code vm/} or {@code vm/Heap}) whose image code is compiled without the checks. None by default. For
+     * finding which code a check breaks, and for a size or speed comparison of part of the image.
      */
-    private static final String[] VM_PACKAGES = { "vm/", "board/", "magic/", "compiler/", "classfile/", "objectmodel/",
-        "asm/", "writer/", "util/", "net/", "crypto/", "zip/" };
+    private static final String[] UNCHECKED = unchecked();
 
-    /** Whether class {@code name}'s image code carries the JVMS runtime checks: every class outside the VM's own. */
+    private static String[] unchecked()
+    {
+        String e = System.getenv("JOENG_IMAGE_UNCHECKED");
+        if (e == null || e.isEmpty())
+        {
+            return new String[0];
+        }
+        return e.split(",");
+    }
+
+    /**
+     * Whether class {@code cf}'s image code carries the JVMS runtime checks. A {@code magic.Uninterruptible}
+     * class never does: it is the scheduler, the collector, the allocator and the interrupt path, where a throw
+     * would allocate inside what it belongs to.
+     */
+    public static boolean checkedClass(ClassFile cf)
+    {
+        if (!checkedClass(cf.thisClassName()))
+        {
+            return false;
+        }
+        int afterCp = classfile.ClassReader.afterCp(cf.bytes(), cf.cpOff(), cf.cpTag());
+        return !classfile.ClassReader.implementsDirectly(cf.bytes(), cf.cpOff(), afterCp, Baseline.UNINTERRUPTIBLE_HASH);
+    }
+
+    /** {@link #checkedClass(ClassFile)} by name alone: it cannot see the Uninterruptible marker. */
     public static boolean checkedClass(String name)
     {
         if (!IMAGE_CHECKS)
         {
             return false;
         }
-        for (String p : VM_PACKAGES)
+        for (String p : UNCHECKED)
         {
             if (name.startsWith(p))
             {
@@ -140,7 +164,19 @@ public final class WriterSymbols implements Symbols, ClassFile.Resolver
 
     public boolean runtimeChecks()
     {
-        return TEST_CHECKS || checkedClass(cf.thisClassName());
+        return TEST_CHECKS || checkedClass(cf);
+    }
+
+    /** Only where a literal is a real String: the stock classes, by the same rule as {@link #string}. */
+    public boolean typeChecks()
+    {
+        return TEST_CHECKS || (checkedClass(cf) && stockClass(cf.thisClassName()));
+    }
+
+    /** A stock java.base class: its {@code ldc} of a String is a String object, not the VM's byte[]. */
+    static boolean stockClass(String name)
+    {
+        return name.startsWith("java/") || name.startsWith("jdk/") || name.startsWith("sun/");
     }
 
     public boolean captureTraces()
@@ -446,7 +482,7 @@ public final class WriterSymbols implements Symbols, ClassFile.Resolver
         // interns the host String and bakes it (stock layout: value byte[] + coder) via the
         // deep-snapshot graph, and this site is patched with that object's address.
         String caller = cf.thisClassName();
-        if (caller.startsWith("java/") || caller.startsWith("jdk/") || caller.startsWith("sun/"))
+        if (stockClass(caller))
         {
             relocs.stringObjs().add(new StrRef(cb.reserveAddr(reg), reg, text));
             return;

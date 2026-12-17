@@ -556,6 +556,19 @@ public interface Symbols
     }
 
     /**
+     * The two of {@link #runtimeChecks} that test a TYPE: the array-store check and the throwing {@code checkcast}.
+     * Apart from the rest because the VM's own image code cannot carry them: a string literal there is a
+     * {@code byte[]} ({@code WriterSymbols.string}, the Magic.bytes contract), so a literal stored into a
+     * {@code String[]} fails the check (MEASURED 2026-12-17: ArrayStoreException in
+     * {@code compiler/opt/A64Select.<clinit>} at boot, the value's Type the byte[] Type). Never true where
+     * {@link #runtimeChecks} is false.
+     */
+    default boolean typeChecks()
+    {
+        return runtimeChecks();
+    }
+
+    /**
      * Whether the method being compiled belongs to a program that can be STOPPED (a {@code /run} program: its
      * classes came from {@code defineClass} while the runner marked them). Then every loop header polls
      * {@link #stopCellAddr} and, when a stop is pending anywhere, asks {@link #STOP_POLL} whether it is this

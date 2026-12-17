@@ -170,7 +170,7 @@ public final class OptDiff implements OptTier.Diff
         for (int t = 0; t < trials; t++)
         {
             long[] a = args(desc, isStatic, r);
-            if (!isStatic && a[0] == 0L && compiler.WriterSymbols.checkedClass(key.substring(0, key.lastIndexOf('.', key.indexOf('(')))))
+            if (!isStatic && a[0] == 0L && compiler.WriterSymbols.checkedClass(cf))
             {
                 // A method compiled with the runtime checks: its caller's invoke checked the receiver, which is why
                 // the optimizing tier leaves the check of `this` out and Baseline does not. Not a case to compare.

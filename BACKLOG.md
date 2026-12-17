@@ -330,17 +330,28 @@ Constraints that hold across all phases:
   method's first compile, with a `VerifyError` on failure; §4.10.2 type inference only if pre-50 classes must load.
   HotSpot verifies every class not on the boot class path by default, and trusts the boot image.
 
+## PretenureProbe: `large region OOM` under load (2026-12-17)
+
+- **MEASURED on QEMU virt (HVF, opt tier):** the probe alone, six boots at a time, stops with `large region OOM` in
+  4 of 60 boots on main's image and 5 of 60 with the value checks in all image code; one boot at a time it passed
+  7 of 7. It was the one failure of a full regression at `-j 4`. Not investigated: which allocation, and what the
+  host's load changes (INFERRED: timing of the background recompiles or of a collection, not measured).
+
 ## Runtime checks in image code
 
-- **STATE 2026-12-17: the checks below are ON for image code outside the VM's own packages** (773 methods, 175 of
-  them real bodies; STATUS "IMAGE CODE OUTSIDE THE VM'S OWN PACKAGES CARRIES THE JVMS RUNTIME CHECKS"; no AWFY
-  cost, +28 KB). Still to do, in order: (1) **the VM's own image code** -- 3,406 methods, 1,974 KB, nearly all of
-  the image's code. Unknown how much of it survives a check: it runs before an exception can be allocated, and
-  some of it casts values that are not objects. Turn it on a package at a time (`WriterSymbols.VM_PACKAGES`),
-  classes marked `Uninterruptible` excepted. (2) **The dispatch guards**: they need a late-resolve path the host
-  writer does not have (`virtualSite`, `helperInto(VIRTUAL_RESOLVE)`); a null slot in image code could throw
-  instead. (3) **Implicit null checks for image code**: the fault handler's table (`VM.implicitNullAt`) covers
-  JIT bodies only.
+- **STATE 2026-12-17: the VALUE checks below (null, bounds, divide by zero, negative size) are ON for all image
+  code except `magic.Uninterruptible` classes; the two TYPE checks (array store, throwing `checkcast`) are on only
+  for the stock java/jdk/sun classes** (STATUS "THE VM'S OWN IMAGE CODE CARRIES THE NULL, BOUNDS, DIVIDE AND SIZE
+  CHECKS"). Still to do: (1) **the type checks in the VM's own code**: a string literal there is a `byte[]`
+  (`WriterSymbols.string`), so a literal stored into a `String[]` fails the store check; they need real String
+  literals in VM code, or a check that knows the convention. (2) **The 592 methods of `Uninterruptible` classes**
+  (232 KB: scheduler, collector, allocator, interrupt path): a throw there allocates inside what it belongs to;
+  they would need a halt-with-report instead of a throw. (3) **The size of a check**: every check carries its own
+  throw block (`Baseline.throwImplicit`: allocate, handler search, unwind), which is what doubled the image's code
+  (+1.74 MB). One shared block per method and kind, or the fault handler's table (`VM.implicitNullAt`, JIT bodies
+  only today) for the null checks, would take most of it back; that is also where the +45% of recompile time
+  would be looked for. (4) **The dispatch guards**: they need a late-resolve path the host writer does not have
+  (`virtualSite`, `helperInto(VIRTUAL_RESOLVE)`); a null slot in image code could throw instead.
 - **Code compiled into `kernel8.img` carried no JVMS runtime checks (2026-12-14).** The image writer compiled with
   `Symbols.implicitChecks()` false (`WriterSymbols`, `MetalWriterSymbols`), and every check in `Baseline` was gated on
   it. The same bytecode compiled on the board by the JIT has all of them. The list:

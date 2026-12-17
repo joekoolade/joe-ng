@@ -1733,7 +1733,7 @@ public final class Baseline
      */
     private void checkCast(CodeBuffer cb, int classIndex, int pos)
     {
-        if (!symbols.runtimeChecks())
+        if (!symbols.typeChecks())
         {
             imageCheckCast(cb, classIndex);
             return;
@@ -4567,7 +4567,7 @@ public final class Baseline
     /** {@code barrier}: emit the write barrier after the store ({@code aastore}, and the unboxed-array set). */
     private void arrayStore(CodeBuffer cb, int scale, int pos, boolean isRef, boolean barrier)
     {
-        if (isRef && symbols.runtimeChecks())
+        if (isRef && symbols.typeChecks())
         {
             // aastore covariant check BEFORE popping: operands are [.., arr(sp-3), index(sp-2), val(sp-1)].
             arrayStoreCheck(cb, opSlot(sp - 3), opSlot(sp - 1), pos);

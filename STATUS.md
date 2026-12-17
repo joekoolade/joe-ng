@@ -4,6 +4,48 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE VM'S OWN IMAGE CODE CARRIES THE NULL, BOUNDS, DIVIDE AND SIZE CHECKS (2026-12-17).** Second increment of
+  BACKLOG "Runtime checks in image code".
+  - **The change.** `Symbols.typeChecks()` (new) takes the array-store check and the throwing `checkcast` out of
+    `runtimeChecks()`, which keeps null, bounds, divide by zero and negative size. The writer answers
+    `runtimeChecks()` true for every class except one that implements `magic.Uninterruptible`
+    (`WriterSymbols.checkedClass(ClassFile)`), and `typeChecks()` true only for the stock java/jdk/sun classes.
+    `JOENG_IMAGE_UNCHECKED=<prefix>,...` in the build's environment leaves classes out (the previous image is
+    `vm/,board/,magic/,compiler/,classfile/,objectmodel/,asm/,writer/,util/,net/,crypto/,zip/`).
+  - **Why the type checks stay off in the VM's code (MEASURED, QEMU virt):** with them on the boot died in
+    `compiler/opt/A64Select.<clinit>` with ArrayStoreException, storing a literal into a `String[]`. A temporary
+    print in `VM.arrayStoreOk` gave the value's Type as an array Type with element 0 and the image had the
+    literal as a byte[] object: `WriterSymbols.string` bakes a VM-side literal as a byte[] (the Magic.bytes
+    contract) and a stock class's as a String.
+  - **A bug the bounds check found: `ClassBytes.opLen` answered 1 for `goto_w` and `jsr_w` (5).** MEASURED:
+    `InvokeGapProbe` threw `ArrayIndexOutOfBoundsException: Index 11712 out of bounds for length 62` in
+    `vm.Closure.collectRefs`; the method was a generated `LambdaForm$MH` whose bytecode has `C8 00 00 00 13`, and
+    the scan read the offset's 0x13 as `ldc_w` of constant 11712 in a pool of 62. Without the check it read past
+    the array and carried on. Fixed in `opLen`.
+  - **How much code (MEASURED, build summary):** virt image 3,390 methods (3,842 KB) checked, 592 (232 KB) not;
+    before, 773 and 3,208. Pi image 43,477,076 bytes against 41,735,092 (+1,741,984).
+  - **MEASURED, Pi, AWFY, checks in all image code (`271aa8dfba3f1555`) against the previous image
+    (`60adfaf6faa09830`, same tree, `JOENG_IMAGE_UNCHECKED` as above), two boots per arm, order on, off, off, on,
+    two runs per boot:** steady state (second run's averages) geometric mean +0.3%, largest Permute +3.0%. First
+    iteration of the first run +2.8% (DeltaBlue +13%, Json +12%, Bounce +6%, Sieve +4%, Richards -4%). Time
+    recompiling in the background 3.77 and 3.84 s against 2.59 and 2.66 s (+45%). Up after 24 and 25 s against
+    30 and 33 s. All 8 runs 14 of 14, none failed. INFERRED: the cost is where the VM's own compiler and loader
+    run, and the steady state does not run them.
+  - **Tests.** `make test` rc 0, `OptDiff` 0 mismatches in both modes; `CompilerTest` and `UnboxedTest` run with
+    `JOENG_IMAGE_CHECKS=0` because their fixtures pin check-free encodings word for word. QEMU virt, opt tier,
+    full probe regression (`java scripts/Regress.java --board virt --opt all -j 4`): 237 of 238.
+  - **The one failure is not this change: `PretenureProbe` stops with `large region OOM` under load, with or
+    without the checks.** MEASURED, QEMU virt, the probe alone six boots at a time, ten rounds: 5 of 60 fail with
+    the checks in all image code, 4 of 60 with the previous image (`JOENG_IMAGE_UNCHECKED` as above). One boot at
+    a time it passed 7 of 7. Not investigated; BACKLOG.
+  - **MEASURED, Pi, soak on the trial boot with the checks (`271aa8dfba3f1555`), the whole AWFY suite over and
+    over, no reboot:** 182 runs in 4 h 12 min, each 14 of 14, none failed; 75-87 s a run (mean 83); longest pause
+    215 ms; no skipped collection, no refused word, no promotion failure. Stopped by hand.
+  - **One counter differs from the first increment's soak and is NOT explained:** "promotion guarantee: minors
+    that went on as full" read 12 after 52 runs and 92 after 182, against 2 after 52 runs on `3e58c2fbb6a201d2`.
+    Mature free at the last check 33-35 MB against a need of 32 MB in both soaks. Whether the checks cause it was
+    not measured (one boot each, different builds).
+
 - **IMAGE CODE OUTSIDE THE VM'S OWN PACKAGES CARRIES THE JVMS RUNTIME CHECKS (2026-12-17).** First increment of
   BACKLOG "Runtime checks in image code".
   - **The change.** `Symbols.runtimeChecks()` (new) gates the null, bounds, divide-by-zero, negative-size and

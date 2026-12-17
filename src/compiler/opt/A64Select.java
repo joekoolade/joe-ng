@@ -191,6 +191,8 @@ public final class A64Select
 
     /** The JVMS runtime checks ({@link Symbols#runtimeChecks}): the board always, the image writer per class. */
     private boolean rtChecks;
+    /** The array-store check and the throwing checkcast ({@link Symbols#typeChecks}). */
+    private boolean typeChecks;
     /** ... and its stop polls at loop headers (a stoppable /run program), and throw-site trace capture. */
     private boolean stopPolls;
     private boolean captureTraces;
@@ -923,7 +925,7 @@ public final class A64Select
      */
     private void storeCheck(int arr, int val, Instr x)
     {
-        if (!rtChecks)
+        if (!typeChecks)
         {
             return;
         }
@@ -1506,6 +1508,7 @@ public final class A64Select
     {
         checks = syms.implicitChecks();
         rtChecks = syms.runtimeChecks();
+        typeChecks = syms.typeChecks();
         stopPolls = checks && syms.stopPolls() && syms.stopCellAddr() != 0L;
         captureTraces = syms.captureTraces();
         polls = syms.yieldCellAddr() != 0L && !uninterruptible;
@@ -2040,7 +2043,7 @@ public final class A64Select
             }
             callInstr(HCALL, d, args, Symbols.MULTI_NEW_ARRAY, 0, x);
         }
-        else if (op == Op.CHECKCAST && rtChecks)
+        else if (op == Op.CHECKCAST && typeChecks)
         {
             checkCast(x, d);
         }

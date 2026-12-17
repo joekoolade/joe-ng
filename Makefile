@@ -146,8 +146,9 @@ test: build
 	$(JAVA) -cp $(OUT) objectmodel.ObjectModelTest
 	$(JAVA) -cp $(OUT) classfile.ClassReaderTest $(OUT)
 	$(JAVA) -cp $(OUT) classfile.RefMapTest $(OUT)
-	$(JAVA) --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -cp $(OUT) compiler.CompilerTest $(OUT)
-	$(JAVA) -cp $(OUT) compiler.UnboxedTest $(OUT)
+	@# JOENG_IMAGE_CHECKS=0: the fixtures pin the check-free encodings word for word (compiler/ is checked by default).
+	JOENG_IMAGE_CHECKS=0 $(JAVA) --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -cp $(OUT) compiler.CompilerTest $(OUT)
+	JOENG_IMAGE_CHECKS=0 $(JAVA) -cp $(OUT) compiler.UnboxedTest $(OUT)
 	$(JAVA) -cp $(OUT) compiler.opt.OptIrTest $(OUT)
 	$(JAVA) -cp $(OUT) compiler.opt.AllocTest
 	$(JAVA) -cp $(OUT) asm.A64EmuTest
