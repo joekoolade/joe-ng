@@ -52,15 +52,28 @@ public final class Liveness
         for (int b = 0; b < f.nBlocks; b++)
         {
             MBlock blk = f.blocks[b];
-            for (int v = 0; v < nv; v++)
+            // Word by word: most are zero. MEASURED why (Pi profile, AWFY's first run, 2026-12-18): testing every
+            // register's bit in every block was 29 of the compiler task's 248 samples.
+            long[] in = liveIn[b];
+            long[] out = liveOut[b];
+            for (int w = 0; w < in.length; w++)
             {
-                if (get(liveIn[b], v))
+                long iw = in[w];
+                long ow = out[w];
+                int v = w << 6;
+                while ((iw | ow) != 0L)
                 {
-                    extend(v, blk.from, blk.from + 1);
-                }
-                if (get(liveOut[b], v))
-                {
-                    extend(v, blk.to - 1, blk.to);
+                    if ((iw & 1L) != 0L)
+                    {
+                        extend(v, blk.from, blk.from + 1);
+                    }
+                    if ((ow & 1L) != 0L)
+                    {
+                        extend(v, blk.to - 1, blk.to);
+                    }
+                    iw = iw >>> 1;
+                    ow = ow >>> 1;
+                    v = v + 1;
                 }
             }
             for (int i = 0; i < blk.n; i++)

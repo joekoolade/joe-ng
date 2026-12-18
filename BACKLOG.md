@@ -352,7 +352,8 @@ Constraints that hold across all phases:
   call now, image -697 KB. Left: the fault handler's table (`VM.implicitNullAt`, JIT bodies only today) would
   remove the null checks before a field or array access outright; the checks a handler covers and the divide,
   size, cast and store checks still carry the whole block; the block's two-word halt after a call that never
-  returns. The +45% of recompile time has NOT been measured again. (4) **The dispatch guards**: they need a late-resolve path the host writer does not have
+  returns. Recompile time: 2.6 s before the VM-code checks, 3.7 s with them, 2.8 s after two scans in the
+  compiler task were fixed (STATUS 2026-12-18); what is left is spread over the compiler. (4) **The dispatch guards**: they need a late-resolve path the host writer does not have
   (`virtualSite`, `helperInto(VIRTUAL_RESOLVE)`); a null slot in image code could throw instead.
 - **Code compiled into `kernel8.img` carried no JVMS runtime checks (2026-12-14).** The image writer compiled with
   `Symbols.implicitChecks()` false (`WriterSymbols`, `MetalWriterSymbols`), and every check in `Baseline` was gated on

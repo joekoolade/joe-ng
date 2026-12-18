@@ -1457,6 +1457,7 @@ public final class Loader
                 DynamicLinker.dlN = 0;
                 DynamicLinker.dlBucket = null;                        // the name index goes with the table it indexes
                 LazyCompiler.lzTab = null;
+                LazyCompiler.lzBody = null;
                 LazyCompiler.lzN = 0;
                 // ... and the IMAGE-side memos that point into the code just rewound. bakeResolve caches into
                 // the writer-emitted bake-stub table, which no reclaim can reach, so without this a memo

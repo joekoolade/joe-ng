@@ -55,6 +55,9 @@ final class LazyCompiler
     // method and data-patches the cell/slot, so later calls dispatch straight to the body.
     static final int MAXLAZY = 32768;
     static LazyMethod[] lzTab;     // deferred/lazy methods (reified: one LazyMethod per entry)
+    /** Entry i's memoized body ({@code lzTab[i].cache}) again, in one array: what {@link #redirectBody} scans. An
+     *  entry never noted reads 0 and is only missed by the redirect (its calls go through the old body's entry). */
+    static long[] lzBody;
     static int    lzN;
     static long   lazyTrampAddr;   // the shared arg-preserving trampoline
     static long   lazyTrampLo, lazyTrampHi;    // the range over which its frame is live
@@ -898,6 +901,7 @@ final class LazyCompiler
                     Uart.putc(0x0A);
                 }
                 lzTab[idx].cache = CodeAddress.fromLong(baked);
+                noteBody(idx, baked);
                 if (!lzTab[idx].slot.isZero())
                 {
                     lzTab[idx].slot.toAddress().store(baked);
@@ -980,6 +984,7 @@ final class LazyCompiler
             Loader.capHalt(Magic.bytes("lazy-compile-null"), idx);   // the trampoline would `br 0` -- halt with a name instead
         }
         rememberLazyBody(idx, buf);
+        noteBody(idx, buf);
         lzTab[idx].cache = CodeAddress.fromLong(buf);                         // memoize BEFORE draining: an initializer we are about
                                                         // to run may call straight back into this method
         ClassInitializer.drainPendingInit();                             // initialize what the body touches -- still before it runs
@@ -1035,14 +1040,23 @@ final class LazyCompiler
      */
     static int redirectBody(long from, long to)
     {
+        long[] body = lzBody;
         int n = 0;
         int i = 0;
         while (i < lzN)
         {
+            // MEASURED why the side array (Pi profile, AWFY's first run, 2026-12-18): reading each entry's cache through
+            // its LazyMethod, once per recompile over every entry, was 41 of the compiler task's 248 samples.
+            if (body != null && body[i] != from)
+            {
+                i += 1;
+                continue;
+            }
             LazyMethod m = lzTab[i];
             if (m != null && m.cache.toLong() == from)
             {
                 m.cache = CodeAddress.fromLong(to);
+                noteBody(i, to);
                 if (!m.slot.isZero() && m.slot.toAddress().loadLong() == from)
                 {
                     m.slot.toAddress().store(to);
@@ -1057,6 +1071,16 @@ final class LazyCompiler
             i += 1;
         }
         return n;
+    }
+
+    /** Entry {@code idx}'s memoized body is {@code addr} now (beside every store to {@code lzTab[idx].cache}). */
+    static void noteBody(int idx, long addr)
+    {
+        long[] body = lzBody;
+        if (body != null && idx >= 0 && idx < body.length)
+        {
+            body[idx] = addr;
+        }
     }
 
     /**
@@ -1403,6 +1427,7 @@ final class LazyCompiler
         if (lzTab == null)
         {
             lzTab = new LazyMethod[MAXLAZY];
+            lzBody = new long[MAXLAZY];
             lzN = 0;
         }
         if (lazyTrampAddr == 0L)
