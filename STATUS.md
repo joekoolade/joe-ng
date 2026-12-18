@@ -4,6 +4,27 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE WATCHDOG IS ON IN EVERY PUSHED IMAGE; IMPLICIT NULL CHECKS FOR IMAGE CODE MEASURED AND NOT BUILT
+  (2026-12-18).**
+  - **Change.** `scripts/push-init` carries `watchdog=15`, so an image `scripts/push.sh` builds resets 15 s after a
+    scheduling core stops taking interrupts and the next boot prints the flight record. The silent hang of
+    2026-12-17 left nothing to read because that boot had no watchdog.
+  - **MEASURED, main `fde99db` (the recompile-time change):** full regression on virt 238 of 238 (15 probes differed
+    in a batch and passed alone; PretenureProbe did not finish in its batch and the probes after it were not
+    reached). Pi soak on a trial boot with the new init (`7d5cae3e547d2bc3`): 61 runs, all 14 of 14, none failed,
+    76-88 s, longest pause 213 ms, the watchdog never fired; stopped at 61 runs to free the board.
+  - **Implicit null checks for image code: the ceiling, MEASURED.** A throwaway build with NO null check in image
+    code (`fcf93c79ce03e3e6`) against the same tree with them (`27f00c4a0eae9561`), four fresh boots on/off/off/on,
+    two AWFY runs each, all 14 of 14: time recompiling after two runs 2.26 s and 2.53 s against 2.71 s and 2.70 s
+    (-11%, the two no-check boots 0.27 s apart); steady geomean +0.5%; first iteration -1.4%; checked image code
+    2,425 KB against 2,891 KB. A real implementation gets less: each check left to the fault needs a map site
+    (8 bytes against the 12 it removes).
+  - **Why it was not built.** The image's own code is compiled by the opt tier in the writer, not Baseline
+    (MEASURED: a Baseline-only version left 634 checks to the access and the image size did not move; 718 methods
+    carry a Baseline map). The change belongs in the opt tier's image path plus the fault handler, and image code
+    would run without a null check until page 0 is unmapped partway through boot, and for ever with `optnull=0`.
+    Dropped at the user's decision; nothing of it is in the tree.
+
 - **BACKGROUND RECOMPILE TIME -17%: TWO SCANS IN THE COMPILER TASK (2026-12-18).**
   - **Why.** The checks in the VM's own code took the time recompiling in AWFY's first run from 2.6 s to 3.7 s;
     the shared throw paths gave back 5%.

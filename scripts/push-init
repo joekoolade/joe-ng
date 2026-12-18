@@ -1,2 +1,3 @@
 main=demo/WebServerDemo
 net=1
+watchdog=15
