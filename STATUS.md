@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **BACKGROUND RECOMPILE TIME -17%: TWO SCANS IN THE COMPILER TASK (2026-12-18).**
+  - **Why.** The checks in the VM's own code took the time recompiling in AWFY's first run from 2.6 s to 3.7 s;
+    the shared throw paths gave back 5%.
+  - **MEASURED, Pi, `scripts/piprof.sh` over AWFY's first run on a fresh boot, main (`501af2bd192865f8`) against the
+    same source with the VM's packages unchecked (`f3280ece5faf5777`):** 3.28 s against 2.28 s recompiling; samples
+    with a compiler frame (the idle queue wait left out) 248 against 174. The difference is spread over the
+    compiler; the two largest leaves in BOTH builds were `LazyCompiler.redirectBody` (41 and 26) and the
+    `Liveness` constructor (29 and 15), then `Liveness.liveSets` (24 and 21). About 100 samples a second a core,
+    so single-digit rows are noise.
+  - **The change.** `redirectBody` read every lazy entry's memo through its `LazyMethod`, once per recompile;
+    it scans `LazyCompiler.lzBody` now, a `long[]` of the same bodies (`noteBody` beside each store to `cache`),
+    and opens only the entries that match. An entry never noted is only missed by the redirect. The `Liveness`
+    constructor tested every register's bit in every block; it walks the live-in and live-out words and skips
+    the zero ones. Same intervals: `extend` only takes minima and maxima.
+  - **MEASURED, Pi, AWFY, this build (`ef91b57c3f0ae15c`) against main, fresh boot each, order new, main, main,
+    new, two runs a boot:** time recompiling 2.86 and 2.79 s against 3.31 and 3.54 s (-17%); before the VM-code
+    checks it was 2.59 and 2.66 s. Steady state geometric mean of the 14 -0.4%, first iteration of the first run
+    -1.8% (DeltaBlue -8.4%, Havlak -4.2%), first run's averages -0.1%. All 8 runs 14 of 14, none failed.
+  - **Tests.** `make test` rc 0, `OptDiff` 0 mismatches in both modes; QEMU virt, opt tier, 6 of 6 probes
+    (ImageCheckProbe, SharedThrowProbe, DeoptProbe, OsrProbe, InlineTraceProbe, DeoptGuardProbe). The full probe
+    regression was not run. No soak.
+
 - **A REQUESTED REBOOT IS RECORDED AS ASKED FOR; A SILENT HANG ON THE PI, NOT REPRODUCED (2026-12-18).**
   - **The hang.** MEASURED, Pi, 2026-12-17 15:08, a trial boot of main with the VM's own packages compiled without
     the checks (`9b8675d9937be7ca`, the #742 setting), run 26 of a no-reboot AWFY soak: the serial output stops
