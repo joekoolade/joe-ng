@@ -551,8 +551,9 @@ public final class A64Select
     private void throwNew(int helper, int[] args, int pos)
     {
         int shared = helper == Symbols.NEW_NPE ? Symbols.THROW_NPE
-                   : helper == Symbols.NEW_AIOOBE ? Symbols.THROW_AIOOBE : -1;
-        if (shared >= 0 && args.length == 0 && captureTraces && !coveredHere(pos))
+                   : helper == Symbols.NEW_AIOOBE ? Symbols.THROW_AIOOBE
+                   : helper == Symbols.NEW_AIOOBE_IDX ? Symbols.THROW_AIOOBE_IDX : -1;
+        if (shared >= 0 && !coveredHere(pos))
         {
             sharedThrows += 1;
             callInstr(HCALL, -1, args, shared, 0, pos);

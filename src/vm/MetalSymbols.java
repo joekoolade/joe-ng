@@ -923,6 +923,10 @@ class MetalSymbols implements Symbols
         {
             return VM.throwAioobeAddr;
         }
+        if (helper == Symbols.THROW_AIOOBE_IDX)
+        {
+            return VM.throwAioobeIndexAddr;
+        }
         if (helper == Symbols.HEAP_ALLOC_OLD)
         {
             return VM.allocOldAddr;

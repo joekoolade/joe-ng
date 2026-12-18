@@ -1648,6 +1648,16 @@ public final class VM
         VMUnwind.unwind(e, lr.minus(4L), callerSp);
     }
 
+    /** {@link compiler.Symbols#THROW_AIOOBE_IDX}: {@link #throwAioobe} with "Index i out of bounds for length n". */
+    static void throwAioobeIndex(long index, long length)
+    {
+        Address lr = Address.fromLong(Magic.readLR());
+        Address callerSp = Address.fromLong(Magic.readSP() + frameSizeAt(Address.fromLong(throwAioobeIndexAddr)));
+        ObjectReference e = ObjectReference.fromLong(newAioobeIndex(index, length));
+        VMUnwind.captureTrace(e, lr.minus(4L), callerSp);
+        VMUnwind.unwind(e, lr.minus(4L), callerSp);
+    }
+
     /**
      * {@link compiler.Symbols#STOP_POLL}: a stoppable program's loop header asks this, only while
      * {@link Heap#STOP_CELL} says some task has a stop pending. The error this task is to throw, or 0.
@@ -2278,6 +2288,7 @@ public final class VM
         if (soeEntryAddr == 0L) { stackOverflowEntry(); }               // never reached: keeps the tail target
         if (throwNpeAddr == 0L) { throwNpe(); }                         // never reached: keeps the shared throw paths
         if (throwAioobeAddr == 0L) { throwAioobe(); }
+        if (throwAioobeIndexAddr == 0L) { throwAioobeIndex(0L, 0L); }
         if (allocOldAddr == 0L)
         {
             Address u = Heap.allocTenured(16);                  // keeps the pretenured new's target
@@ -5081,6 +5092,7 @@ public final class VM
     static long soeEntryAddr;          // VM.stackOverflowEntry()V — a Baseline stack-check tail's target
     static long throwNpeAddr;          // VM.throwNpe()V — an opt throw block's shared NullPointerException path
     static long throwAioobeAddr;       // VM.throwAioobe()V — ... and ArrayIndexOutOfBoundsException path
+    static long throwAioobeIndexAddr;  // VM.throwAioobeIndex(JJ)V — ... with the index and the length in the message
     static long allocOldAddr;          // Heap.allocTenured(I) — a pretenured class's new (Nursery census)
     static long newArithAddr;          // VM.newArith()J  — a java/lang/ArithmeticException (divide by zero)
     static long stopPollAddr;          // VM.stopPoll()J  — a stoppable program's loop-header poll (Symbols.STOP_POLL)

@@ -346,11 +346,13 @@ Constraints that hold across all phases:
   (`WriterSymbols.string`), so a literal stored into a `String[]` fails the store check; they need real String
   literals in VM code, or a check that knows the convention. (2) **The 592 methods of `Uninterruptible` classes**
   (232 KB: scheduler, collector, allocator, interrupt path): a throw there allocates inside what it belongs to;
-  they would need a halt-with-report instead of a throw. (3) **The size of a check**: every check carries its own
+  they would need a halt-with-report instead of a throw. (3) **The size of a check**: every check carried its own
   throw block (`Baseline.throwImplicit`: allocate, handler search, unwind), which is what doubled the image's code
-  (+1.74 MB). One shared block per method and kind, or the fault handler's table (`VM.implicitNullAt`, JIT bodies
-  only today) for the null checks, would take most of it back; that is also where the +45% of recompile time
-  would be looked for. (4) **The dispatch guards**: they need a late-resolve path the host writer does not have
+  (+1.74 MB). PART DONE 2026-12-17 (STATUS, shared throw paths): a null or bounds check no handler covers is one
+  call now, image -697 KB. Left: the fault handler's table (`VM.implicitNullAt`, JIT bodies only today) would
+  remove the null checks before a field or array access outright; the checks a handler covers and the divide,
+  size, cast and store checks still carry the whole block; the block's two-word halt after a call that never
+  returns. The +45% of recompile time has NOT been measured again. (4) **The dispatch guards**: they need a late-resolve path the host writer does not have
   (`virtualSite`, `helperInto(VIRTUAL_RESOLVE)`); a null slot in image code could throw instead.
 - **Code compiled into `kernel8.img` carried no JVMS runtime checks (2026-12-14).** The image writer compiled with
   `Symbols.implicitChecks()` false (`WriterSymbols`, `MetalWriterSymbols`), and every check in `Baseline` was gated on

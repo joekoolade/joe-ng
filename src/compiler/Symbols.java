@@ -163,6 +163,8 @@ public interface Symbols
      *  of the block's allocate / capture-trace / unwind sequence. Never returns. */
     int THROW_NPE = 76;         // vm/VM.throwNpe()V
     int THROW_AIOOBE = 77;      // vm/VM.throwAioobe()V
+    /** {@link #THROW_AIOOBE} with stock's message: x0 = the index, x1 = the length ({@link #NEW_AIOOBE_IDX}). */
+    int THROW_AIOOBE_IDX = 80;  // vm/VM.throwAioobeIndex(JJ)V
     /** A {@code new} of a class whose objects nearly all survive their first minor collection (the board's census,
      *  vm.Nursery): straight into the mature heap, no copy later. */
     int HEAP_ALLOC_OLD = 78;    // vm/Heap.allocTenured(I)Lmagic/Address;
