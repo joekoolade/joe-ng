@@ -20,6 +20,7 @@ import board.cyw43.Cyw43;
 import board.cyw43.Supplicant;
 import compiler.Target;
 import magic.Address;
+import magic.Magic;
 import magic.ObjectReference;
 import net.NetStats;
 import objectmodel.ObjectModel;
@@ -86,6 +87,11 @@ public final class Bcm2711Platform implements magic.Uninterruptible
     {
         Uart.flush();
         Flight.global(Flight.G_ENDED).store(1L);           // the next boot's flight report: this reset was asked for
+        // A reset does not write the caches back, and the watchdog bites about 150 us from here. MEASURED 2026-12-17,
+        // Pi: after a requested reboot the next boot printed "it did NOT ask for the reset". Clean the line to RAM.
+        Magic.dsb();
+        Magic.dcCVAC(Flight.BASE);
+        Magic.dsb();
         Reset.reboot();
     }
 
