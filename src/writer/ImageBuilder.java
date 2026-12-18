@@ -1665,6 +1665,7 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
         stashHelper(image, staticWord, wordOffset, "vm/VM.stackOverflowEntry()V", "vm/VM.soeEntryAddr"); // a stack check's exit
         stashHelper(image, staticWord, wordOffset, "vm/VM.throwNpe()V",       "vm/VM.throwNpeAddr");    // shared throw paths
         stashHelper(image, staticWord, wordOffset, "vm/VM.throwAioobe()V",    "vm/VM.throwAioobeAddr");
+        stashHelper(image, staticWord, wordOffset, "vm/VM.throwAioobeIndex(JJ)V", "vm/VM.throwAioobeIndexAddr");
         stashHelper(image, staticWord, wordOffset, "vm/Heap.allocTenured(I)Lmagic/Address;", "vm/VM.allocOldAddr");
         stashHelper(image, staticWord, wordOffset, "vm/VM.stopPoll()J",       "vm/VM.stopPollAddr");
         stashHelper(image, staticWord, wordOffset, "vm/VMScheduler.yieldpoint()V", "vm/VM.yieldpointAddr");

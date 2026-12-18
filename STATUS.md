@@ -4,6 +4,53 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A REQUESTED REBOOT IS RECORDED AS ASKED FOR; A SILENT HANG ON THE PI, NOT REPRODUCED (2026-12-18).**
+  - **The hang.** MEASURED, Pi, 2026-12-17 15:08, a trial boot of main with the VM's own packages compiled without
+    the checks (`9b8675d9937be7ca`, the #742 setting), run 26 of a no-reboot AWFY soak: the serial output stops
+    after Bounce's first iteration, the board stops answering the network, and nothing else is printed -- no trap,
+    no `IRQ ORPHAN`, no `IRQ SILENT` (which is always on and needs one core still ticking 3 s later), no timeout.
+    That boot had no `watchdog=`, so no flight record. Cause NOT known.
+  - **Not reproduced with the watchdog on:** main, 410 runs on one boot (9 h 33 min), and the shared-throw tree,
+    178 runs; none failed, the watchdog never fired. `hangdump=` cannot catch this: it prints once, at a fixed
+    time after boot, at a core's next task switch.
+  - **The fix in this change.** `Bcm2711Platform.reboot` stored the "asked for the reset" mark and reset about
+    150 us later without cleaning the line to RAM. MEASURED: after a requested trial reboot the next boot printed
+    "it did NOT ask for the reset", which also keeps `wdtest=1` from arming. With `dsb; dc cvac; dsb` after the
+    store the next boot printed "it asked for the reset", `wdtest=1` armed, core 1 stopped, `IRQ SILENT` printed
+    after 3 s, the board reset and the flight record showed core 1's last interrupt 17.7 s before the last copy.
+
+- **A FAILED NULL OR BOUNDS CHECK IS ONE CALL TO A SHARED THROW PATH, IN BASELINE TOO (2026-12-17).** BACKLOG
+  "Runtime checks in image code", item 3 (the size of a check).
+  - **The change.** `Baseline.throwImplicit` asks `sharedThrow`: where no exception-table entry of the method covers
+    the bytecode, a NullPointerException or ArrayIndexOutOfBoundsException block is one call to `VM.throwNpe`,
+    `VM.throwAioobe` or `VM.throwAioobeIndex(JJ)V` (new, `Symbols.THROW_AIOOBE_IDX`: stock's "Index i out of bounds
+    for length n") and a halt, in place of allocate, handler search and unwind. The helpers are the opt tier's
+    (`Symbols.THROW_NPE`, 2026-12-06): they throw from the call site. `A64Select.throwNew` takes the indexed bounds check the
+    same way and no longer asks for `captureTraces`. Baseline is the image writer's compiler AND the board's first
+    tier, so both get it. HotSpot's C1 does this: a stub per site calling one shared runtime entry.
+  - **A behaviour change:** the helper always records the trace at the throw site. Image code did not before
+    (`WriterSymbols.captureTraces` is false there), so an exception from a failed check in image code now carries
+    its throw-site frames.
+  - **MEASURED, image size, same source otherwise (`make image`, default init):** code compiled with the checks
+    3,573 KB -> 2,891 KB (-682 KB, -19%); `kernel8.img` 43,476,896 -> 42,779,464 bytes (-697,432). The VM's own
+    code had grown the image by 1,741,984 bytes; this takes back 40% of that.
+  - **Not converted:** a check some handler of the method covers; the divide, negative-size, cast and store checks.
+  - **Tests.** `make test` rc 0; `OptDiff` 0 mismatches in both modes (the harness reads a shared throw path, on
+    either tier, as the calls the inline block would make). QEMU virt, opt tier, full probe regression: 238 of 238
+    (JarVerifyProbe differed in its batch and passed alone, as on main).
+  - **MEASURED, Pi, AWFY, this build (`7d73a54cd8de8fce`) against main (`a75279e128eca7df`), fresh boot each, order
+    new, main, main, new, two runs a boot:** steady state (second run's averages) geometric mean of the 14 -0.8%
+    (Sieve -4.7%, List -2.7%, Havlak +1.7%: inside what one boot's code placement moves); first iteration of the
+    first run -1.3%; first run's averages -0.9%. Time recompiling in the background 3.52 and 3.55 s against 3.74
+    and 3.72 s (-5%): the +45% the VM-code checks cost is mostly still there (2.59 and 2.66 s before them). All 8
+    runs 14 of 14, none failed.
+  - **MEASURED, Pi, soak with `watchdog=15` on this tree (`246cea66067749fb`), the whole AWFY suite over and over,
+    no reboot:** 178 runs in 3 h 51 min, each 14 of 14, none failed; 76-87 s a run; longest pause 214 ms; no skipped
+    collection, no promotion failure, no `IRQ ORPHAN` or `IRQ SILENT`; the watchdog did not fire. Stopped by hand.
+  - **A first A/B was thrown away:** main with this init builds the card's committed image exactly, so the push
+    found nothing to send and did not reboot, and the "main" runs were the new build's third to sixth. All four
+    boots reported one build id, which is what showed it. The main arm is a plain reboot now.
+
 - **THE VM'S OWN IMAGE CODE CARRIES THE NULL, BOUNDS, DIVIDE AND SIZE CHECKS (2026-12-17).** Second increment of
   BACKLOG "Runtime checks in image code".
   - **The change.** `Symbols.typeChecks()` (new) takes the array-store check and the throwing `checkcast` out of

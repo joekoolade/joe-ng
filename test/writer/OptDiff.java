@@ -418,16 +418,24 @@ public final class OptDiff implements OptTier.Diff
                 e.unsupported = error;
                 return;
             }
-            if (key.startsWith("vm/VM.throwNpe(") || key.startsWith("vm/VM.throwAioobe("))
+            if (sharedThrowAlloc(key) != null)
             {
-                // a shared throw path (A64Select.throwNew): Baseline's allocate / captureTrace / unwind in one call,
-                // simulated as those three -- the exception newNpe/newAioobe would answer, thrown at this call
-                calls += 2;
-                String alloc = key.startsWith("vm/VM.throwNpe(") ? "vm/VM.newNpe()J" : "vm/VM.newAioobe()J";
+                // a shared throw path (A64Select.throwNew, Baseline.sharedThrow): allocate / captureTrace / unwind in
+                // one call, simulated as those three -- the exception the allocator would answer, thrown at this call
+                calls += TRACES ? 2 : 1;
+                String alloc = sharedThrowAlloc(key);
                 long h = alloc.hashCode();
+                int an = alloc.contains("(JJ)") ? 2 : 0;
+                for (int i = 0; i < an; i++)
+                {
+                    h = h * 0x100000001B3L ^ e.x[i];
+                }
                 trace = trace * 31 + h;
                 long exc = result('J', h);
-                trace = trace * 31 + exc * 5;
+                if (TRACES)
+                {
+                    trace = trace * 31 + exc * 5;
+                }
                 if (ctx != null)
                 {
                     ctx.exc = exc;
@@ -1235,6 +1243,24 @@ public final class OptDiff implements OptTier.Diff
         return null;
     }
 
+    /** Whether an inline throw block captures the trace: the checks mode only (WriterSymbols.captureTraces). A shared
+     *  throw path always does, inside its helper, so here it stands for what the inline block would have called. */
+    private static final boolean TRACES = System.getenv("JOENG_OPT_CHECKS") != null;
+
+    /** The allocator a shared throw path stands for (with captureTrace and unwind), or null: not one. */
+    private static String sharedThrowAlloc(String key)
+    {
+        if (key.startsWith("vm/VM.throwNpe("))
+        {
+            return "vm/VM.newNpe()J";
+        }
+        if (key.startsWith("vm/VM.throwAioobe("))
+        {
+            return "vm/VM.newAioobe()J";
+        }
+        return key.startsWith("vm/VM.throwAioobeIndex(") ? "vm/VM.newAioobeIndex(JJ)J" : null;
+    }
+
     private static boolean typeCheckCall(String key)
     {
         return key.startsWith("vm/VM.instanceOf(") || key.startsWith("vm/VM.checkCast(")
@@ -1249,6 +1275,21 @@ public final class OptDiff implements OptTier.Diff
         java.util.List<String> opt = new java.util.ArrayList<>(y);
         if (k.equals("calls"))
         {
+            // Baseline takes the shared throw paths too (Baseline.sharedThrow): read each as its three calls
+            for (String key : x)
+            {
+                String alloc = sharedThrowAlloc(key);
+                if (alloc != null)
+                {
+                    rest.remove(key);
+                    rest.add(alloc);
+                    if (TRACES)
+                    {
+                        rest.add("vm/VMUnwind.captureTrace(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V");
+                    }
+                    rest.add("vm/VMUnwind.unwind(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V");
+                }
+            }
             // A dispatch the inliner removed took Baseline's target guard with it (Inliner.dropTargetGuard): exactly
             // that many ArrayIndexOutOfBoundsException blocks -- allocate, captureTrace, unwind -- are absent
             for (int g = 0; g < guardsDropped; g++)
@@ -1265,11 +1306,10 @@ public final class OptDiff implements OptTier.Diff
                     }
                 }
             }
-            // A shared throw path stands for Baseline's allocate, captureTrace and unwind at that check
+            // A shared throw path stands for the allocate, captureTrace and unwind at that check
             for (String key : y)
             {
-                String alloc = key.startsWith("vm/VM.throwNpe(") ? "vm/VM.newNpe()J"
-                             : key.startsWith("vm/VM.throwAioobe(") ? "vm/VM.newAioobe()J" : null;
+                String alloc = sharedThrowAlloc(key);
                 if (alloc == null)
                 {
                     continue;
@@ -1279,6 +1319,10 @@ public final class OptDiff implements OptTier.Diff
                                    "vm/VMUnwind.unwind(Lmagic/ObjectReference;Lmagic/Address;Lmagic/Address;)V" };
                 for (String t : three)
                 {
+                    if (!TRACES && t.startsWith("vm/VMUnwind.captureTrace("))
+                    {
+                        continue;
+                    }
                     if (!rest.remove(t))
                     {
                         return k + " baseline " + x + " opt " + y + " (" + key + " without Baseline's " + t + ")";

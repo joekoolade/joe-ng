@@ -3281,6 +3281,7 @@ public final class Baseline
             cb.emit(A64Enc.movReg(0, arg0Reg));
             cb.emit(A64Enc.movReg(1, arg1Reg));
         }
+        int shared = sharedThrow(newHelper, pos);
         int savedSp = sp;                                       // the throw block is off the fall-through path
         int noteMark = spillN;
         // The throw block is skipped at runtime (a never-taken branch guards it), so it must NOT perturb the
@@ -3297,14 +3298,51 @@ public final class Baseline
         // would push the exception past OP_MAX. The fall-through operands are discarded on throw, so not spilling
         // them here is correct; sp is restored below for the code after the (skipped) throw block.
         int athrowStart = cb.wordCount();
-        emitCall(cb, 0, true, false, SYM_HELPER, newHelper);    // -> exception object pushed (at sp=0)
-        throwStored(cb, pos, athrowStart);                      // handler search + unwind — never falls through
+        if (shared >= 0)
+        {
+            emitCall(cb, 0, false, false, SYM_HELPER, shared);  // allocates, captures the trace and unwinds from here
+            emitHalt(cb);                                       // never returns
+        }
+        else
+        {
+            emitCall(cb, 0, true, false, SYM_HELPER, newHelper);    // -> exception object pushed (at sp=0)
+            throwStored(cb, pos, athrowStart);                  // handler search + unwind — never falls through
+        }
         sp = savedSp;                                           // restore the model for the code after the check
         if (deepStack)
         {
             for (int i = 0; i < OP_MAX; i++) { regHolds[i] = savedHolds[i]; }
         }
         restoreSpillNote(cb, noteMark);                         // calls after the block pair with the spill before it
+    }
+
+    /** Throw blocks that took a shared throw path, over every compile (a statistic). */
+    public static int sharedThrows;
+
+    /**
+     * The shared throw path ({@link Symbols#THROW_NPE} and its siblings) for the exception {@code newHelper}
+     * allocates, or -1. Only where no exception-table entry of this method covers {@code pos}: the helper throws from
+     * the call site and the unwinder takes it from there, as the opt tier's {@code A64Select.throwNew} does. One call
+     * in place of the block's allocate and unwind.
+     */
+    private int sharedThrow(int newHelper, int pos)
+    {
+        int shared = newHelper == Symbols.NEW_NPE ? Symbols.THROW_NPE
+                   : newHelper == Symbols.NEW_AIOOBE ? Symbols.THROW_AIOOBE
+                   : newHelper == Symbols.NEW_AIOOBE_IDX ? Symbols.THROW_AIOOBE_IDX : -1;
+        if (shared < 0)
+        {
+            return -1;
+        }
+        for (int i = 0; i < exCount; i++)
+        {
+            if (exStartPc[i] <= pos && pos < exEndPc[i])
+            {
+                return -1;
+            }
+        }
+        sharedThrows += 1;
+        return shared;
     }
 
     /**
