@@ -168,6 +168,10 @@ Where the hunt stands; the detail and every measurement are in the two top cards
   reboots (no ping until power-cycled; no serial captured). Not attributed; capture serial next time. (The 600 MHz
   cold boot seen beside it was the firmware dropping an ARM clock nobody asked for -- fixed 2026-11-30, STATUS.md;
   still to confirm: a boot straight after a POWER CYCLE reads 1,500 on /threads.)
+  Second sighting 2026-12-19: a `push.sh` trial reset (`/reboot?tryboot=1`) from build `f4e6fee8ba7d8a9d`, watchdog
+  on. The serial capture ends at `boot: tryboot.txt written, flag set; resetting`: not one line from the next boot,
+  no ping, a power cycle brought back the committed image. The silence starts before the image prints, so the
+  watchdog and flight record cannot see it; whether the firmware or our first instructions stopped is not known.
 - **A kernel PUT can stall outright (2026-11-30, twice).** The 40 MB `kernel8.img.new` upload got 0 bytes back
   (curl timeout after 1,054 s once; the console stuck at `web: #2 1` the second time) and the Pi stopped
   answering until power-cycled. The clock at the time was not read (possibly the 600 MHz state, fixed since). Separately, a
@@ -313,6 +317,10 @@ Constraints that hold across all phases:
   MEASURED 2026-12-19 with the reason counters (`/gc/why`, STATUS): 8 of Havlak's 10 full collections in a suite
   run start because the arena of the core it runs on could not serve a request (the last one 20,504 bytes), 2
   because a minor's promotions passed the volume trigger.
+  Sending a minor's copies to core 0's arena first was MEASURED the same day and does not help (27 full collections
+  in two suite runs against 29 and 30; Havlak unchanged; STATUS): the limit is total free mature space, ~250 MB
+  against ~147 MB consumed per Havlak iteration. What is left is a larger mature heap: larger secondary slots mean
+  moving `LOG_SPAN`, the log/slot/summary bitmaps, the crossing map's span and the nurseries above them.
 - **Raw copies held across an allocation (found in O4-3a, 2026-12-01).** `long x = ref.toLong(); // a raw copy;
   ref keeps the block alive` keeps the block alive but not its ADDRESS: if anything between allocates, a minor
   collection moves a young object and the raw copy names the old one. Two were live bugs (`RuntimeEntrypoints.newExc`,
