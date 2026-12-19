@@ -2771,11 +2771,11 @@ final class VMGc implements Uninterruptible
     /** One entry per 4 KiB window of [Heap.BASE, the end of core 3's slot). */
     static final int CROSS_SHIFT = 12;
     static final long CROSS_SPAN_END = Heap.LARGE_LIMIT + 3L * Heap.ARENA_SLOT;
-    static final long CROSS_MAP = 0x2100_0000L;
-    static final long CROSS_MAP_END = CROSS_MAP + ((CROSS_SPAN_END - Heap.BASE) >> CROSS_SHIFT) * 8L;   // 768 KiB
+    static final long CROSS_MAP = 0x2D80_0000L;
+    static final long CROSS_MAP_END = CROSS_MAP + ((CROSS_SPAN_END - Heap.BASE) >> CROSS_SHIFT) * 8L;   // 1.2 MiB
     /** One bit per window: its block-start bits are filled for this collection. */
     static final long CROSS_FILLED = CROSS_MAP_END;
-    static final long CROSS_FILLED_END = CROSS_FILLED + ((CROSS_SPAN_END - Heap.BASE) >> (CROSS_SHIFT + 3));   // 12 KiB
+    static final long CROSS_FILLED_END = CROSS_FILLED + ((CROSS_SPAN_END - Heap.BASE) >> (CROSS_SHIFT + 3));   // 18 KiB
     /** gcverify=2: a filled window's bitmap words as the whole-heap build left them. */
     private static final long CROSS_SAVE = CROSS_FILLED_END;
     static final long CROSS_SAVE_END = CROSS_SAVE + 64L;

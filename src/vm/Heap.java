@@ -379,19 +379,25 @@ public final class Heap implements Uninterruptible
      *  whose own log showed eleven. */
     static int  gcPressure;
 
-    /** Base of core {@code c}'s arena. Core 0 = {@link #BASE}; secondaries carve 64 MiB slots from {@link #LARGE_LIMIT} up. */
+    /** Base of core {@code c}'s arena. Core 0 = {@link #BASE}; secondaries carve {@link #ARENA_SLOT} slots from {@link #LARGE_LIMIT} up. */
     static Address arenaBase(int core)
     {
-        return Address.fromLong(core == 0 ? BASE : LARGE_LIMIT + (long) (core - 1) * 0x0400_0000L);
+        return Address.fromLong(core == 0 ? BASE : LARGE_LIMIT + (long) (core - 1) * ARENA_SLOT);
     }
 
-    /** A secondary's 64 MiB slot, and the block-start bitmap at its top: one bit per 8 bytes of the 63 MiB below. */
-    public static final long ARENA_SLOT = 0x0400_0000L;
-    static final long ARENA_BITMAP_BYTES = 0x0010_0000L;
+    /**
+     * A secondary's slot, and the block-start bitmap at its top: one bit per 8 bytes of the slot (slot / 64).
+     * 128 MiB since 2026-12-19 (64 before): a secondary collects only when its arena cannot serve a request, and
+     * at 64 MiB that was 8 of AWFY Havlak's 10 full collections a suite run (Pi, /gc/why). Everything above the
+     * slots moved up with them: Symbols.LOG_SPAN, LOG_BITMAP, LOG_SUMMARY, NURSERY_BASE, SLOT_BITMAP and
+     * VMGc.CROSS_MAP.
+     */
+    public static final long ARENA_SLOT = 0x0800_0000L;
+    static final long ARENA_BITMAP_BYTES = ARENA_SLOT >> 6;
 
     /**
-     * End of core {@code c}'s allocatable arena: core 0 runs up to the large region; each secondary has its 64 MiB
-     * slot less the top 1 MiB, which holds the collector's block-start bitmap for that arena ({@link
+     * End of core {@code c}'s allocatable arena: core 0 runs up to the large region; each secondary has its
+     * slot less the top {@link #ARENA_BITMAP_BYTES}, which holds the collector's block-start bitmap for that arena ({@link
      * #arenaBitmap}). Cores 1-3's arenas are collected since frames/GC arc S5a: core 0's bitmap band is full, so
      * each arena carries its own.
      */

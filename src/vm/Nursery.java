@@ -55,7 +55,7 @@ final class Nursery implements Uninterruptible
      *  barrier skips young sources for free: it logs only objects below {@link Symbols#LOG_SPAN}. */
     static final long BASE = Symbols.NURSERY_BASE;
     static final long SLOT_MAX = 0x0080_0000L;                  // 8 MiB per core
-    static final long END = BASE + 4L * SLOT_MAX;               // 0x2080_0000
+    static final long END = BASE + 4L * SLOT_MAX;               // 0x2CC0_0000
     /** The crossing map: per 4 KiB card of the nurseries, a block start at or below the card's first byte, kept by
      *  every header written there ({@link #cross}); the pin pass walks forward from it (S7-4d'). */
     static final long CROSS = END;
