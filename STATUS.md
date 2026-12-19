@@ -4,6 +4,26 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **SENDING A MINOR'S COPIES TO CORE 0'S ARENA FIRST DOES NOT REDUCE FULL COLLECTIONS: MEASURED AND NOT BUILT
+  (2026-12-19).**
+  - **Tried.** A switch (`promoarena=0` in `/etc/init`, default off) made `Heap.allocInGc` try core 0's 128 MiB
+    arena before the copying core's own, so a secondary core's 64 MiB arena would be left to its own large objects.
+    Copies already go to another arena when the first is full, so this changes only the order.
+  - **MEASURED (Pi, one tree, two init files, fresh trial boots on/off/off, runs 2 and 3 of each boot, all 14 of
+    14; on `d4a58c8954bf55fb`, off `f4e6fee8ba7d8a9d`):** full collections in the two runs 27 against 29 and 30;
+    full pauses 3.86 s against 4.21 s and 4.21 s; minor pauses 14.19 s against 14.12 s and 14.15 s; Havlak's
+    average 1,527 ms against 1,531 and 1,531; the 14 averages summed 7,614 ms against 7,627 and 7,665. By reason,
+    on: core 1's arena full 6, core 0's arena full 4, a minor's promotions past the volume trigger 12, the volume
+    trigger at a large allocation 5; off: a secondary arena full 14 and 16, promotions past the trigger 13 and 9.
+  - **Reading (inferred from those counts):** the reason moves, the count barely does. Havlak consumes about
+    147 MB of mature space an iteration (122 MB promoted, 25 MB of large objects) and the collected arenas hold
+    about 250 MB free after a full collection, so which arena takes the copies does not matter. A larger mature
+    heap is what would lower the count (BACKLOG).
+  - **The fourth boot never ran:** after `boot: tryboot.txt written, flag set; resetting` the board printed
+    nothing, did not answer ping, and came back on a power cycle (the committed image). One "on" boot is therefore
+    all there is. BACKLOG "Pi did not come back from a soft `/reboot`" has the second sighting.
+  - The switch is not in the tree. `make test` had passed with it (0 mismatches).
+
 - **WHY EACH FULL COLLECTION STARTED IS COUNTED: HAVLAK'S ARE ITS CORE'S 64 MB ARENA FILLING (2026-12-19).**
   - **Why.** A warm AWFY suite run takes 12-14 full collections, and nothing recorded what asked for them.
   - **Soak first, MEASURED:** the committed image `07b5e20035769003` (main `3f59bfa`, the first with the watchdog
