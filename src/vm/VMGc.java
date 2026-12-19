@@ -82,12 +82,15 @@ final class VMGc implements Uninterruptible
         // ANY CORE MAY COLLECT (frames/GC arc S5a): cores 1-3's arenas are collected now, so a core whose arena is
         // full collects instead of halting. One collection at a time: a core that finds another collecting
         // returns at once, and its allocation waits for that collection (Heap.waitForCollection) and retries.
+        int whyCore = (int) (Magic.readMPIDR() & 3L);
+        int why = gcWhy[whyCore];                      // taken even when this call collects nothing: the requester
+        gcWhy[whyCore] = WHY_OTHER;                    //   stores it again when it retries
         if (!takeGcLock())
         {
             gcBusy = gcBusy + 1L;
             return;
         }
-        gcCore = (int) (Magic.readMPIDR() & 3L);
+        gcCore = whyCore;
         VMScheduler.irqOrphanAtCollect();              // a collector that took no interrupt for 50 ms
         lastScanFrom = scanFrom;
         long gcT0 = Magic.readCNTPCT_EL0();           // the pause /gc reports: entry to the world restarting
@@ -209,6 +212,10 @@ final class VMGc implements Uninterruptible
             // A minor that promoted past the trigger, or whose copies found no space, continues as a full one:
             // HotSpot's young collection falling back to a full GC when the old generation cannot absorb more.
             boolean promotedFull = Heap.volumeTrigger() || Nursery.promotionFailures != failedBefore;
+            if (Nursery.minorOnly != 0)
+            {
+                why = Nursery.promotionFailures != failedBefore ? WHY_MINOR_FAILED : WHY_MINOR_VOLUME;
+            }
             // THE PROMOTION GUARANTEE, checked for the NEXT minor phase: if what is free in the mature heap could
             // not take every nursery whole, go on as a full collection now. The next minor's copies that find no
             // space stay pinned, and more than the pin list holds is a halt -- MEASURED 2026-12-12 (Pi, AWFY suite
@@ -231,6 +238,7 @@ final class VMGc implements Uninterruptible
                         printDec((int) (roomNeed >> 10));
                         Uart.write(Magic.bytes(", this minor goes on as a full collection\n"));
                     }
+                    why = WHY_MINOR_ROOM;
                 }
                 promotedFull = true;
             }
@@ -245,6 +253,7 @@ final class VMGc implements Uninterruptible
             WriteBarrier.clearHeap();                 // the trace re-logs what still names a resident
             Nursery.fullTrace = 1;
         }
+        fullWhy[why] = fullWhy[why] + 1L;             // past the minor phase: this collection is a full one
         long tC = Magic.readCNTPCT_EL0();
         Heap.dropOldBuffers();                        // the tenured buffers' rests: garbage to this sweep
         GenCensus.source(GenCensus.SRC_ROOT);         // gcgen=1: what follows are root edges
@@ -668,6 +677,30 @@ final class VMGc implements Uninterruptible
     static long gcBusy;
     /** Collections by the core that ran them: core 0 by volume, cores 1-3 when their arena filled. */
     static long[] gcByCore = new long[4];
+
+    /**
+     * WHY A FULL COLLECTION STARTED, counted per reason ({@code /gc/why}). The requester stores its reason in
+     * {@link #gcWhy} for its own core just before {@code Magic.gc()} (every such site runs with IRQs masked, so the
+     * core cannot change in between); {@link #gcCollect} takes it at entry, and counts it where a collection goes
+     * past the minor phase. A nursery's minor request stores none: when it goes on as a full collection the reason
+     * is the one the minor phase found. Why: AWFY Havlak takes one full collection per iteration, a 64 MB volume
+     * trigger left the count unchanged (2026-12-19, Pi), and nothing recorded what asked for them.
+     */
+    static final int WHY_OTHER = 0;              // System.gc, the loader's reset, a probe: no reason stored
+    static final int WHY_VOLUME = 1;             // the volume trigger, at a small allocation (core 0)
+    static final int WHY_VOLUME_LARGE = 2;       // the volume trigger, at a large-region allocation (core 0)
+    static final int WHY_LARGE_FULL = 3;         // the large region could not serve a request
+    static final int WHY_ARENA_FULL = 4;         // + core: that core's arena could not serve a request (4..7)
+    static final int WHY_MINOR_VOLUME = 8;       // a minor's promotions took the volume past the trigger
+    static final int WHY_MINOR_FAILED = 9;       // a minor's copies found no mature space
+    static final int WHY_MINOR_ROOM = 10;        // the promotion guarantee (Nursery.roomFulls counts the same)
+    static final int WHY_N = 11;
+    /** The reason the collection this core is about to ask for was asked; 0 once taken. */
+    static int[] gcWhy = new int[4];
+    /** Full collections by reason, WHY_*. */
+    static long[] fullWhy = new long[WHY_N];
+    /** The bytes asked for by the last request an arena (or the large region) could not serve. */
+    static long fullWhyBytes;
 
     /** Take the collector lock, or return false at once if another core holds it. */
     private static boolean takeGcLock()

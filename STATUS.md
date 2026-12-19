@@ -4,6 +4,30 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **WHY EACH FULL COLLECTION STARTED IS COUNTED: HAVLAK'S ARE ITS CORE'S 64 MB ARENA FILLING (2026-12-19).**
+  - **Why.** A warm AWFY suite run takes 12-14 full collections, and nothing recorded what asked for them.
+  - **Soak first, MEASURED:** the committed image `07b5e20035769003` (main `3f59bfa`, the first with the watchdog
+    on) ran 152 suite runs on one boot, all 14 of 14, none failed, 75-87 s (average 81), longest pause 214 ms, no
+    promotion failure, the watchdog never fired. The promotion guarantee first fired at run 40 and then at ~0.55 a
+    run (64 at run 151). Live bytes after a full collection stayed 66-73 MB throughout: not a leak.
+  - **Where they fall, MEASURED (one warm run, `/gc/raw` sampled through it):** Havlak 10 (one per iteration; 355
+    minors, 1,358 MB promoted, full pauses 1.48 s and minor pauses 4.83 s of its 15.1 s), Storage 1, Json 1,
+    DeltaBlue 1 in the next run, the other ten none. A trial boot with `gcvolume=64` (`58a0ed2d1f726804`) left
+    Havlak at 10 and the suite at 13: the volume trigger does not set the count.
+  - **Change.** `VMGc.fullWhy` counts full collections by reason; the requester stores its reason per core in
+    `VMGc.gcWhy` just before `Magic.gc()` and `gcCollect` takes it at entry. Reasons: none stored (System.gc, the
+    loader's reset), the volume trigger at a small or at a large-region allocation, the large region full, an arena
+    full (one counter per core), and for a minor that went on: promotions past the volume trigger, copies that
+    found no space, the promotion guarantee. `fullWhyBytes` is the last request an arena could not serve. New
+    group `/gc/why`; the rows end `/gc/raw`.
+  - **MEASURED with it (Pi trial boot `c61bc35bb2aff73d`, second suite run, 14 of 14):** Havlak 10 = 7 core 1's
+    arena could not serve a request + 1 core 3's + 2 a minor's promotions past the volume trigger; DeltaBlue, CD
+    and Storage 1 each, a minor's promotions past the volume trigger; every other reason 0 in that run. The last
+    request an arena could not serve was 20,504 bytes. Over the boot the eleven reasons summed to 39, the
+    collection total.
+  - `make test` 0 mismatches; virt 5 of 5 (ArrayAllocDepthProbe, NurseryFillProbe, ArenaChurnProbe, OptLambdaProbe,
+    PretenureProbe). Full regression not run. The card's committed image is unchanged.
+
 - **THE WATCHDOG IS ON IN EVERY PUSHED IMAGE; IMPLICIT NULL CHECKS FOR IMAGE CODE MEASURED AND NOT BUILT
   (2026-12-18).**
   - **Change.** `scripts/push-init` carries `watchdog=15`, so an image `scripts/push.sh` builds resets 15 s after a

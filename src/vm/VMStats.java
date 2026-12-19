@@ -532,6 +532,13 @@ public final class VMStats
         i = put(arr, len, i, Nursery.roomFulls);
         i = put(arr, len, i, Nursery.roomLast);
         i = put(arr, len, i, Nursery.slot * 4L);
+        int wy = 0;
+        while (wy < VMGc.WHY_N)
+        {
+            i = put(arr, len, i, VMGc.fullWhy[wy]);
+            wy += 1;
+        }
+        i = put(arr, len, i, VMGc.fullWhyBytes);
         return (long) i;
     }
 

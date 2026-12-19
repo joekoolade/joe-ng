@@ -486,6 +486,7 @@ public final class Heap implements Uninterruptible
         if (noCollect == 0 && volumeTrigger())             // LARGE allocations are most of the volume, so
         {                                                  //   the trigger has to see them or it never
             allocSinceGc = 0L;                             //   fires during the churn and Lisp phases --
+            VMGc.gcWhy[(int) (Magic.readMPIDR() & 3L)] = VMGc.WHY_VOLUME_LARGE;
             gcPressure += 1;                               //   measured: hooking only the small path left
             Magic.gc();                                    //   collections and the high-water UNCHANGED
         }
@@ -2206,6 +2207,8 @@ public final class Heap implements Uninterruptible
             {
                 return big;
             }
+            VMGc.gcWhy[core] = VMGc.WHY_LARGE_FULL;
+            VMGc.fullWhyBytes = (long) aligned;
             gcPressure += 1;                                // an allocation-pressure collection like any
             Magic.gc();                                     //   other: count it, or the churn demo reports
             big = allocLarge((long) aligned);               //   "collections=0" while collecting elevenfold
@@ -2227,6 +2230,7 @@ public final class Heap implements Uninterruptible
             if (core == 0 && noCollect == 0 && volumeTrigger())   // collect on VOLUME, not on running out: the
             {                                               //   ratchet exists because nothing asks for a
                 allocSinceGc = 0L;                          //   collection until the arena is exhausted.
+                VMGc.gcWhy[core] = VMGc.WHY_VOLUME;
                 gcPressure += 1;                            // BEFORE serving, never after: a block handed
                 Magic.gc();                                 //   out and then collected in the same call is
             }                                               //   live only in a register the sweep may not
@@ -2292,6 +2296,8 @@ public final class Heap implements Uninterruptible
             }
             else
             {
+                VMGc.gcWhy[core] = VMGc.WHY_ARENA_FULL + core;
+                VMGc.fullWhyBytes = (long) aligned;
                 gcPressure += 1;                            // arena full: collect (Magic.gc spills x19..x28 so
                 Magic.gc();                                 //   callee-saved refs are on the scannable stack)
             }
