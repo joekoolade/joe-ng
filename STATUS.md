@@ -4,6 +4,31 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **SECONDARY ARENAS 64 -> 128 MiB: FULL COLLECTIONS -40%, AWFY GEOMEAN -0.9% (2026-12-19).**
+  - **Why.** A secondary core collects only when its arena cannot serve a request, and at 64 MiB that started 8 of
+    Havlak's 10 full collections a suite run (card below). By-class pretenuring (`gcpretenure=1`, in the tree, off)
+    hit the same wall, MEASURED the same day on main (trial boot `207e2096a09d4604`, third suite run, Havlak's
+    part against the default): promoted 1,354 -> 967 MB and minor pauses 4.77 -> 4.43 s, but full collections
+    10 -> 17 (13 of them core 3's arena full), full pauses 1.52 -> 2.35 s, logged objects scanned by minors
+    0.56 M -> 7.6 M, Havlak 1,531 -> 1,604 ms. Its census, classes already pretenured aside: `Object[]` ~56% of the
+    promoted bytes (17% survive), `som/Vector` ~23% (38%), `Integer` ~11% (70%).
+  - **Change.** `Heap.ARENA_SLOT` 0x0400_0000 -> 0x0800_0000 (the collected heap +192 MiB; each slot's block-start
+    bitmap is now derived, slot / 64). What sat above the slots moved up: `Symbols.LOG_BITMAP` and `LOG_SPAN`
+    0x2A00_0000, `LOG_SUMMARY` 0x2AB0_0000, `NURSERY_BASE` 0x2AC0_0000, `VMGc.CROSS_MAP` 0x2D80_0000,
+    `SLOT_BITMAP` 0x2E00_0000 (ends 0x2EA8_0000). The writer's layout checks and Baseline's one-movz checks pass.
+  - **MEASURED (Pi, images built up front: new `c8ee6dd74568bb90`, main `65f9d44a0939dfca`; fresh trial boots
+    on/off/off/on, runs 2 and 3 of each boot, all 24 runs 14 of 14):** full collections 18 and 19 against 29 and
+    32; of them a secondary arena full 0 and 2 against 20 and 13; full pauses 3.20 and 3.30 s against 4.16 and
+    4.39 s; minor pauses 14.05 and 14.13 s against 14.20 and 14.06 s; longest pause 213 and 217 ms against 176 and
+    165 ms (a full collection sweeps more). Geomean -0.9%: Havlak -2.0% (1,486 and 1,517 against 1,536 and
+    1,529 ms), DeltaBlue -2.2%, Storage -1.9%, Json -1.1%; Bounce -2.3% rests on one slow main boot; none slower
+    past what two boots of one image differ by. What starts the remaining full collections is a minor's promotions
+    passing the 16 MB volume trigger (17 and 13 of them).
+  - `make test` 0 mismatches. Full regression on virt 238 of 238 (the same 15 probes as on main differed in a
+    batch and passed alone: PretenureProbe did not finish in its batch, the probes behind it were not reached,
+    JarVerifyProbe differed).
+  - **Not done:** by-class pretenuring re-measured on this layout; a long soak on it.
+
 - **SENDING A MINOR'S COPIES TO CORE 0'S ARENA FIRST DOES NOT REDUCE FULL COLLECTIONS: MEASURED AND NOT BUILT
   (2026-12-19).**
   - **Tried.** A switch (`promoarena=0` in `/etc/init`, default off) made `Heap.allocInGc` try core 0's 128 MiB

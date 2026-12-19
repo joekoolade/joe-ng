@@ -321,6 +321,9 @@ Constraints that hold across all phases:
   in two suite runs against 29 and 30; Havlak unchanged; STATUS): the limit is total free mature space, ~250 MB
   against ~147 MB consumed per Havlak iteration. What is left is a larger mature heap: larger secondary slots mean
   moving `LOG_SPAN`, the log/slot/summary bitmaps, the crossing map's span and the nurseries above them.
+  DONE 2026-12-19: the slots are 128 MiB (STATUS): 18-19 full collections in two suite runs against 29-32, geomean
+  -0.9%. What starts the rest is a minor's promotions passing the 16 MB volume trigger; `gcvolume` and by-class
+  pretenuring are both worth re-measuring on this layout.
 - **Raw copies held across an allocation (found in O4-3a, 2026-12-01).** `long x = ref.toLong(); // a raw copy;
   ref keeps the block alive` keeps the block alive but not its ADDRESS: if anything between allocates, a minor
   collection moves a young object and the raw copy names the old one. Two were live bugs (`RuntimeEntrypoints.newExc`,
