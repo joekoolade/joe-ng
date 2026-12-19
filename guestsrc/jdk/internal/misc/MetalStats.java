@@ -365,6 +365,18 @@ public final class MetalStats
         "promotion guarantee: minors that went on as full because the mature heap could not take every nursery",
         "... mature free bytes at the last check (counted only up to the need)",
         "... the need: every nursery whole (bytes)",
+        "why full collections started: no reason stored (System.gc, the loader's reset, a probe)",
+        "... the volume trigger, at a small allocation on core 0",
+        "... the volume trigger, at a large-region allocation on core 0",
+        "... the large region could not serve a request",
+        "... core 0's arena could not serve a request",
+        "... core 1's arena could not serve a request",
+        "... core 2's arena could not serve a request",
+        "... core 3's arena could not serve a request",
+        "... a minor collection's promotions passed the volume trigger",
+        "... a minor collection's copies found no mature space",
+        "... the promotion guarantee, after a minor collection",
+        "... bytes asked for by the last request an arena or the large region could not serve",
     };
 
     public static final String[] LOCKS_NAMES = {

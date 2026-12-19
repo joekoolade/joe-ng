@@ -41,6 +41,8 @@ final class GcPage
         { "parallel", "Parallel drains", "parallel drains (gcpar=1)" },
         { "guarantee", "Promotion guarantee",
           "promotion guarantee: minors that went on as full because the mature heap could not take every nursery" },
+        { "why", "Why full collections started",
+          "why full collections started: no reason stored (System.gc, the loader's reset, a probe)" },
     };
 
     /** The page at {@code path} ({@code /gc}, {@code /gc/all} or {@code /gc/<group>}), or null when there is none. */

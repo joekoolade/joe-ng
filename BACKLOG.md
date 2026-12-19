@@ -310,6 +310,9 @@ Constraints that hold across all phases:
   arena collects whatever the volume trigger says (`gcvolume=128` only took it to 24). Options: larger secondary
   arenas (the log bitmap covers below `LOG_SPAN` = 0x1E00_0000, so this moves the map), promotion into core 0's
   arena before the secondary's fills, or a faster mark (each full collection re-marks the same ~77 MB).
+  MEASURED 2026-12-19 with the reason counters (`/gc/why`, STATUS): 8 of Havlak's 10 full collections in a suite
+  run start because the arena of the core it runs on could not serve a request (the last one 20,504 bytes), 2
+  because a minor's promotions passed the volume trigger.
 - **Raw copies held across an allocation (found in O4-3a, 2026-12-01).** `long x = ref.toLong(); // a raw copy;
   ref keeps the block alive` keeps the block alive but not its ADDRESS: if anything between allocates, a minor
   collection moves a young object and the raw copy names the old one. Two were live bugs (`RuntimeEntrypoints.newExc`,
