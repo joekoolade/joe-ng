@@ -36,7 +36,12 @@ import java.util.stream.Stream;
  * it); the two verdicts are compared, and the dangerous direction -- accepted here, refused by HotSpot -- is
  * listed.
  *
- * <p>Run: {@code java classfile.VerifyCorpus [--jrt | --jrt-all] [--dir <classes>] [--mutate <class> <n>]}
+ * <p>{@code --infer} verifies every class by inference whatever its version, which runs the inference verifier
+ * over the whole corpus. {@code --major N} rewrites the mutated class's version first: 49 makes HotSpot use its
+ * old (inference) verifier for it, 50 makes HotSpot fail over to it when the StackMapTable is broken.
+ *
+ * <p>Run: {@code java classfile.VerifyCorpus [--infer] [--major N] [--jrt | --jrt-all] [--dir <classes>]
+ * [--mutate <class> <n>]}
  */
 public final class VerifyCorpus
 {
@@ -53,7 +58,7 @@ public final class VerifyCorpus
         "constant-pool index", "stack overflow", "stack underflow", "bad type", "local index", "branch target",
         "frame mismatch", "falls off end", "no frame after goto", "bad frame", "handler", "return",
         "init", "descriptor", "missing class", "switch", "uninit return", "args/locals", "invoke", "newarray",
-        "frame order",
+        "frame order", "too large to infer",
     };
 
     /** Class bytes by internal name, from the jrt image and any directories given. */
@@ -146,6 +151,27 @@ public final class VerifyCorpus
             }
             return 0;
         }
+
+        public int superName(byte[] name, int off, int len, byte[] dst)
+        {
+            String n = new String(name, off, len, StandardCharsets.UTF_8);
+            if (!load(n))
+            {
+                return -1;
+            }
+            String sup = superOf.get(n);
+            if (sup == null)
+            {
+                return 0;
+            }
+            byte[] b = sup.getBytes(StandardCharsets.UTF_8);
+            if (b.length > dst.length)
+            {
+                return -2 - b.length;
+            }
+            System.arraycopy(b, 0, dst, 0, b.length);
+            return b.length;
+        }
     }
 
     static String utf8(byte[] b, int off)
@@ -153,7 +179,17 @@ public final class VerifyCorpus
         return new String(b, off + 2, ClassReader.u2(b, off), StandardCharsets.UTF_8);
     }
 
+    static boolean forceInfer;
+    static int forceMajor;
+
     static BytecodeVerifier verifier(byte[] b, VerifyHierarchy h)
+    {
+        BytecodeVerifier v = verifier0(b, h);
+        v.forceInfer = forceInfer;
+        return v;
+    }
+
+    static BytecodeVerifier verifier0(byte[] b, VerifyHierarchy h)
     {
         int n = ClassReader.cpCount(b);
         int[] off = new int[n];
@@ -189,6 +225,15 @@ public final class VerifyCorpus
             else if (args[i].equals("--jrt-all"))
             {
                 jrtAll = true;
+            }
+            else if (args[i].equals("--infer"))
+            {
+                forceInfer = true;
+            }
+            else if (args[i].equals("--major"))
+            {
+                i += 1;
+                forceMajor = Integer.parseInt(args[i]);
             }
             else if (args[i].equals("--dir"))
             {
@@ -266,11 +311,11 @@ public final class VerifyCorpus
             nClasses += 1;
             nMethods += v.statMethods;
             nInsns += v.statInsns;
-            if (r == BytecodeVerifier.E_OLD_CLASS)
+            if (v.inferred)
             {
                 nOld += 1;
             }
-            else if (r != BytecodeVerifier.OK)
+            if (r != BytecodeVerifier.OK)
             {
                 bad += 1;
                 byReason.merge(ERR[r], 1, Integer::sum);
@@ -283,7 +328,7 @@ public final class VerifyCorpus
         }
         long ms = (System.nanoTime() - t0) / 1_000_000;
         System.out.println("verify corpus " + root + ": " + nClasses + " classes, " + nMethods + " methods, "
-                + nInsns + " instructions, " + nOld + " older than version 50 (not verified), " + bad
+                + nInsns + " instructions, " + nOld + " verified by inference, " + bad
                 + " rejected " + byReason + ", " + ms + " ms");
         return bad;
     }
@@ -302,35 +347,36 @@ public final class VerifyCorpus
         }
     }
 
-    /** HotSpot's verdict on the class: true when it defines and links. */
+    static String lastRefusal;
+
+    /** HotSpot's verdict on the class: true when it defines and links. Nothing of the mutant is run. */
     static boolean hotspotAccepts(String dotted, byte[] b)
     {
         try
         {
             Class<?> c = new OneClass().define(dotted, b);
-            Class.forName(dotted, true, c.getClassLoader());
+            c.getDeclaredConstructors();                 // links the class (so verifies it) without initializing it
             return true;
-        }
-        catch (ExceptionInInitializerError e)
-        {
-            return true;                                 // it linked: a mutated static initializer ran and threw
         }
         catch (LinkageError e)
         {
+            lastRefusal = String.valueOf(e).replace('\n', ' ');
             return false;
-        }
-        catch (ClassNotFoundException e)
-        {
-            throw new RuntimeException(e);
         }
     }
 
-    /** Change one byte of a Code attribute at a time and compare this verifier's verdict with HotSpot's. An accepted
-     *  mutant is initialized, so a mutated static initializer runs: pick classes whose initializer is harmless. */
+    /** Change one byte of a Code attribute at a time and compare this verifier's verdict with HotSpot's. The mutant
+     *  is linked, never initialized. */
     static int mutate(String name, int count, Classes classes) throws Exception
     {
-        byte[] orig = Files.readAllBytes(classes.where.get(name));
+        byte[] orig = Files.readAllBytes(classes.where.get(name));   // --major N then makes it version N
         String dotted = name.replace('/', '.');
+        if (forceMajor != 0)
+        {
+            orig = orig.clone();
+            orig[6] = (byte) (forceMajor >> 8);
+            orig[7] = (byte) forceMajor;
+        }
         int n = ClassReader.cpCount(orig);
         int[] off = new int[n];
         int[] tag = new int[n];
@@ -353,7 +399,7 @@ public final class VerifyCorpus
                 int attrs = body + 8 + codeLen + 2 + 8 * exN;
                 ranges.add(new int[] { body, attrs - body, p, body });
                 int sm = ClassReader.attrBodyByName(orig, off, attrs, "StackMapTable".getBytes(StandardCharsets.US_ASCII));
-                if (sm >= 0)
+                if (sm >= 0 && ClassReader.u2(orig, 6) >= 50)
                 {
                     ranges.add(new int[] { sm, ClassReader.u4(orig, sm - 4), p, body });
                 }
@@ -399,7 +445,8 @@ public final class VerifyCorpus
                 if (onlyWeAccept <= 12)
                 {
                     System.out.println("  ACCEPTED HERE, REFUSED BY HOTSPOT: " + methodName(orig, r[2])
-                            + " Code+" + (at - r[3]) + " byte " + was + " -> " + now);
+                            + " Code+" + (at - r[3]) + " byte " + was + " -> " + now + ": "
+                            + lastRefusal.substring(0, Math.min(200, lastRefusal.length())));
                 }
             }
             else
