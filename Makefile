@@ -154,6 +154,8 @@ test: build
 	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --infer --jrt
 	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --major 49 --dir $(OUT) --mutate compiler/RefMaps 20000
 	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --major 50 --dir $(OUT) --mutate compiler/RefMaps 20000
+	@# The bound on inference time: a method built to need many walks is refused, one just under the bound is not.
+	$(JAVA) -cp $(OUT) classfile.VerifySlow
 	@# JOENG_IMAGE_CHECKS=0: the fixtures pin the check-free encodings word for word (compiler/ is checked by default).
 	JOENG_IMAGE_CHECKS=0 $(JAVA) --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -cp $(OUT) compiler.CompilerTest $(OUT)
 	JOENG_IMAGE_CHECKS=0 $(JAVA) -cp $(OUT) compiler.UnboxedTest $(OUT)
