@@ -1,0 +1,421 @@
+/*
+ * Copyright (c) 2026 Joseph Kulig.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Eclipse Public License 2.0 which is available at
+ * https://www.eclipse.org/legal/epl-2.0/
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ *
+ * Created: 2026-12-19
+ */
+package classfile;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+
+/**
+ * Runs {@link BytecodeVerifier} on the host against classes HotSpot has an opinion about.
+ *
+ * <p>Two instruments. The corpus pass verifies every method of every class in the seed JDK's modules (or just
+ * {@code java.base}) and in a directory of compiled classes: javac wrote them and HotSpot accepts them, so any
+ * rejection is a verifier bug. The mutation pass changes one byte of a method's Code attribute at a time (the code,
+ * the exception table, the StackMapTable) in a class from
+ * the directory and asks both this verifier and HotSpot (by defining the class in a fresh loader and linking
+ * it); the two verdicts are compared, and the dangerous direction -- accepted here, refused by HotSpot -- is
+ * listed.
+ *
+ * <p>Run: {@code java classfile.VerifyCorpus [--jrt | --jrt-all] [--dir <classes>] [--mutate <class> <n>]}
+ */
+public final class VerifyCorpus
+{
+    private static final String[] WELL_KNOWN =
+    {
+        "java/lang/Object", "java/lang/String", "java/lang/Class", "java/lang/Throwable",
+        "java/lang/invoke/MethodHandle", "java/lang/invoke/MethodType", "java/lang/Cloneable",
+        "java/io/Serializable", "[Ljava/lang/Object;", "<init>", "Code", "StackMapTable",
+    };
+
+    private static final String[] ERR =
+    {
+        "ok", "old class", "no code", "code on abstract", "code length", "bad opcode", "truncated", "jsr/ret",
+        "constant-pool index", "stack overflow", "stack underflow", "bad type", "local index", "branch target",
+        "frame mismatch", "falls off end", "no frame after goto", "bad frame", "handler", "return",
+        "init", "descriptor", "missing class", "switch", "uninit return", "args/locals", "invoke", "newarray",
+        "frame order",
+    };
+
+    /** Class bytes by internal name, from the jrt image and any directories given. */
+    static final class Classes implements VerifyHierarchy
+    {
+        final Map<String, Path> where = new HashMap<>();
+        final Map<String, String> superOf = new HashMap<>();
+        final Map<String, Boolean> iface = new HashMap<>();
+        final byte[][] known = new byte[WELL_KNOWN.length][];
+
+        Classes()
+        {
+            for (int i = 0; i < WELL_KNOWN.length; i++)
+            {
+                known[i] = WELL_KNOWN[i].getBytes(StandardCharsets.US_ASCII);
+            }
+        }
+
+        void addTree(Path root) throws Exception
+        {
+            try (Stream<Path> s = Files.walk(root))
+            {
+                for (Path p : (Iterable<Path>) s::iterator)
+                {
+                    String rel = root.relativize(p).toString();
+                    if (rel.endsWith(".class") && !rel.endsWith("module-info.class"))
+                    {
+                        where.putIfAbsent(rel.substring(0, rel.length() - 6), p);
+                    }
+                }
+            }
+        }
+
+        /** Parse the header of {@code name}; false when its bytes are not known. */
+        boolean load(String name)
+        {
+            if (iface.containsKey(name))
+            {
+                return true;
+            }
+            Path p = where.get(name);
+            if (p == null)
+            {
+                return false;
+            }
+            try
+            {
+                byte[] b = Files.readAllBytes(p);
+                int n = ClassReader.cpCount(b);
+                int[] off = new int[n];
+                int[] tag = new int[n];
+                int after = ClassReader.constantPool(b, off, tag);
+                int so = ClassReader.superClassNameOff(b, off, after);
+                superOf.put(name, so == 0 ? null : utf8(b, so));
+                iface.put(name, ClassReader.isInterface(b, after));
+                return true;
+            }
+            catch (Exception e)
+            {
+                throw new RuntimeException(name, e);
+            }
+        }
+
+        public byte[] wellKnown(int which)
+        {
+            return known[which];
+        }
+
+        public int isInterface(byte[] name, int off, int len)
+        {
+            String n = new String(name, off, len, StandardCharsets.UTF_8);
+            return load(n) ? (iface.get(n) ? 1 : 0) : -1;
+        }
+
+        public int isSubclass(byte[] sub, int subOff, int subLen, byte[] sup, int supOff, int supLen)
+        {
+            String want = new String(sup, supOff, supLen, StandardCharsets.UTF_8);
+            String at = new String(sub, subOff, subLen, StandardCharsets.UTF_8);
+            while (at != null)
+            {
+                if (at.equals(want))
+                {
+                    return 1;
+                }
+                if (!load(at))
+                {
+                    return -1;
+                }
+                at = superOf.get(at);
+            }
+            return 0;
+        }
+    }
+
+    static String utf8(byte[] b, int off)
+    {
+        return new String(b, off + 2, ClassReader.u2(b, off), StandardCharsets.UTF_8);
+    }
+
+    static BytecodeVerifier verifier(byte[] b, VerifyHierarchy h)
+    {
+        int n = ClassReader.cpCount(b);
+        int[] off = new int[n];
+        int[] tag = new int[n];
+        int after = ClassReader.constantPool(b, off, tag);
+        return new BytecodeVerifier(b, off, tag, n, after, h);
+    }
+
+    static String methodName(byte[] b, int m)
+    {
+        int n = ClassReader.cpCount(b);
+        int[] off = new int[n];
+        int[] tag = new int[n];
+        ClassReader.constantPool(b, off, tag);
+        return utf8(b, off[ClassReader.u2(b, m + 2)]) + utf8(b, off[ClassReader.u2(b, m + 4)]);
+    }
+
+    public static void main(String[] args) throws Exception
+    {
+        Classes classes = new Classes();
+        List<Path> roots = new ArrayList<>();
+        String mutate = null;
+        int mutations = 0;
+        FileSystem jrt = FileSystems.getFileSystem(URI.create("jrt:/"));
+        boolean jrtBase = false;
+        boolean jrtAll = false;
+        for (int i = 0; i < args.length; i++)
+        {
+            if (args[i].equals("--jrt"))
+            {
+                jrtBase = true;
+            }
+            else if (args[i].equals("--jrt-all"))
+            {
+                jrtAll = true;
+            }
+            else if (args[i].equals("--dir"))
+            {
+                i += 1;
+                roots.add(Path.of(args[i]));
+            }
+            else if (args[i].equals("--mutate"))
+            {
+                mutate = args[i + 1];
+                mutations = Integer.parseInt(args[i + 2]);
+                i += 2;
+            }
+        }
+        // Directories first: a class the build overlays shadows the JDK's, as it does in the image.
+        for (Path r : roots)
+        {
+            classes.addTree(r);
+        }
+        List<Path> modules = new ArrayList<>();
+        try (Stream<Path> s = Files.list(jrt.getPath("/modules")))
+        {
+            s.forEach(modules::add);
+        }
+        for (Path m : modules)
+        {
+            classes.addTree(m);
+        }
+        int bad = 0;
+        if (jrtBase || jrtAll)
+        {
+            for (Path m : modules)
+            {
+                if (jrtAll || m.getFileName().toString().equals("java.base"))
+                {
+                    bad += corpus(m, classes);
+                }
+            }
+        }
+        for (Path r : roots)
+        {
+            bad += corpus(r, classes);
+        }
+        if (mutate != null)
+        {
+            bad += mutate(mutate, mutations, classes);
+        }
+        if (bad != 0)
+        {
+            System.out.println("verify: FAILED " + bad);
+            System.exit(1);
+        }
+        System.out.println("verify: all ok");
+    }
+
+    static int corpus(Path root, Classes classes) throws Exception
+    {
+        long nClasses = 0;
+        long nOld = 0;
+        long nMethods = 0;
+        long nInsns = 0;
+        int bad = 0;
+        Map<String, Integer> byReason = new TreeMap<>();
+        long t0 = System.nanoTime();
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> s = Files.walk(root))
+        {
+            s.filter(p -> p.toString().endsWith(".class") && !p.toString().endsWith("module-info.class"))
+                    .forEach(files::add);
+        }
+        for (Path p : files)
+        {
+            byte[] b = Files.readAllBytes(p);
+            BytecodeVerifier v = verifier(b, classes);
+            int r = v.verifyClass();
+            nClasses += 1;
+            nMethods += v.statMethods;
+            nInsns += v.statInsns;
+            if (r == BytecodeVerifier.E_OLD_CLASS)
+            {
+                nOld += 1;
+            }
+            else if (r != BytecodeVerifier.OK)
+            {
+                bad += 1;
+                byReason.merge(ERR[r], 1, Integer::sum);
+                if (bad <= 25)
+                {
+                    System.out.println("  REJECTED " + root.relativize(p) + " " + methodName(b, v.errMethod)
+                            + " pc " + v.errPc + ": " + ERR[r] + " (a " + v.errA + ", b " + v.errB + ")");
+                }
+            }
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        System.out.println("verify corpus " + root + ": " + nClasses + " classes, " + nMethods + " methods, "
+                + nInsns + " instructions, " + nOld + " older than version 50 (not verified), " + bad
+                + " rejected " + byReason + ", " + ms + " ms");
+        return bad;
+    }
+
+    /** A loader that defines one class from bytes and leaves every other name to its parent. */
+    static final class OneClass extends ClassLoader
+    {
+        OneClass()
+        {
+            super(VerifyCorpus.class.getClassLoader());
+        }
+
+        Class<?> define(String name, byte[] b)
+        {
+            return defineClass(name, b, 0, b.length);
+        }
+    }
+
+    /** HotSpot's verdict on the class: true when it defines and links. */
+    static boolean hotspotAccepts(String dotted, byte[] b)
+    {
+        try
+        {
+            Class<?> c = new OneClass().define(dotted, b);
+            Class.forName(dotted, true, c.getClassLoader());
+            return true;
+        }
+        catch (ExceptionInInitializerError e)
+        {
+            return true;                                 // it linked: a mutated static initializer ran and threw
+        }
+        catch (LinkageError e)
+        {
+            return false;
+        }
+        catch (ClassNotFoundException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** Change one byte of a Code attribute at a time and compare this verifier's verdict with HotSpot's. An accepted
+     *  mutant is initialized, so a mutated static initializer runs: pick classes whose initializer is harmless. */
+    static int mutate(String name, int count, Classes classes) throws Exception
+    {
+        byte[] orig = Files.readAllBytes(classes.where.get(name));
+        String dotted = name.replace('/', '.');
+        int n = ClassReader.cpCount(orig);
+        int[] off = new int[n];
+        int[] tag = new int[n];
+        int after = ClassReader.constantPool(orig, off, tag);
+        // The code ranges of every method.
+        List<int[]> ranges = new ArrayList<>();
+        int p = ClassReader.methodsStart(orig, after);
+        int nm = ClassReader.u2(orig, p);
+        p += 2;
+        byte[] code = "Code".getBytes(StandardCharsets.US_ASCII);
+        for (int i = 0; i < nm; i++)
+        {
+            int body = ClassReader.attrBodyByName(orig, off, p + 6, code);
+            if (body >= 0)
+            {
+                // What the verifier reads: max_stack, max_locals, the code and the exception table, then the
+                // StackMapTable. The debug tables beside it are the class parser's to refuse, not a verifier's.
+                int codeLen = ClassReader.u4(orig, body + 4);
+                int exN = ClassReader.u2(orig, body + 8 + codeLen);
+                int attrs = body + 8 + codeLen + 2 + 8 * exN;
+                ranges.add(new int[] { body, attrs - body, p, body });
+                int sm = ClassReader.attrBodyByName(orig, off, attrs, "StackMapTable".getBytes(StandardCharsets.US_ASCII));
+                if (sm >= 0)
+                {
+                    ranges.add(new int[] { sm, ClassReader.u4(orig, sm - 4), p, body });
+                }
+            }
+            p = ClassReader.skipAttributes(orig, p + 6);
+        }
+        if (!hotspotAccepts(dotted, orig) || verifier(orig, classes).verifyClass() != BytecodeVerifier.OK)
+        {
+            System.out.println("  mutate: the unchanged class " + name + " is not accepted by both");
+            return 1;
+        }
+        Random rnd = new Random(20261219L);
+        int bothAccept = 0;
+        int bothReject = 0;
+        int onlyWeAccept = 0;
+        int onlyWeReject = 0;
+        for (int k = 0; k < count; k++)
+        {
+            int[] r = ranges.get(rnd.nextInt(ranges.size()));
+            int at = r[0] + rnd.nextInt(r[1]);
+            byte[] b = orig.clone();
+            int was = b[at] & 0xFF;
+            int now = rnd.nextInt(256);
+            if (now == was)
+            {
+                now = (was + 1) & 0xFF;
+            }
+            b[at] = (byte) now;
+            BytecodeVerifier v = verifier(b, classes);
+            int ours = v.verifyClass();
+            boolean theirs = hotspotAccepts(dotted, b);
+            if (ours == BytecodeVerifier.OK && theirs)
+            {
+                bothAccept += 1;
+            }
+            else if (ours != BytecodeVerifier.OK && !theirs)
+            {
+                bothReject += 1;
+            }
+            else if (ours == BytecodeVerifier.OK)
+            {
+                onlyWeAccept += 1;
+                if (onlyWeAccept <= 12)
+                {
+                    System.out.println("  ACCEPTED HERE, REFUSED BY HOTSPOT: " + methodName(orig, r[2])
+                            + " Code+" + (at - r[3]) + " byte " + was + " -> " + now);
+                }
+            }
+            else
+            {
+                onlyWeReject += 1;
+                if (onlyWeReject <= 12)
+                {
+                    System.out.println("  refused here, accepted by HotSpot: " + methodName(orig, r[2])
+                            + " Code+" + (at - r[3]) + " byte " + was + " -> " + now + ": " + ERR[ours] + " at pc " + v.errPc
+                            + " (a " + v.errA + ", b " + v.errB + ")");
+                }
+            }
+        }
+        System.out.println("verify mutate " + name + ": " + count + " mutants, both accept " + bothAccept
+                + ", both refuse " + bothReject + ", accepted here only " + onlyWeAccept + ", refused here only "
+                + onlyWeReject);
+        return onlyWeAccept;
+    }
+}

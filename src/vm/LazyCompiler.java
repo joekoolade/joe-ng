@@ -262,6 +262,7 @@ final class LazyCompiler
         {
             return -1;                                     // no such method, or abstract/native (no Code)
         }
+        ClassVerify.check(reg);                         // before any compile state is set: it can throw VerifyError
         boolean reuseWas = Loader.compileReuseTib;              // a nested load resets it: restore, never clear
         Loader.compileReuseTib = true;                            // do NOT rebuild/refill the class's TIB
         int rcMark = Relocator.rcCount;                              // this compile's own reloc sites start here
@@ -589,6 +590,7 @@ final class LazyCompiler
         {
             return 0L;                                  // no such signature, or abstract/native (no Code)
         }
+        ClassVerify.check(reg);                         // before any compile state is set: it can throw VerifyError
         int rcMark = Relocator.rcCount;                           // patch only THIS compile's relocs (see patchRelocsFrom)
         int rsMark = Relocator.rsCount;
         boolean reuseWas = Loader.compileReuseTib;              // a nested load resets it: restore, never clear
@@ -829,6 +831,7 @@ final class LazyCompiler
                                                         // BEFORE restoreCtxForCompile -- the initializer re-enters here
                                                         // and each nested compile clobbers the g* context.
         restoreCtxForCompile(DataReference.fromAddress(lzTab[idx].blob.toAddress()), lzTab[idx].len, lzTab[idx].reg);
+        ClassVerify.check(lzTab[idx].reg);              // before anything below sets compile state: it can throw
         long code;
         int len;
         int descOff;

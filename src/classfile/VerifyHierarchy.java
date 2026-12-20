@@ -1,0 +1,48 @@
+/*
+ * Copyright (c) 2026 Joseph Kulig.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Eclipse Public License 2.0 which is available at
+ * https://www.eclipse.org/legal/epl-2.0/
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ *
+ * Created: 2026-12-19
+ */
+package classfile;
+
+/**
+ * What {@link BytecodeVerifier} asks about classes other than the one it is verifying. The writer answers from
+ * parsed classfiles on the host; the loader answers from its registry and class directory on the metal. Names
+ * are internal names ({@code java/lang/String}) given as a range of a byte array, never a {@code String}.
+ *
+ * <p>The verifier answers for the class under verification itself, from its own bytes, so an implementation is
+ * never asked about a class that is still being defined.
+ */
+public interface VerifyHierarchy
+{
+    int W_OBJECT = 0;
+    int W_STRING = 1;
+    int W_CLASS = 2;
+    int W_THROWABLE = 3;
+    int W_METHOD_HANDLE = 4;
+    int W_METHOD_TYPE = 5;
+    int W_CLONEABLE = 6;
+    int W_SERIALIZABLE = 7;
+    int W_OBJECT_ARRAY = 8;        // [Ljava/lang/Object;
+    int W_INIT = 9;                // <init>
+    int W_CODE = 10;               // Code
+    int W_STACK_MAP_TABLE = 11;    // StackMapTable
+    int W_COUNT = 12;
+
+    /** The ASCII bytes of a name the verifier needs: shared code cannot write a byte-string literal that works
+     *  in both worlds, so each world supplies them. */
+    byte[] wellKnown(int which);
+
+    /** 1 when the named class is an interface, 0 when it is a class, -1 when it cannot be found. */
+    int isInterface(byte[] name, int off, int len);
+
+    /** 1 when the class {@code sub} is {@code sup} or has it among its superclasses, 0 when it does not, -1 when a
+     *  class on {@code sub}'s superclass chain cannot be found. Interfaces are not followed. */
+    int isSubclass(byte[] sub, int subOff, int subLen, byte[] sup, int supOff, int supLen);
+}

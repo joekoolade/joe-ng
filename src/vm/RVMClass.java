@@ -59,6 +59,9 @@ final class RVMClass
                          //   `state` rather than a state value, because `state` only advances and a failed class
                          //   is still below ST_INITIALIZED -- which is what keeps the init guards firing for it.
 
+    boolean verified;    // its bytecode passed ClassVerify (or it is a class the image trusts). Checked at every
+                         //   compile entry; a refused class stays false and is refused again each time.
+
     // ----- JikesRVM 4-phase class lifecycle: load -> resolve -> instantiate -> initialize -----
     /** Classfile parsed, RVMClass created (registration in progress). */
     static final int ST_LOADED = 1;

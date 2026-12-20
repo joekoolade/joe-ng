@@ -336,13 +336,20 @@ Constraints that hold across all phases:
 
 ## Class loading
 
-- **Bytecode verification (2026-12-12).** Loaded classes are compiled without being verified: nothing in `src/` reads
-  a `StackMapTable` (checked by grep, 2026-12-12). `PLAN.md` §3 names verification as one of the three things that
-  stand in for hardware protection at a single privilege level, so a malformed or hostile class -- one uploaded
-  through `/run`, say -- can make the compiler emit code that reads or branches anywhere. The work is the JVMS §4.10.1
-  type-checking verifier (classfile version 50 and up, driven by `StackMapTable`), run at link time before a
-  method's first compile, with a `VerifyError` on failure; §4.10.2 type inference only if pre-50 classes must load.
-  HotSpot verifies every class not on the boot class path by default, and trusts the boot image.
+- **Bytecode verification (2026-12-12; increment 1 done 2026-12-19, see STATUS.md).** The JVMS 4.10.1 type checker
+  runs before the first compile of any class loaded at run time and throws `VerifyError`. Still open, in the order
+  that matters for the protection `PLAN.md` 3 asks of it:
+  - **Classes older than version 50 are not verified.** They carry no `StackMapTable`, so they need the type
+    inference verifier of JVMS 4.10.2 (HotSpot's old verifier, which it still uses below version 50). Until then
+    a hostile class gets past by declaring version 49 -- or refuse such classes outright for `/run` uploads.
+    623 of the 1,969 classes in `junit.jar` are that old.
+  - **The protected-member check (4.10.1.8)** on getfield/putfield/invokevirtual/invokespecial.
+  - **Final classes and final methods** (4.10: a final class is not extended, a final method not overridden),
+    and whether the linker checks member access at all -- not looked at.
+  - **Where the error surfaces.** At the first compile of a method of the class, not at link.
+  - **`ClassVerify.stat*` on a stats page.**
+  - **The class parser** accepts malformed line-number and other debug tables that HotSpot answers
+    `ClassFormatError` to (seen as verdict differences when mutating whole Code attributes).
 
 ## PretenureProbe: `large region OOM` under load (2026-12-17)
 

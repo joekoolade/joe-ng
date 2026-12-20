@@ -383,6 +383,7 @@ final class ClassInitializer
             Loader.capHalt(Magic.bytes("clinit-compile-ctx"), i);   // no class to compile against -- name it, don't guess
         }
         LazyCompiler.restoreCtxForCompile(DataReference.fromAddress(clinitBase.get(i)), Loader.blobLenOf(clinitBase.get(i)), reg);
+        ClassVerify.check(reg);                         // a refused class's initializer never compiles: VerifyError
         boolean reuseWas = Loader.compileReuseTib;              // a nested load resets it: restore, never clear
         Loader.compileReuseTib = true;                         // the class's TIB exists and is filled -- do not rebuild it
         int rcMark = Relocator.rcCount;                           // this compile's own reloc sites start here

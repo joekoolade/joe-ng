@@ -1,0 +1,9 @@
+sound: 7047
+ints added as a long: java.lang.VerifyError
+int passed as an object: java.lang.VerifyError
+branch to no frame: java.lang.VerifyError
+sound initializer: 4
+bad initializer: java.lang.VerifyError
+a defined class as a defined class's superclass: 6
+sound again: 7047
+sound initializer again: 4

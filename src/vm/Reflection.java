@@ -766,6 +766,7 @@ final class Reflection
         // picocli's CommandLine.<init> is exactly that: it reads Help.Ansi.AUTO, and reflective construction
         // compiled it here, so the read bound to the zero cell and `defaultColorScheme` NPE'd on a null ansi
         // ("in the classDir, but resolved outside the retry window" -- the report named the cause precisely).
+        ClassVerify.check(reg);                         // before any compile state is set: it can throw VerifyError
         int rcMark = Relocator.rcCount;                              // patch only THIS compile's relocs
         int rsMark = Relocator.rsCount;
         boolean reuseWas = Loader.compileReuseTib;              // a nested load resets it: restore, never clear

@@ -4,6 +4,57 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **BYTECODE VERIFIER, INCREMENT 1: THE STACKMAPTABLE TYPE CHECKER, ON FOR CLASSES LOADED AT RUN TIME (2026-12-19).**
+  - **Before.** Loaded classes were compiled unverified. MEASURED with the new `VerifyProbe` under `verify=0`: a
+    class whose `name(Object)` does `iload_0; invokevirtual Object.toString` -- an int passed as an object -- was
+    defined, compiled and run ("int passed as an object: 7047"), and the boot stopped at the next forged class.
+  - **Change.** `classfile/BytecodeVerifier` is the JVMS 4.10.1 type checker, the one HotSpot's split verifier
+    runs for classfile version 50 and up: one pass over the instructions, frames at branch targets and handlers
+    taken from the `StackMapTable`, assignability by name with interfaces checked like `Object`. It works on the
+    raw class bytes and constant-pool offsets both worlds already hold, uses no `String`, and asks about other
+    classes through `classfile/VerifyHierarchy`. On the metal `vm/ClassVerify.check` runs at the five compile
+    entries (first call, `<clinit>`, the two on-demand reflective compiles, reflective construction), after the
+    class's context is restored and before any compile state is set; a refusal throws `VerifyError` and the class
+    is refused again at every later attempt. Verified by default: classes whose bytes are a heap blob (the
+    classpath jar, `defineClass`, `/run`). The image's own class directory is trusted, as HotSpot trusts the boot
+    class path. `/etc/init`: `verify=0` off, `verify=all` the image's directory too, `verifylog=1` a line per
+    class. `java/lang/VerifyError` is loaded up front with the other errors thrown under the loader lock.
+  - **MEASURED, host (`make test` runs the first two):**
+    - No false refusal: every method of every module of the seed JDK 26 and of `out/` verifies (java.base alone
+      7,416 classes, 61,929 methods, 1,974,263 instructions, 0.3 s).
+    - Verdicts against HotSpot's on single-byte mutants of the code, exception table and StackMapTable (a mutant
+      is defined in a fresh loader and linked): 236,000 mutants over 59 classes and 120,000 over four more, every
+      verdict the same. A first run that also mutated the line-number and other debug tables showed thousands
+      "accepted here, refused by HotSpot"; they went to zero once the mutation was kept to what a verifier reads,
+      so they were the class parser's refusals (inferred from that, not traced one by one).
+    - `ramfs/lib/junit.jar`: 623 of its 1,969 classes are older than version 50 and are NOT verified (below);
+      one method is refused with "missing class", `KotlinFunctionUtils.invokeKotlinFunction`, which works on
+      Kotlin types the jar does not carry (which class was asked for was not printed).
+  - **MEASURED, virt (HVF, opt tier):** `VerifyProbe` (four forged classes refused with `VerifyError`, sound ones
+    run before and after, a class defined at run time found as another's superclass) passes, and fails as
+    described above with `verify=0`. 28 of 28 targeted probes pass, among them the 18 that run from `junit.jar`
+    and the class-defining ones; with `verifylog=1` those boots verified 740 loaded classes with no refusal but
+    the probe's four. `verify=all` on six probes: 3,111 class verifications of the image's own directory, no
+    refusal; SslEngineProbe 1,717 classes, 21,470 methods, 441 ms.
+  - **MEASURED, Pi (trial boot `3eef259589354ba9`, `verifylog=1`):** three suite runs 14 of 14; the benchmark
+    jar's 83 classes used (584 methods) verified in 13.1 ms in total, 22 us a method; a forged class uploaded to
+    `/run` answered `not run: java.lang.VerifyError: ForgedRef.name(Ljava/lang/Object;)Ljava/lang/String; at pc 0:
+    verifier error 11`, and the suite ran 14 of 14 after it.
+  - **A bug the Pi found and the virt probes had not.** The first trial boot (`13af4d7679b74707`) refused the
+    benchmark jar's `Run` with "missing class": `ClassVerify` looked a name up in the registry at offset 0 of a
+    scratch block, and the registry reads offset 0 as "no name", so only the image's directory and the jar were
+    ever consulted and a class defined at run time could not be found as another's superclass. The name now sits
+    at a non-zero offset; `VerifyProbe` has that shape and fails without the fix.
+  - **Not done.** Classes older than version 50 (the inference verifier of JVMS 4.10.2): accepted unverified and
+    counted, so a forged class can still get in by claiming version 49. The protected-member rule of 4.10.1.8.
+    The class-level rules (a final class extended, a final method overridden). The error arrives at the first
+    compile of any method of the class rather than at link, so through reflection it can come wrapped in
+    `InvocationTargetException`. The counters (`ClassVerify.stat*`) are on no stats page. Malformed debug tables
+    that HotSpot's parser refuses are not refused here.
+  - **MEASURED, the final tree:** `make test` rc 0, 0 mismatches. Full probe regression on QEMU virt, opt tier
+    (`java scripts/Regress.java --board virt --opt all -j 4`): 239 of 239. The 15 probes that differed only in a
+    batch are the same 15 as on main `9924331` the same day.
+
 - **SECONDARY ARENAS 64 -> 128 MiB: FULL COLLECTIONS -40%, AWFY GEOMEAN -0.9% (2026-12-19).**
   - **Why.** A secondary core collects only when its arena cannot serve a request, and at 64 MiB that started 8 of
     Havlak's 10 full collections a suite run (card below). By-class pretenuring (`gcpretenure=1`, in the tree, off)
