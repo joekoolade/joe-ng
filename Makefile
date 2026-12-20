@@ -149,6 +149,11 @@ test: build
 	@# The bytecode verifier: no method of java.base or of this build may be refused, and on single-byte mutants of
 	@# one class (no static initializer, so nothing mutated runs) its verdict must match HotSpot's.
 	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --jrt --dir $(OUT) --mutate compiler/RefMaps 20000
+	@# The same by type inference (what a class older than version 50 gets): all of java.base, then the mutants with
+	@# the class marked version 49 (HotSpot's old verifier answers) and 50 (HotSpot fails over to it).
+	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --infer --jrt
+	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --major 49 --dir $(OUT) --mutate compiler/RefMaps 20000
+	$(JAVA) -cp $(OUT) classfile.VerifyCorpus --major 50 --dir $(OUT) --mutate compiler/RefMaps 20000
 	@# JOENG_IMAGE_CHECKS=0: the fixtures pin the check-free encodings word for word (compiler/ is checked by default).
 	JOENG_IMAGE_CHECKS=0 $(JAVA) --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -cp $(OUT) compiler.CompilerTest $(OUT)
 	JOENG_IMAGE_CHECKS=0 $(JAVA) -cp $(OUT) compiler.UnboxedTest $(OUT)

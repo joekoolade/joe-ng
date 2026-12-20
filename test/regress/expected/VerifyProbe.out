@@ -5,5 +5,11 @@ branch to no frame: java.lang.VerifyError
 sound initializer: 4
 bad initializer: java.lang.VerifyError
 a defined class as a defined class's superclass: 6
+version 49, sound: 7047
+version 49, ints added as a long: java.lang.VerifyError
+version 49, int passed as an object: java.lang.VerifyError
+version 49, two classes merged to their superclass: 68
+version 50, frames dropped: 7047
+current version, frames dropped: java.lang.VerifyError
 sound again: 7047
 sound initializer again: 4

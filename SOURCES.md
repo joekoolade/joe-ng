@@ -145,3 +145,12 @@ logs what informed each piece so encodings and boot facts are auditable.
   behaviour differ (an interface target is checked like `Object`; boot-class-path classes are trusted) the
   verifier follows HotSpot, and `test/classfile/VerifyCorpus` compares verdicts with the seed JVM's own verifier
   on mutated classes.
+- **JVMS 4.10.2 "Verification by Type Inference"** -- the data-flow verifier for classes older than version 50
+  (`BytecodeVerifier`'s inference mode). **OpenJDK 26 `java.base/share/native/libverify/check_code.c`** (HotSpot's
+  old verifier) and **`hotspot/share/classfile/stackMapTable.cpp`** -- *READ, for behaviour; no code copied.* The
+  spec does not say what two reference types merge to, nor which StackMapTable faults stop HotSpot from failing
+  over to inference at version 50, and mutation testing showed verdicts differing on exactly those points. Three
+  things were taken from reading: `merge_fullinfo_types`'s rules (nearest common superclass, an interface as
+  `Object`, an array of primitives as an `Object` of one dimension fewer, `Cloneable`/`Serializable`), that the
+  old verifier refuses frame-independent faults in unreached code, and `StackMapReader`'s order of checks (which
+  faults are a thrown `ClassFormatError` and which are recorded). The Java here was written from those rules.

@@ -24,6 +24,11 @@ import java.util.function.IntSupplier;
  * four, wherever the class is first linked; the sound classes are run again afterwards, since a refusal that
  * left the loader locked or the compiler half set up would show there.
  *
+ * <p>Then the older class versions, whose frames a JVM infers instead of reading: the same class marked version
+ * 49 runs, the same two forgeries marked version 49 are refused, a version 49 class whose paths leave different
+ * classes in one local runs (the verifier has to find their common superclass), and a version 50 class with its
+ * frames dropped runs where the same class at the current version is refused.
+ *
  * <p>Each variant gets its own class name (the VM keeps one namespace under every loader), by rewriting the
  * digit that ends the name.
  */
@@ -115,10 +120,42 @@ public class VerifyProbe
             + "ACEACwACAAEAFgAAAAMAAQAFAAYAAQAYAAAAEQABAAEAAAAFKrcAAbEAAAAAAAgADgAPAAEAGAAAABQAAgAAAAAACLsAB1m3AAmw"
             + "AAAAAAABABkAFQABABgAAAATAAEAAQAAAAe4AAq2ABCsAAAAAAAA";
 
+    /**
+     * {@code VerifyMerge0}, the same way. Each of its first two methods joins two paths that leave different
+     * classes in one local and returns it as their common superclass, which the inference verifier has to find:
+     * for {@code pick} among classes defined at run time, for {@code num} among the image's.
+     * <pre>
+     * public class VerifyMerge0 implements java.util.function.IntSupplier
+     * {
+     *     public VerifyMerge0() { }
+     *     static VerifyBase0 pick(boolean b)
+     *     { VerifyBase0 r; if (b) { r = new VerifySub0(); } else { r = new VerifyBase0(); } return r; }
+     *     static Number num(boolean b)
+     *     { Number n; if (b) { n = Integer.valueOf(3); } else { n = Long.valueOf(4L); } return n; }
+     *     public int getAsInt() { return pick(true).value() * 10 + pick(false).value() + num(true).intValue(); }
+     * }
+     * </pre>
+     */
+    static final String MERGE_CLASS =
+            "yv66vgAAAEYAMgoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAKVmVyaWZ5U3ViMAoA"
+            + "BwADBwALAQALVmVyaWZ5QmFzZTAKAAoAAwoADgAPBwAQDAARABIBABFqYXZhL2xhbmcvSW50ZWdlcgEAB3ZhbHVlT2YBABYoSSlM"
+            + "amF2YS9sYW5nL0ludGVnZXI7BQAAAAAAAAAECgAWABcHABgMABEAGQEADmphdmEvbGFuZy9Mb25nAQATKEopTGphdmEvbGFuZy9M"
+            + "b25nOwoAGwAcBwAdDAAeAB8BAAxWZXJpZnlNZXJnZTABAARwaWNrAQAQKFopTFZlcmlmeUJhc2UwOwoACgAhDAAiACMBAAV2YWx1"
+            + "ZQEAAygpSQoAGwAlDAAmACcBAANudW0BABUoWilMamF2YS9sYW5nL051bWJlcjsKACkAKgcAKwwALAAjAQAQamF2YS9sYW5nL051"
+            + "bWJlcgEACGludFZhbHVlBwAuAQAeamF2YS91dGlsL2Z1bmN0aW9uL0ludFN1cHBsaWVyAQAEQ29kZQEADVN0YWNrTWFwVGFibGUB"
+            + "AAhnZXRBc0ludAAhABsAAgABAC0AAAAEAAEABQAGAAEALwAAABEAAQABAAAABSq3AAGxAAAAAAAIAB4AHwABAC8AAAA0AAIAAgAA"
+            + "ABkamQAOuwAHWbcACUynAAu7AApZtwAMTCuwAAAAAQAwAAAACQACD/wABwcACgAIACYAJwABAC8AAAAwAAIAAgAAABUamQALBrgA"
+            + "DUynAAoUABO4ABVMK7AAAAABADAAAAAJAAIM/AAGBwApAAEAMQAjAAEALwAAACcAAgABAAAAGwS4ABq2ACAQCmgDuAAatgAgYAS4"
+            + "ACS2AChgrAAAAAAAAA==";
+
     /** The class with the digit ending its name changed to {@code digit}. */
     static byte[] renamed(String b64, String name, char digit)
     {
-        byte[] b = Base64.getDecoder().decode(b64);
+        return renamed(Base64.getDecoder().decode(b64), name, digit);
+    }
+
+    static byte[] renamed(byte[] b, String name, char digit)
+    {
         byte[] n = name.getBytes();
         for (int i = 0; i + n.length <= b.length; i++)
         {
@@ -201,6 +238,36 @@ public class VerifyProbe
         System.out.println(what + ": " + got);
     }
 
+    /** Make the class one of classfile version {@code major}. */
+    static byte[] version(byte[] b, int major)
+    {
+        b[6] = (byte) (major >> 8);
+        b[7] = (byte) major;
+        return b;
+    }
+
+    /** Define the two hierarchy classes and the class that merges them, all as version 49, and run it. */
+    static void runMerge(String what)
+    {
+        String got;
+        try
+        {
+            Definer d = new Definer();
+            d.define("VerifyBase1", version(renamed(BASE_CLASS, "VerifyBase0", '1'), 49));
+            d.define("VerifySub1",
+                    version(renamed(renamed(SUB_CLASS, "VerifySub0", '1'), "VerifyBase0", '1'), 49));
+            byte[] m = renamed(renamed(MERGE_CLASS, "VerifyBase0", '1'), "VerifySub0", '1');
+            Class<?> c = d.define("VerifyMerge0", version(m, 49));
+            IntSupplier s = (IntSupplier) c.getDeclaredConstructor().newInstance();
+            got = Integer.toString(s.getAsInt());
+        }
+        catch (Throwable t)
+        {
+            got = t.getClass().getName() + " " + t.getMessage();
+        }
+        System.out.println(what + ": " + got);
+    }
+
     public static void main(String[] args)
     {
         run("sound", "VerifyTarget0", renamed(TARGET_CLASS, "VerifyTarget0", '0'));
@@ -224,6 +291,30 @@ public class VerifyProbe
         run("bad initializer", "VerifyInit1", b);
 
         runTrio("a defined class as a defined class's superclass");
+
+        // Classes older than version 50 carry no StackMapTable that counts: their frames are inferred.
+        run("version 49, sound", "VerifyTarget5", version(renamed(TARGET_CLASS, "VerifyTarget0", '5'), 49));
+
+        b = version(renamed(TARGET_CLASS, "VerifyTarget0", '6'), 49);
+        change(b, new int[] { 0x1A, 0x1B, 0x60, 0xAC }, 2, 1);
+        run("version 49, ints added as a long", "VerifyTarget6", b);
+
+        b = version(renamed(TARGET_CLASS, "VerifyTarget0", '7'), 49);
+        change(b, new int[] { 0x2A, 0xB6, 0x00, 0x07, 0xB0 }, 0, -16);
+        run("version 49, int passed as an object", "VerifyTarget7", b);
+
+        runMerge("version 49, two classes merged to their superclass");
+
+        // A table declaring no frames leaves the loop's branch target without one. At version 50 a JVM then
+        // verifies the class by inference instead; at any later version it refuses it.
+        int[] frames = { 0x00, 0x02, 0xFD, 0x00, 0x04, 0x01, 0x01 };
+        b = version(renamed(TARGET_CLASS, "VerifyTarget0", '8'), 50);
+        change(b, frames, 1, -2);
+        run("version 50, frames dropped", "VerifyTarget8", b);
+
+        b = renamed(TARGET_CLASS, "VerifyTarget0", '9');
+        change(b, frames, 1, -2);
+        run("current version, frames dropped", "VerifyTarget9", b);
 
         run("sound again", "VerifyTarget4", renamed(TARGET_CLASS, "VerifyTarget0", '4'));
         run("sound initializer again", "VerifyInit2", renamed(INIT_CLASS, "VerifyInit0", '2'));

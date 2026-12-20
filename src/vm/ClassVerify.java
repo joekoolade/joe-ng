@@ -27,6 +27,10 @@ import magic.Magic;
  * by default) and verifies everything else. {@code /etc/init verify=all} verifies those too, and
  * {@code verify=0} verifies nothing.
  *
+ * <p>How: a class of version 50 or later by the type checker over its {@code StackMapTable}; an older class,
+ * which has none, by type inference (and a version 50 class again by inference when the type checker refuses
+ * it), as HotSpot does. See {@link BytecodeVerifier}.
+ *
  * <p>Where: {@link #check} runs at each of the loader's compile entries, just after the class's context is
  * restored and before any compile state is set, under the loader lock. A failure throws {@code VerifyError}
  * from there, so no method of a refused class is ever compiled.
@@ -47,7 +51,7 @@ final class ClassVerify implements VerifyHierarchy
     static long statMethods;
     static long statInsns;
     static long statTicks;          // CNTPCT ticks spent verifying
-    static long statOld;            // classes older than version 50: accepted unverified
+    static long statInferred;       // classes verified by type inference (older than version 50, or failed over)
     static long statRejected;
 
     private static final ClassVerify INSTANCE = new ClassVerify();
@@ -87,20 +91,18 @@ final class ClassVerify implements VerifyHierarchy
         statTicks += ticks;
         statMethods += bv.statMethods;
         statInsns += bv.statInsns;
-        boolean old = r == BytecodeVerifier.E_OLD_CLASS;
-        if (old)
-        {
-            statOld += 1L;
-            r = BytecodeVerifier.OK;
-        }
-        else if (r == BytecodeVerifier.OK)
+        if (r == BytecodeVerifier.OK)
         {
             statClasses += 1L;
+            if (bv.inferred)
+            {
+                statInferred += 1L;
+            }
         }
         if (log)                                         // a refusal's detail is in the VerifyError's message
         {
-            Uart.write(Magic.bytes(old ? "verify: NOT VERIFIED (older than version 50) "
-                    : (r == BytecodeVerifier.OK ? "verify: ok " : "verify: REFUSED ")));
+            Uart.write(Magic.bytes(r != BytecodeVerifier.OK ? "verify: REFUSED "
+                    : (bv.inferred ? "verify: ok (inferred) " : "verify: ok ")));
             Loader.printNameAt(v.base.toAddress(), v.thisNameOff);
             Uart.write(Magic.bytes(" methods "));
             VM.printDec((int) bv.statMethods);
@@ -304,6 +306,44 @@ final class ClassVerify implements VerifyHierarchy
             guard += 1;
         }
         return -1;                                       // a superclass chain that never ends
+    }
+
+    public int superName(byte[] name, int off, int len, byte[] dst)
+    {
+        Address base = nameBlock(name, off, len).toAddress();
+        int so;
+        int reg = ClassRegistry.classRegByNameAt(base, NAME_AT);
+        if (reg >= 0)
+        {
+            RVMClass c = ClassRegistry.clTab[reg];
+            base = c.base.toAddress();
+            so = c.superNameOff;
+        }
+        else
+        {
+            base = VM.dirBytes(base.plus(NAME_AT + 2L), len);
+            if (base.isZero())
+            {
+                return -1;
+            }
+            so = superNameOff(base);
+        }
+        if (so == 0)
+        {
+            return 0;
+        }
+        int n = ClassBytes.u2(base.plus(so));
+        if (n > dst.length)
+        {
+            return -2 - n;
+        }
+        int i = 0;
+        while (i < n)
+        {
+            dst[i] = (byte) ClassBytes.u1(base.plus(so + 2L + i));
+            i += 1;
+        }
+        return n;
     }
 
     /** Where {@link #nameBlock} puts the name in its block. NOT 0: the registry reads a name offset of 0 as "no

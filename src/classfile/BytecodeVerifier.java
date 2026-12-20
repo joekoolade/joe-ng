@@ -26,14 +26,26 @@ package classfile;
  * raw bytes with the constant-pool offsets {@link ClassReader#constantPool} filled, the form both the writer and
  * the loader already hold. No {@code String} is used, so the same code runs on the metal.
  *
- * <p>Not checked here (2026-12-19): a class older than version 50, which has no {@code StackMapTable} and needs
- * the inference verifier of JVMS 4.10.2 ({@link #E_OLD_CLASS}); the protected-member access rule of 4.10.1.8;
- * the class-level rules that a final class is not extended and a final method is not overridden.
+ * <p>A class older than version 50 has no {@code StackMapTable}, so it is verified by type inference instead
+ * (JVMS 4.10.2, what HotSpot's old verifier does): the same per-instruction checks, but the frame at every
+ * branch target and handler is computed, as the merge of the frames of every path that reaches it, and the
+ * method is walked again from each such point until no frame changes. Two reference types merge to their
+ * nearest common superclass, with an interface counted as {@code Object}; anything else that differs merges to
+ * an unusable slot in a local and is an error on the stack. Assignability there follows the old verifier too,
+ * which differs from the type checker's in one place: an array of primitives counts as an {@code Object} with
+ * one dimension fewer, so an {@code int[]} may be the receiver of any interface method. Code no path reaches is not type-checked. A
+ * version 50 class that fails the type checker is verified again by inference, as HotSpot does.
+ *
+ * <p>Not checked here (2026-12-20): a method that uses {@code jsr} or {@code ret} is refused ({@link #E_JSR})
+ * rather than verified, in an old class too -- the compilers do not compile subroutines either; the
+ * protected-member access rule of 4.10.1.8; the class-level rules that a final class is not extended and a
+ * final method is not overridden. Inference keeps one frame per branch target, and refuses a method whose
+ * frames would need more than {@link #MAX_INFER_SLOTS} slots ({@link #E_TOO_LARGE}).
  */
 public final class BytecodeVerifier
 {
     public static final int OK = 0;
-    public static final int E_OLD_CLASS = 1;          // classfile version below 50: not verified
+    public static final int E_OLD_CLASS = 1;          // no longer returned: an old class is verified by inference
     public static final int E_NO_CODE = 2;            // a method that must have code has none
     public static final int E_CODE_ON_ABSTRACT = 3;   // a native or abstract method has code
     public static final int E_CODE_LEN = 4;           // code length 0 or past 65535, or a table runs off the class
@@ -61,6 +73,10 @@ public final class BytecodeVerifier
     public static final int E_INVOKE = 26;            // a malformed invoke instruction
     public static final int E_NEWARRAY = 27;
     public static final int E_FRAME_ORDER = 28;       // a declared frame that is not at an instruction
+    public static final int E_TOO_LARGE = 29;         // inference: more frame slots than MAX_INFER_SLOTS
+
+    /** The most slots (locals plus stack, summed over every branch target) inference will keep for one method. */
+    public static final int MAX_INFER_SLOTS = 1 << 22;
 
     public static final int T_TOP = 0;
     public static final int T_INT = 1;
@@ -95,6 +111,7 @@ public final class BytecodeVerifier
 
     private static final byte MARK_INSN = 1;
     private static final byte MARK_NEW = 2;
+    private static final byte MARK_LEADER = 4;        // inference only: a frame is kept here
 
     public int errCode;
     public int errPc;
@@ -104,6 +121,13 @@ public final class BytecodeVerifier
     public int errMethod;
     public long statMethods;
     public long statInsns;
+    /** Methods verified by inference, and the blocks walked for them (each walk from a frame that changed). */
+    public long statInferred;
+    public long statBlocks;
+    /** True when {@link #verifyClass} verified the class by inference. */
+    public boolean inferred;
+    /** Verify by inference whatever the version: for tests, which can then run it over any class. */
+    public boolean forceInfer;
 
     private final byte[] cls;
     private final int[] cpOff;
@@ -151,6 +175,19 @@ public final class BytecodeVerifier
     private int sp;
     private boolean thisUninit;
 
+    // Inference. The frames below are then the computed ones, one per leader, each maxLocals + maxStack wide.
+    private boolean infer;
+    private boolean dry;                              // stepping for the frame-independent checks only
+    private boolean noReturn;                         // a constructor's handler reached from inside its super() call
+    private boolean[] frSet;
+    private boolean[] frDirty;
+    private boolean[] frNoRet;
+    private int initKind;                             // set by initialize(): 1 a new object, 2 this
+    private int[] chain;
+    private final int[] joinA;
+    private final int[] joinB;
+    private final int[] joinAns;
+
     // Declared frames, by rising pc: frame f's locals are fd[frBase[f] .. + frLocN[f]), its stack follows.
     private int nFrames;
     private int[] frPc;
@@ -187,6 +224,13 @@ public final class BytecodeVerifier
         asgFrom = new int[64];
         asgTo = new int[64];
         asgAns = new byte[64];
+        joinA = new int[64];
+        joinB = new int[64];
+        joinAns = new int[64];
+        chain = new int[16];
+        frSet = new boolean[16];
+        frDirty = new boolean[16];
+        frNoRet = new boolean[16];
         argT = new int[256];
         mark = new byte[256];
         loc = new int[16];
@@ -231,11 +275,35 @@ public final class BytecodeVerifier
         {
             return errCode;                              // this_class or super_class is not a Class entry
         }
-        if (major < 50)
+        infer = major < 50 || forceInfer;
+        inferred = infer;
+        clearAnswers();
+        smFormat = false;
+        if (verifyMethods() != OK && major == 50 && !infer && !smFormat && errCode != E_MISSING_CLASS)
         {
-            errCode = E_OLD_CLASS;
-            return errCode;
+            // A version 50 class may have no usable StackMapTable: HotSpot fails over to inference for it,
+            // though not from a table it cannot read (smFormat) nor from a class it could not load.
+            infer = true;
+            inferred = true;
+            clearAnswers();                              // the two verifiers answer "assignable" differently
+            verifyMethods();
         }
+        return errCode;
+    }
+
+    private void clearAnswers()
+    {
+        for (int i = 0; i < asgFrom.length; i++)
+        {
+            asgFrom[i] = 0;
+            asgTo[i] = 0;
+            joinA[i] = 0;
+            joinB[i] = 0;
+        }
+    }
+
+    private int verifyMethods()
+    {
         int p = ClassReader.methodsStart(cls, afterCp);
         int n = ClassReader.u2(cls, p);
         p += 2;
@@ -299,6 +367,26 @@ public final class BytecodeVerifier
         {
             return fail(E_CODE_LEN);
         }
+        // The Code attribute's own attributes must end exactly where the Code attribute says it ends.
+        int codeEnd = codeBody + ClassReader.u4(cls, codeBody - 4);
+        int ap = attrs + 2;
+        for (int i = ClassReader.u2(cls, attrs); i > 0; i--)
+        {
+            if (ap + 6 > codeEnd || ap + 6 > cls.length || !isUtf8(ClassReader.u2(cls, ap)))
+            {
+                return fail(E_CODE_LEN);
+            }
+            int alen = ClassReader.u4(cls, ap + 2);
+            if (alen < 0 || alen > codeEnd - ap - 6)
+            {
+                return fail(E_CODE_LEN);
+            }
+            ap += 6 + alen;
+        }
+        if (ap != codeEnd)
+        {
+            return fail(E_CODE_LEN);
+        }
         isInit = ClassReader.utf8IsAscii(cls, cpOff[nameIdx], nameInit);
         if (loc.length < maxLocals)
         {
@@ -318,6 +406,17 @@ public final class BytecodeVerifier
         }
         if (!seedEntry(cpOff[descIdx], (access & ACC_STATIC) != 0))
         {
+            return errCode;
+        }
+        if (infer)
+        {
+            statInferred += 1;
+            if (!findLeaders() || !checkHandlers())
+            {
+                return errCode;
+            }
+            seedEntry(cpOff[descIdx], (access & ACC_STATIC) != 0);   // the dry pass wrote locals
+            runInfer();
             return errCode;
         }
         int smBody = attrBody(attrs, nameStackMap);
@@ -343,6 +442,11 @@ public final class BytecodeVerifier
 
     private int fail(int code)
     {
+        if (dry && (code == E_STACK_OVERFLOW || code == E_STACK_UNDERFLOW || code == E_BAD_TYPE
+                || code == E_FRAME_MISMATCH || code == E_RETURN || code == E_INIT || code == E_UNINIT_RETURN))
+        {
+            return errCode;                              // what only a reached instruction can get wrong
+        }
         if (errCode == OK)
         {
             errCode = code;
@@ -352,7 +456,7 @@ public final class BytecodeVerifier
 
     private int failType(int found, int wanted)
     {
-        if (errCode == OK)
+        if (errCode == OK && !dry)
         {
             errCode = E_BAD_TYPE;
             errA = found;
@@ -776,7 +880,7 @@ public final class BytecodeVerifier
 
     private boolean isAssignable(int from, int to)
     {
-        if (from == to || to == T_TOP)
+        if (from == to || to == T_TOP || dry)
         {
             return true;
         }
@@ -801,7 +905,7 @@ public final class BytecodeVerifier
         {
             return asgAns[slot] != 0;
         }
-        boolean ans = objectAssignable(from, to);
+        boolean ans = infer ? merge(from, to, true) == to : objectAssignable(from, to);
         if (errCode == OK)
         {
             asgFrom[slot] = from;
@@ -1097,11 +1201,40 @@ public final class BytecodeVerifier
     private int smP;
     private int smEnd;
 
+    /** True when the type checker stopped at a StackMapTable that cannot be read at all (a truncated or
+     *  over-long table, an unknown frame or type tag, a class index that is not a class). HotSpot raises that as
+     *  a {@code ClassFormatError} on the spot and does not fail over to inference; every other fault in a table
+     *  it records and fails over from. The decoder below keeps HotSpot's order of checks so the two agree on
+     *  which fault comes first (measured against HotSpot 26 by mutation). */
+    private boolean smFormat;
+    /** A recorded fault in the frame being read: reading goes on to the end of the current list of types,
+     *  where a format fault can still pre-empt it. */
+    private boolean smSoft;
+
+    private void failFormat()
+    {
+        if (errCode == OK)
+        {
+            smFormat = true;
+        }
+        fail(E_BAD_FRAME);
+    }
+
+    /** End of a list of types: stop here on a recorded fault. */
+    private boolean smStop()
+    {
+        if (errCode == OK && smSoft)
+        {
+            fail(E_BAD_FRAME);
+        }
+        return errCode != OK;
+    }
+
     private int smU1()
     {
         if (smP + 1 > smEnd)
         {
-            fail(E_BAD_FRAME);
+            failFormat();
             return 0;
         }
         int v = cls[smP] & 0xFF;
@@ -1113,7 +1246,7 @@ public final class BytecodeVerifier
     {
         if (smP + 2 > smEnd)
         {
-            fail(E_BAD_FRAME);
+            failFormat();
             return 0;
         }
         int v = ClassReader.u2(cls, smP);
@@ -1148,19 +1281,28 @@ public final class BytecodeVerifier
         }
         if (tag == 7)
         {
-            return classType(smU2());
+            int t = classType(smU2());
+            if (errCode != OK)
+            {
+                smFormat = true;
+            }
+            return t;
         }
         if (tag == 8)
         {
             int at = smU2();
-            if (errCode != OK || at >= codeLen || mark[at] != MARK_NEW)
+            if (errCode != OK)
             {
-                fail(E_BAD_FRAME);
+                return T_TOP;
+            }
+            if (at >= codeLen || mark[at] != MARK_NEW)
+            {
+                smSoft = true;
                 return T_TOP;
             }
             return -(at + 1);
         }
-        fail(E_BAD_FRAME);
+        failFormat();
         return T_TOP;
     }
 
@@ -1177,17 +1319,19 @@ public final class BytecodeVerifier
             int size = t == T_LONG || t == T_DOUBLE ? 2 : 1;
             if (n + size > maxLocals)
             {
-                fail(E_BAD_FRAME);
-                return -1;
+                smSoft = true;                           // too many: found when the whole list has been read
             }
-            loc[n] = t;
-            if (size == 2)
+            else
             {
-                loc[n + 1] = t == T_LONG ? T_LONG2 : T_DOUBLE2;
+                loc[n] = t;
+                if (size == 2)
+                {
+                    loc[n + 1] = t == T_LONG ? T_LONG2 : T_DOUBLE2;
+                }
             }
             n += size;
         }
-        return n;
+        return smStop() ? -1 : n;
     }
 
     /** Read {@code count} declared stack items into {@link #stk}; the slot count, or -1. */
@@ -1204,17 +1348,19 @@ public final class BytecodeVerifier
             int size = t == T_LONG || t == T_DOUBLE ? 2 : 1;
             if (n + size > maxStack)
             {
-                fail(E_BAD_FRAME);
-                return -1;
+                smSoft = true;
             }
-            stk[n] = t;
-            if (size == 2)
+            else
             {
-                stk[n + 1] = t == T_LONG ? T_LONG2 : T_DOUBLE2;
+                stk[n] = t;
+                if (size == 2)
+                {
+                    stk[n + 1] = t == T_LONG ? T_LONG2 : T_DOUBLE2;
+                }
             }
             n += size;
         }
-        return n;
+        return smStop() ? -1 : n;
     }
 
     /** Decode every declared frame into {@link #fd}. The working locals start as the entry frame's. */
@@ -1233,6 +1379,10 @@ public final class BytecodeVerifier
         {
             return false;
         }
+        if (count == 0)
+        {
+            return true;                                 // HotSpot reads nothing more of a table declaring none
+        }
         if (frPc.length < count)
         {
             frPc = new int[count];
@@ -1243,8 +1393,16 @@ public final class BytecodeVerifier
         }
         int locN = entryLocals;
         int pc = -1;
-        for (int f = 0; f < count; f++)
+        smSoft = false;
+        // Frames are read until the attribute ends, as HotSpot reads them; the declared count is checked
+        // against what was there.
+        for (int f = 0; smP != smEnd; f++)
         {
+            if (f >= count)
+            {
+                failFormat();
+                return false;
+            }
             int type = smU1();
             int stkN = 0;
             int delta;
@@ -1259,7 +1417,7 @@ public final class BytecodeVerifier
             }
             else if (type < 247)
             {
-                fail(E_BAD_FRAME);
+                failFormat();
                 return false;
             }
             else if (type == 247)
@@ -1272,18 +1430,13 @@ public final class BytecodeVerifier
                 delta = smU2();
                 for (int k = 251 - type; k > 0; k--)
                 {
-                    if (locN == 0)
+                    if (locN <= 0)
                     {
-                        fail(E_BAD_FRAME);
+                        fail(E_BAD_FRAME);               // more locals chopped than there are
                         return false;
                     }
                     int top = loc[locN - 1];
                     locN -= top == T_LONG2 || top == T_DOUBLE2 ? 2 : 1;
-                    if (locN < 0)
-                    {
-                        fail(E_BAD_FRAME);
-                        return false;
-                    }
                 }
             }
             else if (type == 251)
@@ -1346,9 +1499,9 @@ public final class BytecodeVerifier
             fdUsed += locN + stkN;
             nFrames = f + 1;
         }
-        if (smP != smEnd)
+        if (nFrames != count)
         {
-            fail(E_BAD_FRAME);
+            failFormat();
             return false;
         }
         return true;
@@ -1430,6 +1583,7 @@ public final class BytecodeVerifier
             stk[i] = fd[base + n + i];
         }
         thisUninit = frFlag[f];
+        noReturn = infer && frNoRet[f];
     }
 
     private void branch(int target)
@@ -1443,13 +1597,584 @@ public final class BytecodeVerifier
             fail(E_BRANCH_TARGET);
             return;
         }
+        if (dry)
+        {
+            setLeader(target);
+            return;
+        }
         int f = frameAt(target);
         if (f < 0)
         {
             fail(E_BRANCH_TARGET);
             return;
         }
+        if (infer)
+        {
+            mergeInto(f, 0);
+            return;
+        }
         checkFrame(f);
+    }
+
+    // ----- inference (JVMS 4.10.2) -----
+
+    private void setLeader(int pc)
+    {
+        if (pc < 0 || pc >= codeLen || mark[pc] == 0)
+        {
+            fail(E_BRANCH_TARGET);
+            return;
+        }
+        mark[pc] |= MARK_LEADER;
+    }
+
+    /**
+     * Mark every place a frame must be kept (the entry, each branch and switch target, each handler) and lay
+     * the frames out, all unset. This steps every instruction once with {@link #dry} set, reached or not, so
+     * what an instruction can get wrong whatever the frame -- a branch target, a constant-pool entry of the
+     * wrong kind, a local past max_locals -- is refused in code no path reaches too, as HotSpot's old verifier
+     * refuses it.
+     */
+    private boolean findLeaders()
+    {
+        mark[0] |= MARK_LEADER;
+        int pc = 0;
+        sp = 0;
+        dry = true;
+        while (pc < codeLen)
+        {
+            step(pc);
+            if (errCode != OK)
+            {
+                dry = false;
+                errPc = pc;
+                return false;
+            }
+            pc += insnLen(pc);
+        }
+        dry = false;
+        for (int k = 0; k < exCount; k++)
+        {
+            int handler = ClassReader.u2(cls, exOff + k * 8 + 4);
+            if (handler < codeLen && mark[handler] != 0)
+            {
+                mark[handler] |= MARK_LEADER;            // a bad handler is refused by checkHandlers
+            }
+        }
+        int n = 0;
+        for (int i = 0; i < codeLen; i++)
+        {
+            if ((mark[i] & MARK_LEADER) != 0)
+            {
+                n += 1;
+            }
+        }
+        int width = maxLocals + maxStack;
+        if ((long) n * width > MAX_INFER_SLOTS)
+        {
+            errPc = 0;
+            fail(E_TOO_LARGE);
+            return false;
+        }
+        if (frPc.length < n)
+        {
+            frPc = new int[n];
+            frBase = new int[n];
+            frLocN = new int[n];
+            frStkN = new int[n];
+            frFlag = new boolean[n];
+        }
+        if (frSet.length < n)
+        {
+            frSet = new boolean[n];
+            frDirty = new boolean[n];
+            frNoRet = new boolean[n];
+        }
+        if (fd.length < n * width)
+        {
+            fd = new int[n * width];
+        }
+        nFrames = n;
+        int f = 0;
+        for (int i = 0; i < codeLen; i++)
+        {
+            if ((mark[i] & MARK_LEADER) != 0)
+            {
+                frPc[f] = i;
+                frBase[f] = f * width;
+                frLocN[f] = maxLocals;
+                frStkN[f] = 0;
+                frFlag[f] = false;
+                frSet[f] = false;
+                frDirty[f] = false;
+                frNoRet[f] = false;
+                f += 1;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Merge the current frame into frame {@code f}, and mark it to be walked again when that changed it. With
+     * {@code caught} non-zero the merge is into a handler: the locals only, the stack being that one exception.
+     */
+    private void mergeInto(int f, int caught)
+    {
+        int base = frBase[f];
+        if (!frSet[f])
+        {
+            for (int i = 0; i < maxLocals; i++)
+            {
+                fd[base + i] = loc[i];
+            }
+            if (caught != 0)
+            {
+                fd[base + maxLocals] = caught;
+                frStkN[f] = 1;
+            }
+            else
+            {
+                for (int i = 0; i < sp; i++)
+                {
+                    fd[base + maxLocals + i] = stk[i];
+                }
+                frStkN[f] = sp;
+            }
+            frFlag[f] = thisUninit;
+            frNoRet[f] = noReturn;
+            frSet[f] = true;
+            frDirty[f] = true;
+            return;
+        }
+        boolean changed = false;
+        int depth = caught != 0 ? 1 : sp;
+        if (depth != frStkN[f])
+        {
+            fail(E_FRAME_MISMATCH);                      // also a handler that ordinary flow reaches
+            return;
+        }
+        {
+            for (int i = 0; i < depth; i++)
+            {
+                int a = fd[base + maxLocals + i];
+                int b = caught != 0 ? caught : stk[i];
+                if (a != b)
+                {
+                    int m = join(a, b);
+                    if (errCode != OK)
+                    {
+                        return;
+                    }
+                    if (m == T_TOP)
+                    {
+                        fail(E_FRAME_MISMATCH);          // two stack values with no common type
+                        return;
+                    }
+                    if (m != a)
+                    {
+                        fd[base + maxLocals + i] = m;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < maxLocals; i++)
+        {
+            int a = fd[base + i];
+            int b = loc[i];
+            if (a != b)
+            {
+                int m = join(a, b);
+                if (errCode != OK)
+                {
+                    return;
+                }
+                if (m != a)
+                {
+                    fd[base + i] = m;
+                    changed = true;
+                }
+            }
+        }
+        if (thisUninit && !frFlag[f])
+        {
+            frFlag[f] = true;
+            changed = true;
+        }
+        if (noReturn && !frNoRet[f])
+        {
+            frNoRet[f] = true;
+            changed = true;
+        }
+        if (changed)
+        {
+            frDirty[f] = true;
+        }
+    }
+
+    /** Merge the current locals into every handler covering {@code pc}. */
+    private void mergeHandlers(int pc)
+    {
+        for (int k = 0; k < exCount && errCode == OK; k++)
+        {
+            int e = exOff + k * 8;
+            if (pc >= ClassReader.u2(cls, e) && pc < ClassReader.u2(cls, e + 2))
+            {
+                int catchIdx = ClassReader.u2(cls, e + 6);
+                int caught = catchIdx == 0 ? T_OBJ + N_THROWABLE : classType(catchIdx);
+                if (errCode == OK)
+                {
+                    mergeInto(frameAt(ClassReader.u2(cls, e + 4)), caught);
+                }
+            }
+        }
+    }
+
+    /** Walk from every frame that changed until none does. */
+    private void runInfer()
+    {
+        noReturn = false;
+        mergeInto(0, 0);                                 // the entry frame, from seedEntry
+        int f = 0;
+        int clean = 0;                                   // frames in a row found unchanged
+        while (clean < nFrames)
+        {
+            if (!frDirty[f])
+            {
+                clean += 1;
+                f = f + 1 == nFrames ? 0 : f + 1;
+                continue;
+            }
+            clean = 0;
+            frDirty[f] = false;
+            statBlocks += 1;
+            loadFrame(f);
+            int pc = frPc[f];
+            for (;;)
+            {
+                if (exCount != 0)
+                {
+                    mergeHandlers(pc);
+                }
+                initKind = 0;
+                boolean jumped = errCode == OK && step(pc);
+                statInsns += 1;
+                if (errCode == OK && initKind != 0 && exCount != 0)
+                {
+                    // A constructor call can throw after it has initialized the object, so a handler sees the
+                    // frame after it as well; one reached out of this()/super() must not return normally.
+                    boolean was = noReturn;
+                    if (initKind == 2)
+                    {
+                        noReturn = true;
+                    }
+                    mergeHandlers(pc);
+                    noReturn = was;
+                }
+                if (errCode != OK)
+                {
+                    errPc = pc;
+                    return;
+                }
+                pc += insnLen(pc);
+                if (jumped)
+                {
+                    break;
+                }
+                if (pc >= codeLen)
+                {
+                    errPc = codeLen;
+                    fail(E_FALL_OFF_END);
+                    return;
+                }
+                if ((mark[pc] & MARK_LEADER) != 0)
+                {
+                    mergeInto(frameAt(pc), 0);
+                    if (errCode != OK)
+                    {
+                        errPc = pc;
+                        return;
+                    }
+                    break;
+                }
+            }
+            f = f + 1 == nFrames ? 0 : f + 1;
+        }
+    }
+
+    /** The type two different types merge to; {@link #T_TOP} when they have nothing in common. */
+    private int join(int a, int b)
+    {
+        if (a == b)
+        {
+            return a;
+        }
+        if ((a < T_OBJ && a != T_NULL) || (b < T_OBJ && b != T_NULL))
+        {
+            return T_TOP;                                // a primitive or an uninitialized object: itself only
+        }
+        if (a == T_NULL)
+        {
+            return b;
+        }
+        if (b == T_NULL)
+        {
+            return a;
+        }
+        if (a == T_OBJ + N_OBJECT || b == T_OBJ + N_OBJECT)
+        {
+            return T_OBJ + N_OBJECT;
+        }
+        int slot = (a * 31 + b) & 63;
+        if (joinA[slot] == a && joinB[slot] == b)
+        {
+            return joinAns[slot];
+        }
+        int m = merge(a, b, false);
+        if (errCode == OK)
+        {
+            joinA[slot] = a;
+            joinB[slot] = b;
+            joinAns[slot] = m;
+        }
+        return m;
+    }
+
+    private int dimsOf(int t)
+    {
+        int k = t - T_OBJ;
+        int d = 0;
+        while (d < nmLen[k] && pool[nmOff[k] + d] == '[')
+        {
+            d += 1;
+        }
+        return d;
+    }
+
+    /** The element class of {@code t}, which has {@code dims} array dimensions; Object when the elements are
+     *  primitive (the caller then counts one dimension fewer). */
+    private int strippedBase(int t, int dims)
+    {
+        int k = t - T_OBJ;
+        int off = nmOff[k];
+        int len = nmLen[k];
+        if (dims == 0)
+        {
+            return t;
+        }
+        if (pool[off + dims] == 'L')
+        {
+            return T_OBJ + internPool(off + dims + 1, len - dims - 2);
+        }
+        return T_OBJ + N_OBJECT;
+    }
+
+    private int arrayOfDims(int base, int dims)
+    {
+        int t = base;
+        for (int d = 0; d < dims && errCode == OK; d++)
+        {
+            t = arrayOf(t);
+        }
+        return t;
+    }
+
+    /**
+     * What two different reference types (objects, arrays; not null) merge to, by the rules of HotSpot's old
+     * verifier: the nearest common superclass, an interface counting as Object, an array of primitives as an
+     * Object of one dimension fewer. With {@code assign}, the question is instead whether {@code value} may be
+     * used where {@code target} is wanted: the answer is {@code target} exactly when it may. {@link #T_TOP}
+     * with an error set when a class cannot be found.
+     */
+    private int merge(int value, int target, boolean assign)
+    {
+        if (value == target)
+        {
+            return value;
+        }
+        int object = T_OBJ + N_OBJECT;
+        if (target == object)
+        {
+            return target;
+        }
+        if (value == object)
+        {
+            if (assign && !isArray(target))
+            {
+                int it = isInterfaceType(target);
+                if (it < 0)
+                {
+                    errA = target;
+                    fail(E_MISSING_CLASS);
+                    return T_TOP;
+                }
+                if (it == 1)
+                {
+                    return target;
+                }
+            }
+            return value;
+        }
+        if (isArray(value) || isArray(target))
+        {
+            return mergeArrays(value, target, assign);
+        }
+        return mergeClasses(value, target, assign);
+    }
+
+    private int mergeArrays(int value, int target, boolean assign)
+    {
+        int cloneable = T_OBJ + N_CLONEABLE;
+        int serializable = T_OBJ + N_SERIALIZABLE;
+        if (target == cloneable || target == serializable)
+        {
+            return target;
+        }
+        if (value == cloneable || value == serializable)
+        {
+            return value;
+        }
+        int dv = dimsOf(value);
+        int dt = dimsOf(target);
+        int baseV = strippedBase(value, dv);
+        int baseT = strippedBase(target, dt);
+        if (dv > 0 && pool[nmOff[value - T_OBJ] + dv] != 'L')
+        {
+            dv -= 1;                                     // an array of primitives: Object, one dimension fewer
+        }
+        if (dt > 0 && pool[nmOff[target - T_OBJ] + dt] != 'L')
+        {
+            dt -= 1;
+        }
+        if (dv == dt)
+        {
+            int m = merge(baseV, baseT, assign);
+            if (errCode != OK)
+            {
+                return T_TOP;
+            }
+            return arrayOfDims(m, dv);
+        }
+        int small = dv < dt ? baseV : baseT;
+        int dims = dv < dt ? dv : dt;
+        if (small == cloneable || small == serializable)
+        {
+            return arrayOfDims(small, dims);
+        }
+        return arrayOfDims(T_OBJ + N_OBJECT, dims);
+    }
+
+    /** The superclass of a class type; 0 for Object's, -1 with an error set when the class cannot be found. */
+    private int superOf(int t)
+    {
+        if (t == thisType)
+        {
+            return superType;
+        }
+        int k = t - T_OBJ;
+        int n = hier.superName(pool, nmOff[k], nmLen[k], tmp);
+        if (n < -1)
+        {
+            tmp = new byte[-n - 2 + 64];
+            n = hier.superName(pool, nmOff[k], nmLen[k], tmp);
+        }
+        if (n < 0)
+        {
+            errA = t;
+            fail(E_MISSING_CLASS);
+            return -1;
+        }
+        if (n == 0)
+        {
+            return 0;
+        }
+        byte[] name = tmp;                               // intern may replace tmp, never while reading its input
+        return T_OBJ + intern(name, 0, n);
+    }
+
+    /** Two different classes, neither Object nor an array. */
+    private int mergeClasses(int value, int target, boolean assign)
+    {
+        int it = isInterfaceType(target);
+        if (it < 0)
+        {
+            errA = target;
+            fail(E_MISSING_CLASS);
+            return T_TOP;
+        }
+        if (it == 1)
+        {
+            return assign ? target : T_OBJ + N_OBJECT;
+        }
+        int iv = isInterfaceType(value);
+        if (iv < 0)
+        {
+            errA = value;
+            fail(E_MISSING_CLASS);
+            return T_TOP;
+        }
+        if (iv == 1)
+        {
+            return T_OBJ + N_OBJECT;
+        }
+        // value's superclass chain, value first.
+        int n = 0;
+        int t = value;
+        while (t > 0)
+        {
+            if (n == chain.length)
+            {
+                int[] g = new int[n * 2];
+                copyInts(chain, g, n);
+                chain = g;
+            }
+            chain[n] = t;
+            n += 1;
+            if (n > 4096)
+            {
+                errA = value;
+                fail(E_MISSING_CLASS);                   // a superclass chain that never ends
+                return T_TOP;
+            }
+            if (assign && t == target)
+            {
+                return target;
+            }
+            t = superOf(t);
+        }
+        if (t < 0)
+        {
+            return T_TOP;
+        }
+        if (assign)
+        {
+            return T_OBJ + N_OBJECT;
+        }
+        t = target;
+        int steps = 0;
+        while (t > 0)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (chain[i] == t)
+                {
+                    return t;
+                }
+            }
+            steps += 1;
+            if (steps > 4096)
+            {
+                errA = target;
+                fail(E_MISSING_CLASS);
+                return T_TOP;
+            }
+            t = superOf(t);
+        }
+        if (t < 0)
+        {
+            return T_TOP;
+        }
+        return T_OBJ + N_OBJECT;
     }
 
     // ----- the exception table -----
@@ -1471,7 +2196,7 @@ public final class BytecodeVerifier
                 return false;
             }
             int f = frameAt(handler);
-            if (f < 0 || frStkN[f] != 1)
+            if (f < 0 || (!infer && frStkN[f] != 1))
             {
                 errPc = handler;
                 fail(E_HANDLER);
@@ -1482,7 +2207,8 @@ public final class BytecodeVerifier
             {
                 return false;
             }
-            if (!isAssignable(caught, T_OBJ + N_THROWABLE) || !isAssignable(caught, fd[frBase[f] + frLocN[f]]))
+            if (!isAssignable(caught, T_OBJ + N_THROWABLE)
+                    || (!infer && !isAssignable(caught, fd[frBase[f] + frLocN[f]])))
             {
                 errPc = handler;
                 fail(E_HANDLER);
@@ -1514,6 +2240,10 @@ public final class BytecodeVerifier
 
     private void push(int t)
     {
+        if (dry)
+        {
+            return;
+        }
         if (sp >= maxStack)
         {
             fail(E_STACK_OVERFLOW);
@@ -1538,6 +2268,10 @@ public final class BytecodeVerifier
 
     private int pop()
     {
+        if (dry)
+        {
+            return T_TOP;
+        }
         if (sp == 0)
         {
             fail(E_STACK_UNDERFLOW);
@@ -1749,6 +2483,10 @@ public final class BytecodeVerifier
         if (o == 0)
         {
             return false;
+        }
+        if (dry && ((o >= 46 && o <= 53) || (o >= 79 && o <= 131) || (o >= 133 && o <= 152)))
+        {
+            return false;                                // array, stack and arithmetic instructions: types only
         }
         if (o <= 20)
         {
@@ -2365,7 +3103,7 @@ public final class BytecodeVerifier
                 fail(E_RETURN);
                 return;
             }
-            if (thisUninit)
+            if (thisUninit || noReturn)
             {
                 fail(E_UNINIT_RETURN);
             }
@@ -2554,6 +3292,7 @@ public final class BytecodeVerifier
             }
             made = thisType;
             thisUninit = false;
+            initKind = 2;
         }
         else if (obj < 0)
         {
@@ -2564,6 +3303,7 @@ public final class BytecodeVerifier
                 fail(E_INIT);
                 return;
             }
+            initKind = 1;
         }
         else
         {

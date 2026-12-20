@@ -45,4 +45,9 @@ public interface VerifyHierarchy
     /** 1 when the class {@code sub} is {@code sup} or has it among its superclasses, 0 when it does not, -1 when a
      *  class on {@code sub}'s superclass chain cannot be found. Interfaces are not followed. */
     int isSubclass(byte[] sub, int subOff, int subLen, byte[] sup, int supOff, int supLen);
+
+    /** Copy the name of the named class's superclass into {@code dst} and answer its length; 0 when it has none
+     *  ({@code java/lang/Object}), -1 when the class cannot be found, and {@code -2 - length} when {@code dst}
+     *  is too short for it. */
+    int superName(byte[] name, int off, int len, byte[] dst);
 }

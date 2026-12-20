@@ -4,6 +4,54 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **BYTECODE VERIFIER, INCREMENT 2: TYPE INFERENCE FOR CLASSES OLDER THAN VERSION 50 (2026-12-20).**
+  - **Before.** A class of version 49 or lower was accepted unverified (623 of the 1,969 classes in `junit.jar`),
+    so a forged class got in by declaring version 49.
+  - **Change.** `classfile/BytecodeVerifier` has an inference mode, JVMS 4.10.2, what HotSpot's old verifier does
+    below version 50. The per-instruction checks are the type checker's own; what differs is where frames come
+    from. A frame is kept at each branch target, switch target and handler; a branch merges the current frame
+    into its target's, and the method is walked again from every frame a merge changed until none changes. The
+    merge and the assignability rule follow the old verifier: nearest common superclass, an interface as `Object`,
+    an array of primitives as an `Object` of one dimension fewer. Before the walk every instruction is stepped once
+    with types ignored, so a bad branch target, constant-pool entry or local index is refused in unreached code
+    too. A version 50 class the type checker refuses is verified again by inference, as HotSpot fails over --
+    except when its StackMapTable cannot be read at all, which HotSpot answers with `ClassFormatError`; the
+    table decoder now keeps HotSpot's order of checks so both agree on which fault comes first. The Code
+    attribute's own attributes must now end where the Code attribute ends. `VerifyHierarchy` gained `superName`.
+  - **MEASURED, host (`make test` runs the java.base pass and 20,000 mutants at each of versions 49 and 50):**
+    - No false refusal: with inference forced on every class, every method of every module of the seed JDK 26
+      verifies (java.base 61,929 methods, 0.3 s), and all of `out/` and `junit.jar` but two methods that name
+      Kotlin classes the jar does not carry. `junit.jar` as it is: 623 classes verified by inference, 1 method
+      refused (`KotlinFunctionUtils.invokeKotlinFunction`, "missing class", as before). No old class in it uses
+      `jsr`.
+    - Verdicts against HotSpot 26 on single-byte mutants (linked in a fresh loader, never initialized): 18
+      classes of `out/` marked version 49, 20,000 mutants each, and the same marked version 50 with the
+      StackMapTable mutated too: 720,000 mutants, none accepted here and refused by HotSpot; 8 refused here and
+      accepted by HotSpot, each a branch turned into `jsr`. Six real version 49 classes of `junit.jar` (picocli,
+      `ParentRunner`), 12,000 each: 72,000, one difference, a `jsr`. The other 41 classes of the 59-class list
+      could not be marked old (HotSpot refuses their constant pools at version 49).
+    - What the comparison found on the way, each fixed: a handler that ordinary flow also reaches with an empty
+      stack was accepted; faults in unreached code were accepted; `int[]` as an interface method's receiver was
+      refused; a version 50 table with a readable-but-wrong frame did not fail over while HotSpot's did.
+  - **MEASURED, virt (HVF, opt tier):** `VerifyProbe` has six new lines and passes: a version 49 class runs, the
+    two forgeries marked version 49 get `VerifyError`, a version 49 class whose paths leave different classes in
+    one local runs (common superclass found among run-time classes and among the image's), a version 50 class
+    with its frames dropped runs and the same class at the current version is refused. 28 of 28 targeted probes
+    pass; with `verifylog=1` those boots verified 577 classes by inference (10,400 methods, 230 ms in all, 22 us
+    a method) and 172 by the type checker (7 ms), refusing only the probe's seven.
+  - **MEASURED, Pi (trial boot `e3d274d707d222ae`, `verifylog=1`, not committed to the card):** a version 49
+    class uploaded to `/run` ran (`verify: ok (inferred)`, 135 us); the same with `aload_0` made `iload_0`
+    answered `not run: java.lang.VerifyError: ForgedRe2.name(Ljava/lang/Object;)Ljava/lang/String; at pc 0:
+    verifier error 11`; two suite runs after it 14 of 14; 84 classes verified in 13.8 ms.
+  - **`make test`** rc 0, 0 mismatches. Full probe regression on QEMU virt, opt tier
+    (`java scripts/Regress.java --board virt --opt all -j 4`): 239 of 239. Four probes differed in a batch and
+    were identical alone (JarVerifyProbe, PretenureProbe, IfaceTypeTestProbe, StaleBlockedProbe), all four among
+    the 15 that did so on main `fe35a4a`.
+  - **Not done.** `jsr`/`ret`: a method using one is refused, where HotSpot verifies it (neither compiler
+    compiles subroutines). Inference keeps at most 4M frame slots per method and has no time bound. Still open
+    from increment 1: the protected-member rule, final class and method rules, the error arriving at first
+    compile rather than at link, the counters on no stats page.
+
 - **BYTECODE VERIFIER, INCREMENT 1: THE STACKMAPTABLE TYPE CHECKER, ON FOR CLASSES LOADED AT RUN TIME (2026-12-19).**
   - **Before.** Loaded classes were compiled unverified. MEASURED with the new `VerifyProbe` under `verify=0`: a
     class whose `name(Object)` does `iload_0; invokevirtual Object.toString` -- an int passed as an object -- was
