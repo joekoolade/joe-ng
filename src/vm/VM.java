@@ -2986,6 +2986,22 @@ public final class VM
      *  emits (two passes) instead of compiling once. */
     private static void armLazyLog(Address conf, int flen)
     {
+        DataReference vf = Heap.allocData(16);
+        int vfn = manifestValue(conf, flen, Magic.bytes("verify"), vf.toAddress(), 8);
+        if (vfn == 1 && vf.loadUnsignedByte() == 0x30)
+        {
+            ClassVerify.mode = ClassVerify.MODE_OFF;       // verify=0: no bytecode verification
+            Uart.write(Magic.bytes("verify: off\n"));
+        }
+        else if (vfn == 3 && vf.loadUnsignedByte() == 0x61)
+        {
+            ClassVerify.mode = ClassVerify.MODE_ALL;       // verify=all: the image's own class directory too
+            Uart.write(Magic.bytes("verify: all classes\n"));
+        }
+        if (manifestValue(conf, flen, Magic.bytes("verifylog"), vf.toAddress(), 8) == 1 && vf.loadUnsignedByte() == 0x31)
+        {
+            ClassVerify.log = true;                        // verifylog=1: one line per class verified
+        }
         DataReference w = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("jit1"), w.toAddress(), 8) > 0 && w.loadUnsignedByte() == 0x30)
         {

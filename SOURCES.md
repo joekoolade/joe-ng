@@ -139,3 +139,9 @@ logs what informed each piece so encodings and boot facts are auditable.
 - **jzlib** (a pure-Java zlib) — *pointer only, no code read or ported.* joe-ng's
   rule is that every line is ours (CLAUDE.md), so `zip/Inflate` is written from
   RFC 1951; jzlib is noted here as a cross-check should a stream ever disagree.
+- **JVMS (Java SE 26) 4.10.1 "Verification by Type Checking" and 4.7.4 "The StackMapTable Attribute"** -- the
+  rules `classfile/BytecodeVerifier` implements, instruction by instruction. **HotSpot's split verifier
+  (`ClassVerifier`)** -- *concept and oracle only, no code read or ported:* where the spec and HotSpot's known
+  behaviour differ (an interface target is checked like `Object`; boot-class-path classes are trusted) the
+  verifier follows HotSpot, and `test/classfile/VerifyCorpus` compares verdicts with the seed JVM's own verifier
+  on mutated classes.

@@ -188,6 +188,7 @@ ClinitFailProbe solo
 NetWwwProbe
 NetTcpProbe              net              # real TCP over virtio-net to the harness's NetTcpServer: 600 KB down, 400 KB up, 8 in a row, 2 at once (virt only)
 AbsentSuperProbe
+VerifyProbe              solo             # the bytecode verifier refuses four unsound classes and still runs sound ones; alone so a refusal's effect on the loader is its own
 SecurityStockProbe
 LazyVarHandleProbe
 JarVerifyProbe
