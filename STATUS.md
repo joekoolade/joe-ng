@@ -4,6 +4,28 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **BYTECODE VERIFIER: A BOUND ON INFERENCE TIME (2026-12-20, branch `verify-time-bound`).**
+  - **Before.** Inference walks a method again from every frame that changed, and nothing limited how often. A
+    63,837-byte version 49 class built for it (`classfile.VerifySlow --write`: one loop over 5,000 locals, each
+    walk widening one more) cost 50,040,007 instruction steps: 701 ms on the host, and on the Pi (main `b4abf10`,
+    build `b42dcdedfb0655f9`) the upload to `/run` answered after 13.97 s, against 0.02 s for the same shape with
+    60 locals. That build has no verify log, so the 14 s being verification is INFERRED from that difference.
+    HotSpot 26 has no bound either and is slower on the shape: 64 s with `-Xverify:all` for the 2,000-local class.
+  - **Change.** `BytecodeVerifier` counts the walks from each frame and refuses the method past
+    `MAX_INFER_PASSES` = 64 (`E_TOO_SLOW`, 30), so inference costs at most 64 passes over a method. MEASURED, the
+    most walks from one frame that any real method needs (`VerifyCorpus --infer`, new line "most walks from one
+    frame"): 3, over every module of JDK 26 and this build's `out`; 2 in `junit.jar`.
+  - **MEASURED.** Host: the 5,000-local class is refused after 650,256 steps (30 ms); 62 locals (63 walks)
+    verifies, 66 locals is refused (`classfile.VerifySlow`, now in `make test`). `make test` rc 0, 0 mismatches,
+    mutation lines unchanged (1,225/18,775/0/0; version 49 2,379/17,621/0/0; version 50 4,983/15,017/0/0). Virt:
+    VerifyProbe and JarVerifyProbe pass. Pi, trial build `8bf4d14042419847` with `verifylog=1`: the 5,000-local
+    upload answered `VerifyError ... at pc 24490: verifier error 30` in 0.32 s (capture: `verify: REFUSED
+    Slow5000 methods 1 us 185903 error 30`); the 60-local class ran (`us 1453`); the sound version 49
+    `ForgedRef` still ran. Full regression and the suite not run on this change.
+  - **Not done.** A method HotSpot would accept after more than 64 walks of one frame is refused here; none was
+    found in any corpus. The bound is on walks, so the cost of one pass (code length times handlers covering each
+    instruction) is what a crafted class can still spend, 64 times over.
+
 - **BYTECODE VERIFIER, INCREMENT 2: TYPE INFERENCE FOR CLASSES OLDER THAN VERSION 50 (2026-12-20).**
   - **Before.** A class of version 49 or lower was accepted unverified (623 of the 1,969 classes in `junit.jar`),
     so a forged class got in by declaring version 49.

@@ -58,7 +58,7 @@ public final class VerifyCorpus
         "constant-pool index", "stack overflow", "stack underflow", "bad type", "local index", "branch target",
         "frame mismatch", "falls off end", "no frame after goto", "bad frame", "handler", "return",
         "init", "descriptor", "missing class", "switch", "uninit return", "args/locals", "invoke", "newarray",
-        "frame order", "too large to infer",
+        "frame order", "too large to infer", "too slow to infer",
     };
 
     /** Class bytes by internal name, from the jrt image and any directories given. */
@@ -294,6 +294,8 @@ public final class VerifyCorpus
         long nOld = 0;
         long nMethods = 0;
         long nInsns = 0;
+        long maxPasses = 0;
+        String maxPassesIn = "";
         int bad = 0;
         Map<String, Integer> byReason = new TreeMap<>();
         long t0 = System.nanoTime();
@@ -311,6 +313,11 @@ public final class VerifyCorpus
             nClasses += 1;
             nMethods += v.statMethods;
             nInsns += v.statInsns;
+            if (v.statMaxPasses > maxPasses)
+            {
+                maxPasses = v.statMaxPasses;
+                maxPassesIn = root.relativize(p).toString();
+            }
             if (v.inferred)
             {
                 nOld += 1;
@@ -330,6 +337,10 @@ public final class VerifyCorpus
         System.out.println("verify corpus " + root + ": " + nClasses + " classes, " + nMethods + " methods, "
                 + nInsns + " instructions, " + nOld + " verified by inference, " + bad
                 + " rejected " + byReason + ", " + ms + " ms");
+        if (maxPasses != 0)
+        {
+            System.out.println("  most walks from one frame: " + maxPasses + " (" + maxPassesIn + ")");
+        }
         return bad;
     }
 

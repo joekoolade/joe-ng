@@ -40,7 +40,9 @@ package classfile;
  * rather than verified, in an old class too -- the compilers do not compile subroutines either; the
  * protected-member access rule of 4.10.1.8; the class-level rules that a final class is not extended and a
  * final method is not overridden. Inference keeps one frame per branch target, and refuses a method whose
- * frames would need more than {@link #MAX_INFER_SLOTS} slots ({@link #E_TOO_LARGE}).
+ * frames would need more than {@link #MAX_INFER_SLOTS} slots ({@link #E_TOO_LARGE}). It also refuses a method
+ * in which one frame has to be walked from more than {@link #MAX_INFER_PASSES} times ({@link #E_TOO_SLOW}),
+ * which HotSpot does not: its old verifier walks such a method to the end, however long that takes.
  */
 public final class BytecodeVerifier
 {
@@ -74,9 +76,16 @@ public final class BytecodeVerifier
     public static final int E_NEWARRAY = 27;
     public static final int E_FRAME_ORDER = 28;       // a declared frame that is not at an instruction
     public static final int E_TOO_LARGE = 29;         // inference: more frame slots than MAX_INFER_SLOTS
+    public static final int E_TOO_SLOW = 30;          // inference: a frame walked more than MAX_INFER_PASSES times
 
     /** The most slots (locals plus stack, summed over every branch target) inference will keep for one method. */
     public static final int MAX_INFER_SLOTS = 1 << 22;
+    /**
+     * Inference may walk from one frame this many times ({@link #E_TOO_SLOW} past it), which bounds its work
+     * to that many passes over the method. Measured 2026-12-20, {@link #statMaxPasses}: no method of JDK 26,
+     * of this build or of junit.jar needs more than 3.
+     */
+    public static final int MAX_INFER_PASSES = 64;
 
     public static final int T_TOP = 0;
     public static final int T_INT = 1;
@@ -124,6 +133,8 @@ public final class BytecodeVerifier
     /** Methods verified by inference, and the blocks walked for them (each walk from a frame that changed). */
     public long statInferred;
     public long statBlocks;
+    /** The most times inference walked from one frame. */
+    public long statMaxPasses;
     /** True when {@link #verifyClass} verified the class by inference. */
     public boolean inferred;
     /** Verify by inference whatever the version: for tests, which can then run it over any class. */
@@ -182,6 +193,7 @@ public final class BytecodeVerifier
     private boolean[] frSet;
     private boolean[] frDirty;
     private boolean[] frNoRet;
+    private int[] frWalks;                               // times inference walked from the frame
     private int initKind;                             // set by initialize(): 1 a new object, 2 this
     private int[] chain;
     private final int[] joinA;
@@ -231,6 +243,7 @@ public final class BytecodeVerifier
         frSet = new boolean[16];
         frDirty = new boolean[16];
         frNoRet = new boolean[16];
+        frWalks = new int[16];
         argT = new int[256];
         mark = new byte[256];
         loc = new int[16];
@@ -1689,6 +1702,7 @@ public final class BytecodeVerifier
             frSet = new boolean[n];
             frDirty = new boolean[n];
             frNoRet = new boolean[n];
+            frWalks = new int[n];
         }
         if (fd.length < n * width)
         {
@@ -1708,6 +1722,7 @@ public final class BytecodeVerifier
                 frSet[f] = false;
                 frDirty[f] = false;
                 frNoRet[f] = false;
+                frWalks[f] = 0;
                 f += 1;
             }
         }
@@ -1848,6 +1863,17 @@ public final class BytecodeVerifier
             clean = 0;
             frDirty[f] = false;
             statBlocks += 1;
+            frWalks[f] += 1;
+            if (frWalks[f] > statMaxPasses)
+            {
+                statMaxPasses = frWalks[f];
+            }
+            if (frWalks[f] > MAX_INFER_PASSES)
+            {
+                errPc = frPc[f];
+                fail(E_TOO_SLOW);
+                return;
+            }
             loadFrame(f);
             int pc = frPc[f];
             for (;;)

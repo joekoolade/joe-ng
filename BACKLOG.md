@@ -343,8 +343,10 @@ Constraints that hold across all phases:
   - **`jsr`/`ret` are refused, not verified.** HotSpot's old verifier accepts sound subroutines; here a method that
     uses one gets `VerifyError`, and neither compiler compiles them anyway. None of the 623 old classes in
     `junit.jar` uses one. Verifying them and compiling them belong together.
-  - **Inference has no time bound.** Memory is capped (`MAX_INFER_SLOTS`), but a crafted method can make the
-    fixpoint take long, under the loader lock. HotSpot has the same exposure. Not measured.
+  - **Inference time is bounded (2026-12-20, `MAX_INFER_PASSES` = 64 walks from one frame; real classes need
+    3).** A crafted 64 KB class went from 13.97 s to a refusal in 0.32 s on the Pi. Still open: the cost of ONE
+    pass is unbounded beyond the class-file limits (code length times the handlers covering each instruction),
+    in the type checker too; not measured.
   - **The protected-member check (4.10.1.8)** on getfield/putfield/invokevirtual/invokespecial.
   - **Final classes and final methods** (4.10: a final class is not extended, a final method not overridden),
     and whether the linker checks member access at all -- not looked at.
