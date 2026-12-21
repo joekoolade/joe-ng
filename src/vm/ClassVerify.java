@@ -29,7 +29,9 @@ import magic.Magic;
  *
  * <p>How: a class of version 50 or later by the type checker over its {@code StackMapTable}; an older class,
  * which has none, by type inference (and a version 50 class again by inference when the type checker refuses
- * it), as HotSpot does. See {@link BytecodeVerifier}.
+ * it), as HotSpot does. See {@link BytecodeVerifier}. Two rules HotSpot's class parser applies to every class
+ * are applied here, to the classes this verifies only: a final class is not extended and a final method is not
+ * overridden ({@code IncompatibleClassChangeError}).
  *
  * <p>Where: {@link #check} runs at each of the loader's compile entries, just after the class's context is
  * restored and before any compile state is set, under the loader lock. A failure throws {@code VerifyError}
@@ -84,6 +86,7 @@ final class ClassVerify implements VerifyHierarchy
             }
             return;
         }
+        lastLen = -1;                                    // nothing is remembered from one class to the next
         long t0 = Magic.readCNTPCT_EL0();
         BytecodeVerifier bv = new BytecodeVerifier(v.bytes, v.cp, v.cpTag, v.cpCount, v.afterCp, INSTANCE);
         int r = bv.verifyClass();
@@ -118,9 +121,12 @@ final class ClassVerify implements VerifyHierarchy
                 VM.printDec(bv.errA);
                 Uart.write(Magic.bytes(" b "));
                 VM.printDec(bv.errB);
-                Uart.write(Magic.bytes(" in "));
-                Loader.printNameAt(v.base.toAddress(), v.cp[ClassBytes.u2(v.base.plus(bv.errMethod + 2))]);
-                Loader.printNameAt(v.base.toAddress(), v.cp[ClassBytes.u2(v.base.plus(bv.errMethod + 4))]);
+                if (bv.errMethod != 0)                   // 0: an error of the class, not of one method
+                {
+                    Uart.write(Magic.bytes(" in "));
+                    Loader.printNameAt(v.base.toAddress(), v.cp[ClassBytes.u2(v.base.plus(bv.errMethod + 2))]);
+                    Loader.printNameAt(v.base.toAddress(), v.cp[ClassBytes.u2(v.base.plus(bv.errMethod + 4))]);
+                }
             }
             Uart.putc(0x0A);
         }
@@ -136,11 +142,25 @@ final class ClassVerify implements VerifyHierarchy
         throw refused(v, bv, r);
     }
 
-    /** {@code VerifyError("a.b.C.method(desc) at pc N: verifier error K")}. */
+    /**
+     * {@code VerifyError("a.b.C.method(desc) at pc N: verifier error K")}. A final class extended or a final
+     * method overridden is an {@code IncompatibleClassChangeError}, as HotSpot throws for them; the first has
+     * no method to name.
+     */
     private static Error refused(ClassFileView v, BytecodeVerifier bv, int r)
     {
         Address base = v.base.toAddress();
         Address nameU = base.plus(v.thisNameOff);
+        boolean icce = r == BytecodeVerifier.E_FINAL_CLASS || r == BytecodeVerifier.E_FINAL_METHOD;
+        if (bv.errMethod == 0)
+        {
+            byte[] w = Magic.bytes(": verifier error ");
+            byte[] m = new byte[ClassBytes.u2(nameU) + w.length + 11];
+            int q = Loader.putDotted(m, 0, nameU);
+            q = RuntimeEntrypoints.putAsciiAt(m, q, w);
+            q = putDec(m, q, r);
+            return thrown(icce, m, q);
+        }
         Address mNameU = base.plus(v.cp[ClassBytes.u2(base.plus(bv.errMethod + 2))]);
         Address mDescU = base.plus(v.cp[ClassBytes.u2(base.plus(bv.errMethod + 4))]);
         byte[] at = Magic.bytes(" at pc ");
@@ -155,12 +175,22 @@ final class ClassVerify implements VerifyHierarchy
         p = putDec(msg, p, bv.errPc);
         p = RuntimeEntrypoints.putAsciiAt(msg, p, why);
         p = putDec(msg, p, r);
+        return thrown(icce, msg, p);
+    }
+
+    private static Error thrown(boolean icce, byte[] msg, int p)
+    {
         byte[] cut = new byte[p];
         int i = 0;
         while (i < p)
         {
             cut[i] = msg[i];
             i += 1;
+        }
+        if (icce)
+        {
+            return (Error) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(
+                    Magic.bytes("java/lang/IncompatibleClassChangeError"), cut));
         }
         return (Error) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(Magic.bytes("java/lang/VerifyError"), cut));
     }
@@ -344,6 +374,173 @@ final class ClassVerify implements VerifyHierarchy
             i += 1;
         }
         return n;
+    }
+
+    public int classFlags(byte[] name, int off, int len)
+    {
+        Address blob = blobOf(name, off, len);
+        if (blob.isZero())
+        {
+            return -1;
+        }
+        return ClassBytes.u2(blob.plus((long) lastAfter));
+    }
+
+    public int memberFlags(byte[] cls, int clsOff, int clsLen, byte[] name, int nameOff, int nameLen,
+            byte[] desc, int descOff, int descLen, boolean method)
+    {
+        Address blob = blobOf(cls, clsOff, clsLen);
+        if (blob.isZero())
+        {
+            return -2;
+        }
+        Address p = blob.plus(lastAfter + 6L);           // access_flags, this_class, super_class
+        p = p.plus(2L + ClassBytes.u2(p) * 2L);          // interfaces
+        if (method)
+        {
+            p = skipMembers(p);
+        }
+        int n = ClassBytes.u2(p);
+        p = p.plus(2L);
+        int i = 0;
+        while (i < n)
+        {
+            if (utf8Is(utf8At(blob, ClassBytes.u2(p.plus(2L))), name, nameOff, nameLen)
+                    && utf8Is(utf8At(blob, ClassBytes.u2(p.plus(4L))), desc, descOff, descLen))
+            {
+                return ClassBytes.u2(p);
+            }
+            p = skipAttributes(p.plus(6L));
+            i += 1;
+        }
+        return -1;
+    }
+
+    // The class the last question was about. The final-method rule asks about one superclass once for each
+    // method of the class under verification, and finding a class by name costs a raw block and two scans.
+    private static byte[] lastName = new byte[64];
+    private static int lastLen = -1;
+    private static Address lastBlob;
+    private static int[] lastCp;                         // its constant-pool offsets when the loader has parsed it
+    private static int lastAfter;                        // offset of its access_flags
+
+    /** The classfile of the named class, with {@link #lastCp} and {@link #lastAfter} set for it; zero when it
+     *  cannot be found. */
+    private static Address blobOf(byte[] name, int off, int len)
+    {
+        if (len == lastLen)
+        {
+            int k = 0;
+            while (k < len && lastName[k] == name[off + k])
+            {
+                k += 1;
+            }
+            if (k == len)
+            {
+                return lastBlob;
+            }
+        }
+        DataReference u = nameBlock(name, off, len);
+        int reg = ClassRegistry.classRegByNameAt(u.toAddress(), NAME_AT);
+        Address blob;
+        if (reg >= 0)
+        {
+            blob = ClassRegistry.clTab[reg].base.toAddress();
+        }
+        else
+        {
+            blob = VM.dirBytes(u.toAddress().plus(NAME_AT + 2L), len);
+        }
+        if (blob.isZero())
+        {
+            return blob;
+        }
+        int n = Loader.pcN;
+        int ci = 0;
+        while (ci < n && Loader.pcBase.get(ci).NE(blob))
+        {
+            ci += 1;
+        }
+        if (ci < n)
+        {
+            Magic.dsb();                                 // the count was read before the entry (parseConstPool)
+            ClassFileView v = Loader.pcTab[ci];
+            lastCp = v.cp;
+            lastAfter = v.afterCp;
+        }
+        else
+        {
+            lastCp = null;
+            lastAfter = (int) (cpBody(blob, ClassBytes.u2(blob.plus(8L))).toLong() - blob.toLong());
+        }
+        if (lastName.length < len)
+        {
+            lastName = new byte[len * 2];
+        }
+        int i = 0;
+        while (i < len)
+        {
+            lastName[i] = name[off + i];
+            i += 1;
+        }
+        lastLen = len;
+        lastBlob = blob;
+        return blob;
+    }
+
+    private static Address utf8At(Address blob, int idx)
+    {
+        if (lastCp != null)
+        {
+            return blob.plus((long) lastCp[idx]);
+        }
+        return cpBody(blob, idx);
+    }
+
+    private static boolean utf8Is(Address utf8, byte[] b, int off, int len)
+    {
+        if (ClassBytes.u2(utf8) != len)
+        {
+            return false;
+        }
+        int i = 0;
+        while (i < len)
+        {
+            if (ClassBytes.u1(utf8.plus(2L + i)) != (b[off + i] & 0xFF))
+            {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    /** Skip a fields or methods table; {@code p} is at its count. */
+    private static Address skipMembers(Address p)
+    {
+        int n = ClassBytes.u2(p);
+        p = p.plus(2L);
+        int i = 0;
+        while (i < n)
+        {
+            p = skipAttributes(p.plus(6L));
+            i += 1;
+        }
+        return p;
+    }
+
+    /** Skip an attribute table; {@code p} is at its count. */
+    private static Address skipAttributes(Address p)
+    {
+        int n = ClassBytes.u2(p);
+        p = p.plus(2L);
+        int i = 0;
+        while (i < n)
+        {
+            p = p.plus(6L + ClassBytes.u4(p.plus(2L)));
+            i += 1;
+        }
+        return p;
     }
 
     /** Where {@link #nameBlock} puts the name in its block. NOT 0: the registry reads a name offset of 0 as "no

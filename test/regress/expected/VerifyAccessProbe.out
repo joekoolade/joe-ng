@@ -1,0 +1,20 @@
+protected field read in its own package: ok
+protected field read on a superclass object: java.lang.VerifyError
+protected field written on a superclass object: java.lang.VerifyError
+protected method called on a superclass object: java.lang.VerifyError
+protected constructor called for a superclass object: java.lang.VerifyError
+protected field read on its own object: ok
+protected method called on its own object: ok
+clone of an Object: java.lang.VerifyError
+clone of an array: ok
+final class extended: java.lang.IncompatibleClassChangeError
+final method overridden: java.lang.IncompatibleClassChangeError
+package-private final method, another package: ok
+package-private final method, same package: java.lang.IncompatibleClassChangeError
+final method of a grandparent overridden: java.lang.IncompatibleClassChangeError
+Object.getClass overridden: java.lang.IncompatibleClassChangeError
+version 49, protected field read on a superclass object: java.lang.VerifyError
+version 49, protected constructor called for a superclass object: java.lang.VerifyError
+version 49, protected field read on its own object: ok
+version 49, final method overridden: java.lang.IncompatibleClassChangeError
+protected field read on its own object, again: ok

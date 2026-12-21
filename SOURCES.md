@@ -154,3 +154,12 @@ logs what informed each piece so encodings and boot facts are auditable.
   `Object`, an array of primitives as an `Object` of one dimension fewer, `Cloneable`/`Serializable`), that the
   old verifier refuses frame-independent faults in unreached code, and `StackMapReader`'s order of checks (which
   faults are a thrown `ClassFormatError` and which are recorded). The Java here was written from those rules.
+- **JVMS 4.10.1.8 "Type Checking for protected Members"** and the final rules of 4.10 / 5.3.5 -- the verifier's
+  protected check and the two class-level final checks. **OpenJDK 26 `hotspot/share/classfile/verifier.cpp`**
+  (`is_protected_access` and its three callers), **`classFileParser.cpp`** (`check_super_class_access`,
+  `check_final_method_override`) and **`libverify/check_code.c`** (`set_protected`) -- *READ, for behaviour; no
+  code copied.* Taken from reading: where the member is looked for (the named class, then up its superclasses);
+  that the type checker counts the class itself among its superclasses and the old verifier does not; the array
+  `clone()` exemption; that the old verifier refuses a protected superclass constructor on any new object; that a
+  final method is overridden only when the subclass could access it; and that both final rules throw
+  `IncompatibleClassChangeError`, not `VerifyError`. `test/classfile/VerifyAccess` checks each against the seed JVM.
