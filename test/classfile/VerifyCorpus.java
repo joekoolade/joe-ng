@@ -58,7 +58,8 @@ public final class VerifyCorpus
         "constant-pool index", "stack overflow", "stack underflow", "bad type", "local index", "branch target",
         "frame mismatch", "falls off end", "no frame after goto", "bad frame", "handler", "return",
         "init", "descriptor", "missing class", "switch", "uninit return", "args/locals", "invoke", "newarray",
-        "frame order", "too large to infer", "too slow to infer",
+        "frame order", "too large to infer", "too slow to infer", "protected access", "final superclass",
+        "final method overridden",
     };
 
     /** Class bytes by internal name, from the jrt image and any directories given. */
@@ -67,6 +68,8 @@ public final class VerifyCorpus
         final Map<String, Path> where = new HashMap<>();
         final Map<String, String> superOf = new HashMap<>();
         final Map<String, Boolean> iface = new HashMap<>();
+        final Map<String, Integer> flags = new HashMap<>();
+        final Map<String, byte[]> given = new HashMap<>();
         final byte[][] known = new byte[WELL_KNOWN.length][];
 
         Classes()
@@ -100,13 +103,13 @@ public final class VerifyCorpus
                 return true;
             }
             Path p = where.get(name);
-            if (p == null)
+            if (p == null && !given.containsKey(name))
             {
                 return false;
             }
             try
             {
-                byte[] b = Files.readAllBytes(p);
+                byte[] b = p == null ? given.get(name) : Files.readAllBytes(p);
                 int n = ClassReader.cpCount(b);
                 int[] off = new int[n];
                 int[] tag = new int[n];
@@ -114,6 +117,9 @@ public final class VerifyCorpus
                 int so = ClassReader.superClassNameOff(b, off, after);
                 superOf.put(name, so == 0 ? null : utf8(b, so));
                 iface.put(name, ClassReader.isInterface(b, after));
+                flags.put(name, ClassReader.u2(b, after));
+                members(name, b, off, ClassReader.fieldsStart(b, after), "f ");
+                members(name, b, off, ClassReader.methodsStart(b, after), "m ");
                 return true;
             }
             catch (Exception e)
@@ -122,9 +128,41 @@ public final class VerifyCorpus
             }
         }
 
+        void members(String cls, byte[] b, int[] off, int p, String kind)
+        {
+            int n = ClassReader.u2(b, p);
+            p += 2;
+            for (int i = 0; i < n; i++)
+            {
+                String key = kind + cls + " " + utf8(b, off[ClassReader.u2(b, p + 2)]) + " "
+                        + utf8(b, off[ClassReader.u2(b, p + 4)]);
+                flags.putIfAbsent(key, ClassReader.u2(b, p));
+                p = ClassReader.skipAttributes(b, p + 6);
+            }
+        }
+
         public byte[] wellKnown(int which)
         {
             return known[which];
+        }
+
+        public int classFlags(byte[] name, int off, int len)
+        {
+            String n = new String(name, off, len, StandardCharsets.UTF_8);
+            return load(n) ? flags.get(n) : -1;
+        }
+
+        public int memberFlags(byte[] c, int cOff, int cLen, byte[] name, int nameOff, int nameLen,
+                byte[] desc, int descOff, int descLen, boolean method)
+        {
+            String n = new String(c, cOff, cLen, StandardCharsets.UTF_8);
+            if (!load(n))
+            {
+                return -2;
+            }
+            Integer f = flags.get((method ? "m " : "f ") + n + " " + new String(name, nameOff, nameLen,
+                    StandardCharsets.UTF_8) + " " + new String(desc, descOff, descLen, StandardCharsets.UTF_8));
+            return f == null ? -1 : f;
         }
 
         public int isInterface(byte[] name, int off, int len)
@@ -367,6 +405,7 @@ public final class VerifyCorpus
         {
             Class<?> c = new OneClass().define(dotted, b);
             c.getDeclaredConstructors();                 // links the class (so verifies it) without initializing it
+            c.getDeclaredMethods();                      // ... and this links an interface, which that does not
             return true;
         }
         catch (LinkageError e)

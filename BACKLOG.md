@@ -347,9 +347,15 @@ Constraints that hold across all phases:
     3).** A crafted 64 KB class went from 13.97 s to a refusal in 0.32 s on the Pi. Still open: the cost of ONE
     pass is unbounded beyond the class-file limits (code length times the handlers covering each instruction),
     in the type checker too; not measured.
-  - **The protected-member check (4.10.1.8)** on getfield/putfield/invokevirtual/invokespecial.
-  - **Final classes and final methods** (4.10: a final class is not extended, a final method not overridden),
-    and whether the linker checks member access at all -- not looked at.
+  - **The final rules are applied only where the verifier runs (2026-12-20).** HotSpot's class parser applies
+    them to every class; here they are part of `ClassVerify`, so `verify=0` and the image's own classes skip
+    them. The protected check and both final rules are otherwise done (STATUS).
+  - **Not checked: sealed classes** (a class not among its sealed superclass's permitted subclasses), **access
+    to the superclass and superinterfaces** (a package-private superclass in another package), and whether
+    the linker checks member access (private, package-private) at all -- not looked at.
+  - **The protected check does not look in superinterfaces for a field.** HotSpot's field lookup tries a
+    class's superinterfaces before its superclass; here only superclasses are walked. A difference needs an
+    interface constant and a protected superclass field of the same name and type. Not built, not measured.
   - **Where the error surfaces.** At the first compile of a method of the class, not at link.
   - **`ClassVerify.stat*` on a stats page.**
   - **The class parser** accepts malformed line-number and other debug tables that HotSpot answers

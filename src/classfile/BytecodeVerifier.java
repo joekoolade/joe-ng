@@ -36,10 +36,15 @@ package classfile;
  * one dimension fewer, so an {@code int[]} may be the receiver of any interface method. Code no path reaches is not type-checked. A
  * version 50 class that fails the type checker is verified again by inference, as HotSpot does.
  *
+ * <p>The protected check (4.10.1.8): a field read or written, a method called or a constructor run through a
+ * reference to a protected member of a superclass in another package must be on an object of this class. Two
+ * class-level rules that HotSpot's class parser applies are checked first, since nothing else here does: the
+ * superclass is not final ({@link #E_FINAL_CLASS}) and no method overrides a final one
+ * ({@link #E_FINAL_METHOD}); HotSpot throws {@code IncompatibleClassChangeError} for those, not
+ * {@code VerifyError}.
+ *
  * <p>Not checked here (2026-12-20): a method that uses {@code jsr} or {@code ret} is refused ({@link #E_JSR})
- * rather than verified, in an old class too -- the compilers do not compile subroutines either; the
- * protected-member access rule of 4.10.1.8; the class-level rules that a final class is not extended and a
- * final method is not overridden. Inference keeps one frame per branch target, and refuses a method whose
+ * rather than verified, in an old class too -- the compilers do not compile subroutines either. Inference keeps one frame per branch target, and refuses a method whose
  * frames would need more than {@link #MAX_INFER_SLOTS} slots ({@link #E_TOO_LARGE}). It also refuses a method
  * in which one frame has to be walked from more than {@link #MAX_INFER_PASSES} times ({@link #E_TOO_SLOW}),
  * which HotSpot does not: its old verifier walks such a method to the end, however long that takes.
@@ -76,6 +81,10 @@ public final class BytecodeVerifier
     public static final int E_NEWARRAY = 27;
     public static final int E_FRAME_ORDER = 28;       // a declared frame that is not at an instruction
     public static final int E_TOO_LARGE = 29;         // inference: more frame slots than MAX_INFER_SLOTS
+    public static final int E_PROTECTED = 31;         // a protected member of a superclass in another package, used
+                                                      // on an object that is not this class's (errA its type)
+    public static final int E_FINAL_CLASS = 32;       // the superclass is final (errA)
+    public static final int E_FINAL_METHOD = 33;      // errMethod overrides a final method of errA
     public static final int E_TOO_SLOW = 30;          // inference: a frame walked more than MAX_INFER_PASSES times
 
     /** The most slots (locals plus stack, summed over every branch target) inference will keep for one method. */
@@ -102,7 +111,11 @@ public final class BytecodeVerifier
      *  {@code new} at {@code pc} is {@code -(pc + 1)}. */
     public static final int T_OBJ = 16;
 
+    private static final int ACC_PUBLIC = 0x0001;
+    private static final int ACC_PRIVATE = 0x0002;
+    private static final int ACC_PROTECTED = 0x0004;
     private static final int ACC_STATIC = 0x0008;
+    private static final int ACC_FINAL = 0x0010;
     private static final int ACC_NATIVE = 0x0100;
     private static final int ACC_INTERFACE = 0x0200;
     private static final int ACC_ABSTRACT = 0x0400;
@@ -214,6 +227,12 @@ public final class BytecodeVerifier
     private int argN;
     private int descType;
 
+    // The protected check (JVMS 4.10.1.8) and the final rules.
+    private final byte[] protAns;                     // by Fieldref/Methodref index: 0 not asked, 1 no, 2 protected
+    private int[] supers;                             // this class's superclasses, nearest first
+    private int nSupers = -1;                         // -1 until asked
+    private int memberHolder;                         // the class findMember found the member in
+
     public BytecodeVerifier(byte[] cls, int[] cpOff, int[] cpTag, int cpCount, int afterCp, VerifyHierarchy hier)
     {
         this.cls = cls;
@@ -240,6 +259,8 @@ public final class BytecodeVerifier
         joinB = new int[64];
         joinAns = new int[64];
         chain = new int[16];
+        protAns = new byte[cpCount];
+        supers = new int[8];
         frSet = new boolean[16];
         frDirty = new boolean[16];
         frNoRet = new boolean[16];
@@ -292,6 +313,10 @@ public final class BytecodeVerifier
         inferred = infer;
         clearAnswers();
         smFormat = false;
+        if (!checkFinal())
+        {
+            return errCode;
+        }
         if (verifyMethods() != OK && major == 50 && !infer && !smFormat && errCode != E_MISSING_CLASS)
         {
             // A version 50 class may have no usable StackMapTable: HotSpot fails over to inference for it,
@@ -313,6 +338,227 @@ public final class BytecodeVerifier
             joinA[i] = 0;
             joinB[i] = 0;
         }
+        for (int i = 0; i < protAns.length; i++)
+        {
+            protAns[i] = 0;                              // the two verifiers differ on a reference to this class
+        }
+    }
+
+    // ----- the protected check and the final rules -----
+
+    /** This class's superclasses, nearest first; the chain stops at one whose class cannot be found. */
+    private void findSupers()
+    {
+        nSupers = 0;
+        int t = superType;
+        while (t > 0 && nSupers < 4096)
+        {
+            if (nSupers == supers.length)
+            {
+                int[] ns = new int[nSupers * 2];
+                copyInts(supers, ns, nSupers);
+                supers = ns;
+            }
+            supers[nSupers] = t;
+            nSupers += 1;
+            int k = t - T_OBJ;
+            int n = hier.superName(pool, nmOff[k], nmLen[k], tmp);
+            if (n < -1)
+            {
+                tmp = new byte[-n - 2 + 64];
+                n = hier.superName(pool, nmOff[k], nmLen[k], tmp);
+            }
+            if (n <= 0)
+            {
+                return;
+            }
+            byte[] name = tmp;
+            t = T_OBJ + intern(name, 0, n);
+        }
+    }
+
+    private boolean samePackage(int a, int b)
+    {
+        int ao = nmOff[a - T_OBJ];
+        int bo = nmOff[b - T_OBJ];
+        int al = nmLen[a - T_OBJ];
+        int bl = nmLen[b - T_OBJ];
+        while (al > 0 && pool[ao + al - 1] != '/')
+        {
+            al -= 1;
+        }
+        while (bl > 0 && pool[bo + bl - 1] != '/')
+        {
+            bl -= 1;
+        }
+        if (al != bl)
+        {
+            return false;
+        }
+        for (int i = 0; i < al; i++)
+        {
+            if (pool[ao + i] != pool[bo + i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The access flags of the member this class declares with the name and descriptor Utf8s at these offsets
+     *  of its own bytes, or -1. */
+    private int ownMember(int nameOff, int descOff, boolean method)
+    {
+        int p = method ? ClassReader.methodsStart(cls, afterCp) : ClassReader.fieldsStart(cls, afterCp);
+        int n = ClassReader.u2(cls, p);
+        p += 2;
+        for (int i = 0; i < n; i++)
+        {
+            int ni = ClassReader.u2(cls, p + 2);
+            int di = ClassReader.u2(cls, p + 4);
+            if (isUtf8(ni) && isUtf8(di) && ClassReader.utf8Eq(cls, cpOff[ni], cls, nameOff)
+                    && ClassReader.utf8Eq(cls, cpOff[di], cls, descOff))
+            {
+                return ClassReader.u2(cls, p);
+            }
+            p = ClassReader.skipAttributes(cls, p + 6);
+        }
+        return -1;
+    }
+
+    /** What the class {@code t} declares for a name and descriptor of this class's own bytes: its access flags,
+     *  or -1 for nothing (and for a class that cannot be found: loading it is where that is reported). */
+    private int declared(int t, int nameOff, int descOff, boolean method)
+    {
+        if (t == thisType)
+        {
+            return ownMember(nameOff, descOff, method);
+        }
+        int k = t - T_OBJ;
+        int f = hier.memberFlags(pool, nmOff[k], nmLen[k], cls, nameOff + 2, ClassReader.u2(cls, nameOff),
+                cls, descOff + 2, ClassReader.u2(cls, descOff), method);
+        return f < 0 ? -1 : f;
+    }
+
+    /**
+     * True when the Fieldref or Methodref at {@code idx} names a protected member of one of this class's
+     * superclasses in another package: the one case in which the object it is used on must be this class's
+     * (JVMS 4.10.1.8). The member is looked for in the class the reference names and then up its superclasses,
+     * as HotSpot looks. The type checker counts this class itself among "its superclasses" there and the old
+     * verifier does not, so inference does not either.
+     */
+    private boolean protectedRef(int idx, int owner, int nameOff, int descOff, boolean method)
+    {
+        if (protAns[idx] != 0)
+        {
+            return protAns[idx] == 2;
+        }
+        if (nSupers < 0)
+        {
+            findSupers();
+        }
+        int at = owner == thisType && !infer ? 0 : -1;   // where in this, supers[0], supers[1].. the owner is
+        for (int i = 0; at < 0 && i < nSupers; i++)
+        {
+            if (supers[i] == owner)
+            {
+                at = i + 1;
+            }
+        }
+        boolean ans = false;
+        while (at >= 0 && at <= nSupers)
+        {
+            int t = at == 0 ? thisType : supers[at - 1];
+            int f = declared(t, nameOff, descOff, method);
+            if (f >= 0)
+            {
+                ans = (f & ACC_PROTECTED) != 0 && !samePackage(t, thisType);
+                break;
+            }
+            at += 1;
+        }
+        protAns[idx] = (byte) (ans ? 2 : 1);
+        return ans;
+    }
+
+    /** The protected check on {@code obj}, the object a field is read from or written to or a method is called
+     *  on. An array's {@code clone()} is exempt: arrays behave as if they declared it public. */
+    private void checkProtected(int idx, int owner, int nameOff, int descOff, boolean method, int obj)
+    {
+        if (dry || errCode != OK || !protectedRef(idx, owner, nameOff, descOff, method))
+        {
+            return;
+        }
+        if (method && owner == T_OBJ + VerifyHierarchy.W_OBJECT && isArray(obj) && isClone(nameOff))
+        {
+            return;
+        }
+        if (!isAssignable(obj, thisType))
+        {
+            errA = obj;
+            fail(E_PROTECTED);
+        }
+    }
+
+    private boolean isClone(int nameOff)
+    {
+        return ClassReader.u2(cls, nameOff) == 5 && cls[nameOff + 2] == 'c' && cls[nameOff + 3] == 'l'
+                && cls[nameOff + 4] == 'o' && cls[nameOff + 5] == 'n' && cls[nameOff + 6] == 'e';
+    }
+
+    /**
+     * The class-level rules HotSpot's class parser applies whether or not it verifies: the superclass is not
+     * final, and no method overrides a final method it could see. Private, static and {@code <init>} methods
+     * override nothing; a final method that is private or static, or package-private in another package, is
+     * not overridden.
+     */
+    private boolean checkFinal()
+    {
+        if (superType == 0)
+        {
+            return true;
+        }
+        int sk = superType - T_OBJ;
+        int cf = hier.classFlags(pool, nmOff[sk], nmLen[sk]);
+        if (cf >= 0 && (cf & ACC_FINAL) != 0)
+        {
+            errA = superType;
+            errMethod = 0;
+            fail(E_FINAL_CLASS);
+            return false;
+        }
+        if (nSupers < 0)
+        {
+            findSupers();
+        }
+        // One superclass at a time: on the metal, asking about the class last asked about is the cheap question.
+        for (int s = 0; s < nSupers; s++)
+        {
+            int p = ClassReader.methodsStart(cls, afterCp);
+            int n = ClassReader.u2(cls, p);
+            p += 2;
+            for (int i = 0; i < n; i++)
+            {
+                int access = ClassReader.u2(cls, p);
+                int ni = ClassReader.u2(cls, p + 2);
+                int di = ClassReader.u2(cls, p + 4);
+                if ((access & (ACC_PRIVATE | ACC_STATIC)) == 0 && isUtf8(ni) && isUtf8(di)
+                        && !ClassReader.utf8IsAscii(cls, cpOff[ni], nameInit))
+                {
+                    int f = declared(supers[s], cpOff[ni], cpOff[di], true);
+                    if (f >= 0 && (f & ACC_FINAL) != 0 && (f & (ACC_PRIVATE | ACC_STATIC)) == 0
+                            && ((f & (ACC_PUBLIC | ACC_PROTECTED)) != 0 || samePackage(supers[s], thisType)))
+                    {
+                        errA = supers[s];
+                        errMethod = p;
+                        fail(E_FINAL_METHOD);
+                        return false;
+                    }
+                }
+                p = ClassReader.skipAttributes(cls, p + 6);
+            }
+        }
+        return true;
     }
 
     private int verifyMethods()
@@ -3163,10 +3409,12 @@ public final class BytecodeVerifier
             return;
         }
         int owner = classType(ClassReader.u2(cls, cpOff[idx]));
-        if (natName(idx) < 0 || errCode != OK)
+        int nameOff = natName(idx);
+        if (nameOff < 0 || errCode != OK)
         {
             return;
         }
+        int descOff = descType;
         int t = fieldDesc(descType);
         if (errCode != OK)
         {
@@ -3182,7 +3430,12 @@ public final class BytecodeVerifier
         }
         else if (o == 180)
         {
-            popType(owner);
+            int obj = pop();
+            if (errCode == OK && !isAssignable(obj, owner))
+            {
+                failType(obj, owner);
+            }
+            checkProtected(idx, owner, nameOff, descOff, false, obj);
             pushType(t);
         }
         else
@@ -3201,6 +3454,7 @@ public final class BytecodeVerifier
             {
                 failType(obj, owner);
             }
+            checkProtected(idx, owner, nameOff, descOff, false, obj);
         }
     }
 
@@ -3241,6 +3495,7 @@ public final class BytecodeVerifier
         {
             return;
         }
+        int descOff = descType;
         int ret = methodDesc(descType);
         if (errCode != OK)
         {
@@ -3279,9 +3534,18 @@ public final class BytecodeVerifier
         }
         if (init)
         {
-            initialize(owner);
+            initialize(owner, idx, nameOff, descOff);
         }
-        else if (o == 182 || o == 185)
+        else if (o == 182)
+        {
+            int obj = pop();
+            if (errCode == OK && !isAssignable(obj, owner))
+            {
+                failType(obj, owner);
+            }
+            checkProtected(idx, owner, nameOff, descOff, true, obj);
+        }
+        else if (o == 185)
         {
             popType(owner);
         }
@@ -3301,7 +3565,7 @@ public final class BytecodeVerifier
     }
 
     /** {@code invokespecial <init>} on the class {@code owner}: the receiver stops being uninitialized. */
-    private void initialize(int owner)
+    private void initialize(int owner, int idx, int nameOff, int descOff)
     {
         int obj = pop();
         if (errCode != OK)
@@ -3327,6 +3591,15 @@ public final class BytecodeVerifier
             if (made != owner)
             {
                 fail(E_INIT);
+                return;
+            }
+            // A protected constructor of a superclass in another package makes an object of this class only.
+            // The old verifier asks whether the still-uninitialized object is this class's, which it never is.
+            if (!dry && errCode == OK && protectedRef(idx, owner, nameOff, descOff, true)
+                    && (infer || !isAssignable(made, thisType)))
+            {
+                errA = made;
+                fail(E_PROTECTED);
                 return;
             }
             initKind = 1;

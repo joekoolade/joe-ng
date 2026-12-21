@@ -4,6 +4,42 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **BYTECODE VERIFIER: THE PROTECTED CHECK AND THE FINAL RULES (2026-12-20, branch `verify-protected-final`).**
+  - **Before.** MEASURED with `verify=0`, which for these rules is what main did: all 20 cases of the new
+    `VerifyAccessProbe` ran, the 12 broken ones included -- a subclass in another package reading, writing and
+    calling a protected member of its superclass on a superclass object, a class extending a final class, a class
+    overriding a final method. So the loader checks neither final rule either.
+  - **Change.** `BytecodeVerifier`: the protected check of JVMS 4.10.1.8 on getfield, putfield, invokevirtual and
+    `invokespecial <init>` of a new object (`E_PROTECTED`, 31), with the array `clone()` exemption; and, before
+    any method, that the superclass is not final (`E_FINAL_CLASS`, 32) and no method overrides a final method it
+    could access (`E_FINAL_METHOD`, 33). `VerifyHierarchy` gained `classFlags` and `memberFlags` (one class's own
+    declaration; the verifier walks the superclasses). `ClassVerify` answers them from the classfile bytes, using
+    the loader's cached constant-pool offsets when it has them, and throws `IncompatibleClassChangeError` for the
+    two final rules, as HotSpot does. Where HotSpot's two verifiers differ, each mode follows its own (SOURCES).
+  - **MEASURED, host.** `classfile.VerifyAccess` (new, in `make test`): 31 built classes at version 49 and the
+    same 31 at version 70, 12 broken at each; all 62 verdicts are HotSpot 26's. No new refusal in any corpus:
+    every module of JDK 26, type-checked and by inference, 0 rejected; `out` 0; `junit.jar` the same one (two by
+    inference) Kotlin "missing class" as before. Mutants against HotSpot: version 49, 18 classes x 10,000 =
+    180,000, accepted here only 0, refused here only 3 (all jsr); version 50, 180,000, 0 and 2 (jsr); current
+    version, 59 classes x 5,000 = 295,000, 0 and 0. That last run first showed 1,132 "refused here only", all in
+    `compiler/Symbols`: an interface, which the oracle's `getDeclaredConstructors()` does not link, so HotSpot
+    had verified nothing. The oracle now also calls `getDeclaredMethods()`; Symbols rerun: 0 and 0.
+  - **MEASURED, virt.** `VerifyAccessProbe` (new, solo; expected output is a stock JVM's): passes, as do
+    VerifyProbe and JarVerifyProbe. Full regression not run.
+  - **MEASURED, Pi, trial build `686210417e873997` with `verifylog=1`.** One suite run 14 of 14; the capture has
+    83 `verify: ok` lines totalling 18,324 us, against 13,834 us for 84 on the inference build (one run each).
+    The access probe did not run on that boot: the upload was refused because the probe is in the image.
+  - **MEASURED, Pi, trial build `faf3166d9204d816` (the same tree, rebuilt 2026-12-21).** The probe under another
+    name (`VerifyAccessPi`, uploaded as a jar): its 20 lines are the stock JVM's, 7 `ok`, 7 `VerifyError`,
+    6 `IncompatibleClassChangeError`. Then the suite twice, 14 of 14 both times.
+  - **THE BOARD HUNG in the second suite run** (18:48, mid-Json, run #3 "classes already loaded"): serial and
+    network stopped, no trap text, and `watchdog=15` did not bring it back. The last `verify:` line is 140
+    capture lines earlier and that run defined no class, so the verifier being the cause is unlikely -- INFERRED,
+    not shown. Capture kept as `/tmp/awfy/pf-hang.cap`. Not diagnosed. Two suite runs on the rebuilt trial
+    `faf3166d9204d816` (after the probe upload) did not hang: one attempt, which does not rule it out.
+  - **Not done.** The final rules apply only to classes the verifier runs on. Sealed classes and superclass
+    access are not checked. A field is not looked for in superinterfaces (BACKLOG).
+
 - **BYTECODE VERIFIER: A BOUND ON INFERENCE TIME (2026-12-20, branch `verify-time-bound`).**
   - **Before.** Inference walks a method again from every frame that changed, and nothing limited how often. A
     63,837-byte version 49 class built for it (`classfile.VerifySlow --write`: one loop over 5,000 locals, each

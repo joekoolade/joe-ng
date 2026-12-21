@@ -50,4 +50,13 @@ public interface VerifyHierarchy
      *  ({@code java/lang/Object}), -1 when the class cannot be found, and {@code -2 - length} when {@code dst}
      *  is too short for it. */
     int superName(byte[] name, int off, int len, byte[] dst);
+
+    /** The {@code access_flags} of the named class, or -1 when it cannot be found. */
+    int classFlags(byte[] name, int off, int len);
+
+    /** The {@code access_flags} of the field (or, with {@code method}, the method) of this name and descriptor
+     *  that the named class itself declares; -1 when it declares none, -2 when the class cannot be found. Its
+     *  superclasses are not searched: the verifier walks them. */
+    int memberFlags(byte[] cls, int clsOff, int clsLen, byte[] name, int nameOff, int nameLen,
+            byte[] desc, int descOff, int descLen, boolean method);
 }
