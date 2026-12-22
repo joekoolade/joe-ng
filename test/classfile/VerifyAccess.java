@@ -14,6 +14,7 @@ package classfile;
 import java.lang.classfile.ClassBuilder;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.attribute.PermittedSubclassesAttribute;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
@@ -26,7 +27,8 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * The protected check (JVMS 4.10.1.8) and the final rules, against HotSpot. javac will not compile a class that
+ * The protected check (JVMS 4.10.1.8) and the class-level rules (final, sealed, supertype kind and access),
+ * against HotSpot. javac will not compile a class that
  * breaks any of them, so each case is a class built here: a subclass in another package that uses a protected
  * member of its superclass on an object that is not its own, a class that extends a final class, a class that
  * overrides a final method -- and beside each, the nearest classes that break nothing. Every case is built at
@@ -192,6 +194,74 @@ public final class VerifyAccess
         add(mid, mbase, PUB, cb -> ctor(cb, PUB, mbase, V));
         over("q/MGrand" + tag, mid, "a", PUB);
         over("q/MWait" + tag, "java/lang/Object", "getClass", PUB, MethodTypeDesc.of(ConstantDescs.CD_Class));
+
+        // Supertypes that are not accessible: package-private, in another package.
+        String hbase = "p/HBase" + tag;
+        add(hbase, "java/lang/Object", 0, cb -> ctor(cb, PUB, "java/lang/Object", V));
+        add("p/HSame" + tag, hbase, PUB, cb -> ctor(cb, PUB, hbase, V));
+        add("q/HOther" + tag, hbase, PUB, cb -> ctor(cb, PUB, hbase, V));
+        String hif = "p/HIface" + tag;
+        iface(hif, 0);
+        impl("p/HImplSame" + tag, PUB, hif);
+        impl("q/HImplOther" + tag, PUB, hif);
+
+        // Supertypes of the wrong kind.
+        String pif = "p/PubIface" + tag;
+        iface(pif, PUB);
+        impl("q/KImpl" + tag, PUB, pif);
+        add("q/KExtendsIface" + tag, pif, PUB, cb -> ctor(cb, PUB, "java/lang/Object", V));
+        impl("q/KImplClass" + tag, PUB, mbase);
+
+        // Sealed: the subclass must be listed, and public or in the sealed class's package. The attribute means
+        // nothing in a class older than version 61, so at version 49 all of these are accepted.
+        String sbase = "p/SBase" + tag;
+        add(sbase, "java/lang/Object", PUB, cb ->
+        {
+            ctor(cb, PUB, "java/lang/Object", V);
+            cb.with(PermittedSubclassesAttribute.ofSymbols(cd("p/SOk" + tag), cd("q/SPubOther" + tag),
+                    cd("q/SHidden" + tag), cd("p/SHiddenSame" + tag)));
+        });
+        add("p/SOk" + tag, sbase, PUB, cb -> ctor(cb, PUB, sbase, V));
+        add("p/SNot" + tag, sbase, PUB, cb -> ctor(cb, PUB, sbase, V));
+        add("q/SPubOther" + tag, sbase, PUB, cb -> ctor(cb, PUB, sbase, V));
+        add("q/SHidden" + tag, sbase, 0, cb -> ctor(cb, PUB, sbase, V));
+        add("p/SHiddenSame" + tag, sbase, 0, cb -> ctor(cb, PUB, sbase, V));
+        String sif = "p/SIface" + tag;
+        ifaceWith(sif, PUB, cb -> cb.with(PermittedSubclassesAttribute.ofSymbols(cd("q/SImplOk" + tag))));
+        impl("q/SImplOk" + tag, PUB, sif);
+        impl("q/SImplNot" + tag, PUB, sif);
+        // A sealed JDK interface: nothing outside it is listed.
+        impl("q/SImplJdk" + tag, PUB, "java/lang/constant/ConstantDesc");
+    }
+
+    void iface(String name, int flags)
+    {
+        ifaceWith(name, flags, cb -> { });
+    }
+
+    void ifaceWith(String name, int flags, Consumer<ClassBuilder> body)
+    {
+        ClassFile cf = ClassFile.of();
+        classes.put(name, cf.build(cd(name), cb ->
+        {
+            if (major < 50)
+            {
+                cb.withVersion(major, 0);
+            }
+            cb.withFlags(flags | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+            cb.withSuperclass(OBJ);
+            body.accept(cb);
+        }));
+    }
+
+    /** A class extending Object that names {@code itf} as a superinterface. */
+    void impl(String name, int flags, String itf)
+    {
+        add(name, "java/lang/Object", flags, cb ->
+        {
+            cb.withInterfaceSymbols(cd(itf));
+            ctor(cb, PUB, "java/lang/Object", V);
+        });
     }
 
     void over(String name, String sup, String method, int flags)
@@ -266,9 +336,15 @@ public final class VerifyAccess
         {
             return "VerifyError";
         }
-        if (r == BytecodeVerifier.E_FINAL_CLASS || r == BytecodeVerifier.E_FINAL_METHOD)
+        if (r == BytecodeVerifier.E_FINAL_CLASS || r == BytecodeVerifier.E_FINAL_METHOD
+                || r == BytecodeVerifier.E_SUPER_INTERFACE || r == BytecodeVerifier.E_NOT_INTERFACE
+                || r == BytecodeVerifier.E_SEALED)
         {
             return "IncompatibleClassChangeError";
+        }
+        if (r == BytecodeVerifier.E_SUPER_ACCESS)
+        {
+            return "IllegalAccessError";
         }
         return "error " + r;
     }

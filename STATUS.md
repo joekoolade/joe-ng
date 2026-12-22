@@ -4,6 +4,47 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **BYTECODE VERIFIER: SEALED CLASSES, SUPERTYPE RULES, SUBROUTINES (2026-12-21, branch `verify-sealed-jsr`).**
+  - **Before.** A class extending a package-private class of another package, naming an interface as its
+    superclass or a class as a superinterface, or extending a sealed class that does not list it, loaded and
+    ran. The final rules were skipped with `verify=0`. A method with `jsr`/`ret` was refused whether sound or
+    not; in the mutation runs that was the only refusal HotSpot did not share (5 of 360,000 mutants at versions
+    49 and 50).
+  - **Change, class rules.** `BytecodeVerifier.checkClass` (was `checkFinal`) applies, in HotSpot's order: each
+    superinterface is an interface; the superclass is not one, is not final, permits this class if sealed, and
+    is public or in this package; each superinterface likewise; then the final-method rule. New
+    `VerifyHierarchy.permits`. `ClassVerify` runs `checkClass` with `verify=0` too, and throws
+    `IllegalAccessError` for an inaccessible supertype, `IncompatibleClassChangeError` for the rest.
+  - **Change, subroutines.** Inference verifies `jsr`, `jsr_w`, `ret` and `wide ret` the way HotSpot's old
+    verifier does: a frame carries the subroutines it is inside, each with the set of locals touched since its
+    `jsr`; `ret` continues after every `jsr` to that subroutine with touched locals from the `ret` and the rest
+    from the frame at the `jsr`. Refused: a subroutine calling itself, two `ret`s for one `jsr`, a return from
+    a subroutine the frame is not in, a `new` object carried across. The type checker still refuses them all.
+  - **Change, found by mutation.** In inference, `monitorenter`/`monitorexit` and `if_acmp` took an
+    uninitialized object; the old verifier lets one be stored, loaded and null-tested only. Fixed.
+  - **MEASURED, host.** `VerifyAccess`: 51 classes at each of versions 49 and 70, 17 and 20 refused, 0 unlike
+    HotSpot. New `VerifyJsr`: 30 classes, 17 refused, 0 unlike HotSpot. Mutation against HotSpot: the 18
+    classes of the earlier runs, 180,000 mutants at version 49 and 180,000 at 50, now 0 accepted here only and
+    0 refused here only (were 3 and 2 refused here only, all `jsr`); 11 subroutine classes at versions 49 and
+    50, 440,000 mutants, 0 and 0 after the `monitorenter` fix (1 accepted here only before it). All JDK 26
+    modules type-checked: 0 rejected. `make test` rc 0, its three mutation lines unchanged.
+  - **MEASURED, virt.** New `VerifyRulesProbe` (solo, 24 cases, expected output a stock JVM's) passes, with
+    VerifyAccessProbe, VerifyProbe and JarVerifyProbe. With `verify=0` the class-rule cases of both probes
+    still refuse and only the `VerifyError` cases run. Full regression not run.
+  - **MEASURED, Pi, trial build `24a6e26709ad907b`, BEFORE subroutines were refused on the metal.** The probe
+    (as `VerifyRulesPi`, then with 5 sound-subroutine cases) printed the stock JVM's 29 lines. Then calling a
+    verified subroutine method (`j/StackAcross.g`) printed `JIT unsupported: reason=0 a=0xA8` and the board
+    stopped answering, the loader lock held (`LOADER LOCK stuck >10s ... compileMethodOnDemand`); `watchdog=15`
+    did not reset it. On main the same class gets a `VerifyError`.
+  - **So the loader still refuses every class that uses a subroutine** (`BytecodeVerifier.refuseSubroutines`,
+    set by `ClassVerify`), sound or not: on virt the 5 sound cases then gave `VerifyError`, and they were taken
+    out of the probe. What the metal gains from subroutine verification is nothing a program can see.
+  - **MEASURED, Pi, trial build `a0525544a9de842a` (the final tree).** The probe as `VerifyRulesPi`: its 24
+    lines are the stock JVM's. The same call of `j/StackAcross.g` now answers `VerifyError ... verifier error
+    7` and the board keeps running. One suite run after it, 14 of 14.
+  - **Not done.** Compiling subroutines. Modules: HotSpot also wants a sealed class and its subclass in one
+    module and a superclass's package exported; not looked at here.
+
 - **BYTECODE VERIFIER: THE PROTECTED CHECK AND THE FINAL RULES (2026-12-20, branch `verify-protected-final`).**
   - **Before.** MEASURED with `verify=0`, which for these rules is what main did: all 20 cases of the new
     `VerifyAccessProbe` ran, the 12 broken ones included -- a subclass in another package reading, writing and

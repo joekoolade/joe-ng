@@ -1,0 +1,24 @@
+package-private superclass, same package: ok
+package-private superclass, another package: java.lang.IllegalAccessError
+package-private superinterface, same package: ok
+package-private superinterface, another package: java.lang.IllegalAccessError
+public superinterface: ok
+interface as superclass: java.lang.IncompatibleClassChangeError
+class as superinterface: java.lang.IncompatibleClassChangeError
+sealed class, permitted subclass: ok
+sealed class, subclass not listed: java.lang.IncompatibleClassChangeError
+sealed class, listed public subclass in another package: ok
+sealed class, listed hidden subclass in another package: java.lang.IncompatibleClassChangeError
+sealed interface, permitted class: ok
+sealed interface, class not listed: java.lang.IncompatibleClassChangeError
+sealed JDK interface: java.lang.IncompatibleClassChangeError
+version 49, the sealed attribute means nothing: ok
+version 49, package-private superclass, another package: java.lang.IllegalAccessError
+subroutine: version 51: java.lang.VerifyError
+subroutine: writes a local its caller reads as a reference: java.lang.VerifyError
+subroutine: calls itself: java.lang.VerifyError
+subroutine: two rets for one jsr: java.lang.VerifyError
+subroutine: return address loaded: java.lang.VerifyError
+subroutine: new object carried across a jsr: java.lang.VerifyError
+subroutine: stack changed: java.lang.VerifyError
+monitorenter on an uninitialized object, version 49: java.lang.VerifyError

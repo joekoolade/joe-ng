@@ -59,7 +59,8 @@ public final class VerifyCorpus
         "frame mismatch", "falls off end", "no frame after goto", "bad frame", "handler", "return",
         "init", "descriptor", "missing class", "switch", "uninit return", "args/locals", "invoke", "newarray",
         "frame order", "too large to infer", "too slow to infer", "protected access", "final superclass",
-        "final method overridden",
+        "final method overridden", "interface as superclass", "class as superinterface", "not permitted by sealed",
+        "supertype not accessible",
     };
 
     /** Class bytes by internal name, from the jrt image and any directories given. */
@@ -70,6 +71,7 @@ public final class VerifyCorpus
         final Map<String, Boolean> iface = new HashMap<>();
         final Map<String, Integer> flags = new HashMap<>();
         final Map<String, byte[]> given = new HashMap<>();
+        final Map<String, java.util.Set<String>> permitted = new HashMap<>();   // sealed classes only
         final byte[][] known = new byte[WELL_KNOWN.length][];
 
         Classes()
@@ -120,6 +122,7 @@ public final class VerifyCorpus
                 flags.put(name, ClassReader.u2(b, after));
                 members(name, b, off, ClassReader.fieldsStart(b, after), "f ");
                 members(name, b, off, ClassReader.methodsStart(b, after), "m ");
+                sealed(name, b, off, ClassReader.methodsStart(b, after));
                 return true;
             }
             catch (Exception e)
@@ -141,9 +144,59 @@ public final class VerifyCorpus
             }
         }
 
+        /** Record the PermittedSubclasses of a class of version 61 or later; {@code p} is at its methods. */
+        void sealed(String cls, byte[] b, int[] off, int p)
+        {
+            if (ClassReader.u2(b, 6) < 61)
+            {
+                return;
+            }
+            int n = ClassReader.u2(b, p);
+            p += 2;
+            for (int i = 0; i < n; i++)
+            {
+                p = ClassReader.skipAttributes(b, p + 6);
+            }
+            n = ClassReader.u2(b, p);
+            p += 2;
+            for (int i = 0; i < n; i++)
+            {
+                if (utf8(b, off[ClassReader.u2(b, p)]).equals("PermittedSubclasses"))
+                {
+                    int count = ClassReader.u2(b, p + 6);
+                    java.util.Set<String> names = new java.util.HashSet<>();
+                    for (int k = 0; k < count; k++)
+                    {
+                        int ci = ClassReader.u2(b, p + 8 + 2 * k);
+                        names.add(utf8(b, off[ClassReader.u2(b, off[ci])]));
+                    }
+                    if (count > 0)
+                    {
+                        permitted.put(cls, names);
+                    }
+                }
+                p += 6 + ClassReader.u4(b, p + 2);
+            }
+        }
+
         public byte[] wellKnown(int which)
         {
             return known[which];
+        }
+
+        public int permits(byte[] sup, int supOff, int supLen, byte[] sub, int subOff, int subLen)
+        {
+            String n = new String(sup, supOff, supLen, StandardCharsets.UTF_8);
+            if (!load(n))
+            {
+                return -1;
+            }
+            java.util.Set<String> names = permitted.get(n);
+            if (names == null)
+            {
+                return 0;
+            }
+            return names.contains(new String(sub, subOff, subLen, StandardCharsets.UTF_8)) ? 1 : 2;
         }
 
         public int classFlags(byte[] name, int off, int len)

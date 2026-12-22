@@ -190,6 +190,7 @@ NetTcpProbe              net              # real TCP over virtio-net to the harn
 AbsentSuperProbe
 VerifyProbe              solo             # the bytecode verifier refuses four unsound classes and still runs sound ones; alone so a refusal's effect on the loader is its own
 VerifyAccessProbe        solo             # the verifier's protected check and the final rules: 12 broken classes refused, 8 sound ones run
+VerifyRulesProbe         solo             # supertype kind and access, sealed classes, and unsound jsr/ret subroutines: 17 broken classes refused, 7 sound ones linked
 SecurityStockProbe
 LazyVarHandleProbe
 JarVerifyProbe

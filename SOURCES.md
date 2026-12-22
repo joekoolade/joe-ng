@@ -163,3 +163,10 @@ logs what informed each piece so encodings and boot facts are auditable.
   `clone()` exemption; that the old verifier refuses a protected superclass constructor on any new object; that a
   final method is overridden only when the subclass could access it; and that both final rules throw
   `IncompatibleClassChangeError`, not `VerifyError`. `test/classfile/VerifyAccess` checks each against the seed JVM.
+- **Sealed classes, supertype access and subroutines (2026-12-21).** **OpenJDK 26
+  `hotspot/share/classfile/classFileParser.cpp`** (`check_super_class_access`, `check_super_interface_access`,
+  the `PermittedSubclasses` parse), **`hotspot/share/oops/instanceKlass.cpp`** (`has_as_permitted_subclass`,
+  `is_sealed`) and **`java.base/share/native/libverify/check_code.c`** (the `jsr`/`ret` handling:
+  `update_registers`, `merge_into_successors`, `merge_into_one_successor`, `merge_registers`) -- *READ, for
+  behaviour; no code copied.* JVMS 4.10.2.5 for subroutines, 4.7.31 for `PermittedSubclasses`, 5.4.4 for class
+  access.

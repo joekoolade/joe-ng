@@ -644,7 +644,8 @@ public final class Loader
         pullClass(Magic.bytes("java/lang/NoClassDefFoundError"));
         // A class the bytecode verifier refuses (ClassVerify): thrown under the loader lock too.
         pullClass(Magic.bytes("java/lang/VerifyError"));
-        pullClass(Magic.bytes("java/lang/IncompatibleClassChangeError"));   // a final class extended, a final method overridden
+        pullClass(Magic.bytes("java/lang/IncompatibleClassChangeError"));   // ClassVerify: a class-level rule broken
+        pullClass(Magic.bytes("java/lang/IllegalAccessError"));             // ClassVerify: a supertype not accessible
         // System.in's empty-stream seed needs this class present; nothing else guarantees it, and a program
         // that touches System.in would otherwise find null (see seedSystemIn). Tiny, and loaded once.
         pullClass(Magic.bytes("java/io/ByteArrayInputStream"));

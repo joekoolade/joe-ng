@@ -37,14 +37,19 @@ package classfile;
  * version 50 class that fails the type checker is verified again by inference, as HotSpot does.
  *
  * <p>The protected check (4.10.1.8): a field read or written, a method called or a constructor run through a
- * reference to a protected member of a superclass in another package must be on an object of this class. Two
- * class-level rules that HotSpot's class parser applies are checked first, since nothing else here does: the
- * superclass is not final ({@link #E_FINAL_CLASS}) and no method overrides a final one
- * ({@link #E_FINAL_METHOD}); HotSpot throws {@code IncompatibleClassChangeError} for those, not
- * {@code VerifyError}.
+ * reference to a protected member of a superclass in another package must be on an object of this class. The
+ * class-level rules that HotSpot's class parser applies are checked first, by {@link #checkClass}, since
+ * nothing else here does: the supertypes are of the right kind, accessible, not final and, when sealed,
+ * permit this class, and no method overrides a final one. HotSpot throws
+ * {@code IncompatibleClassChangeError} for those ({@code IllegalAccessError} for {@link #E_SUPER_ACCESS}),
+ * not {@code VerifyError}.
  *
- * <p>Not checked here (2026-12-20): a method that uses {@code jsr} or {@code ret} is refused ({@link #E_JSR})
- * rather than verified, in an old class too -- the compilers do not compile subroutines either. Inference keeps one frame per branch target, and refuses a method whose
+ * <p>Subroutines ({@code jsr}, {@code ret}) are verified by inference only, the way HotSpot's old verifier
+ * does: see {@link #doRet}. The type checker refuses them, as JVMS 4.10.1 does. The compilers do not compile
+ * a subroutine, so the loader sets {@link #refuseSubroutines} and a sound one is refused on the metal all the
+ * same; what this buys there is only that an unsound one is refused for its own fault.
+ *
+ * <p>Limits: inference keeps one frame per branch target, and refuses a method whose
  * frames would need more than {@link #MAX_INFER_SLOTS} slots ({@link #E_TOO_LARGE}). It also refuses a method
  * in which one frame has to be walked from more than {@link #MAX_INFER_PASSES} times ({@link #E_TOO_SLOW}),
  * which HotSpot does not: its old verifier walks such a method to the end, however long that takes.
@@ -58,7 +63,9 @@ public final class BytecodeVerifier
     public static final int E_CODE_LEN = 4;           // code length 0 or past 65535, or a table runs off the class
     public static final int E_BAD_OPCODE = 5;
     public static final int E_TRUNCATED = 6;          // an instruction runs past the end of the code
-    public static final int E_JSR = 7;                // jsr, jsr_w or ret
+    public static final int E_JSR = 7;                // jsr, jsr_w or ret outside inference; in it, a subroutine
+                                                      // that calls itself, returns to a jsr another ret returns
+                                                      // to, or returns from a subroutine it is not in
     public static final int E_CP_INDEX = 8;           // a constant-pool index out of range or of the wrong kind
     public static final int E_STACK_OVERFLOW = 9;
     public static final int E_STACK_UNDERFLOW = 10;
@@ -85,6 +92,10 @@ public final class BytecodeVerifier
                                                       // on an object that is not this class's (errA its type)
     public static final int E_FINAL_CLASS = 32;       // the superclass is final (errA)
     public static final int E_FINAL_METHOD = 33;      // errMethod overrides a final method of errA
+    public static final int E_SUPER_INTERFACE = 34;   // the superclass (errA) is an interface
+    public static final int E_NOT_INTERFACE = 35;     // a superinterface (errA) is a class
+    public static final int E_SEALED = 36;            // errA is sealed and does not permit this class
+    public static final int E_SUPER_ACCESS = 37;      // errA, a superclass or superinterface, is not accessible
     public static final int E_TOO_SLOW = 30;          // inference: a frame walked more than MAX_INFER_PASSES times
 
     /** The most slots (locals plus stack, summed over every branch target) inference will keep for one method. */
@@ -110,6 +121,8 @@ public final class BytecodeVerifier
     /** An object type is {@code T_OBJ} plus the index of its name; an uninitialized object made by the
      *  {@code new} at {@code pc} is {@code -(pc + 1)}. */
     public static final int T_OBJ = 16;
+    /** Inference only: the return address a {@code jsr} to {@code target} pushes is {@code T_RET - target}. */
+    private static final int T_RET = -0x20000;
 
     private static final int ACC_PUBLIC = 0x0001;
     private static final int ACC_PRIVATE = 0x0002;
@@ -150,6 +163,9 @@ public final class BytecodeVerifier
     public long statMaxPasses;
     /** True when {@link #verifyClass} verified the class by inference. */
     public boolean inferred;
+    /** Refuse ({@link #E_JSR}) a method that uses a subroutine even when it verifies: for a VM whose compilers
+     *  do not compile one. */
+    public boolean refuseSubroutines;
     /** Verify by inference whatever the version: for tests, which can then run it over any class. */
     public boolean forceInfer;
 
@@ -207,6 +223,19 @@ public final class BytecodeVerifier
     private boolean[] frDirty;
     private boolean[] frNoRet;
     private int[] frWalks;                               // times inference walked from the frame
+    // Subroutines (jsr/ret), as HotSpot's old verifier models them. A frame carries the subroutines it is
+    // inside, outermost first, each with the set of locals read or written since its jsr: on ret those locals
+    // are taken from the ret's frame and every other from the frame at the jsr.
+    private int nJsr;                                 // jsr instructions in the method: the deepest nesting
+    private int subWords;                             // ints in one set of locals
+    private int subN;                                 // the current frame's subroutines
+    private int[] subEntry;
+    private int[] subBits;
+    private int[] frSubN;
+    private int[] frSubEntry;                         // frame f's are at f * nJsr
+    private int[] frSubBits;                          // and at f * nJsr * subWords
+    private int[] frRet;                              // for the frame at a jsr: the pc of the ret that returns to it, or -1
+    private int[] keepLoc;
     private int initKind;                             // set by initialize(): 1 a new object, 2 this
     private int[] chain;
     private final int[] joinA;
@@ -265,6 +294,13 @@ public final class BytecodeVerifier
         frDirty = new boolean[16];
         frNoRet = new boolean[16];
         frWalks = new int[16];
+        frSubN = new int[16];
+        frRet = new int[16];
+        subEntry = new int[4];
+        subBits = new int[4];
+        frSubEntry = new int[4];
+        frSubBits = new int[4];
+        keepLoc = new int[16];
         argT = new int[256];
         mark = new byte[256];
         loc = new int[16];
@@ -313,7 +349,7 @@ public final class BytecodeVerifier
         inferred = infer;
         clearAnswers();
         smFormat = false;
-        if (!checkFinal())
+        if (checkClass() != OK)
         {
             return errCode;
         }
@@ -507,25 +543,87 @@ public final class BytecodeVerifier
     }
 
     /**
-     * The class-level rules HotSpot's class parser applies whether or not it verifies: the superclass is not
-     * final, and no method overrides a final method it could see. Private, static and {@code <init>} methods
-     * override nothing; a final method that is private or static, or package-private in another package, is
-     * not overridden.
+     * The class-level rules HotSpot's class parser applies whether or not it verifies, in its order: every
+     * superinterface is an interface; the superclass is not one, is not final, permits this class if it is
+     * sealed, and is public or in this class's package; each superinterface likewise permits this class and
+     * is accessible; no method overrides a final method it could see. Private, static and {@code <init>}
+     * methods override nothing; a final method that is private or static, or package-private in another
+     * package, is not overridden. A class that cannot be found is skipped: loading it reports that.
+     *
+     * <p>Modules are not looked at: HotSpot also wants a sealed class and its subclass in one module, and a
+     * superclass's package exported to this class's module.
      */
-    private boolean checkFinal()
+    public int checkClass()
     {
+        if (errCode != OK)
+        {
+            return errCode;
+        }
+        errMethod = 0;
+        boolean pub = (ClassReader.u2(cls, afterCp) & ACC_PUBLIC) != 0;
+        int ifs = afterCp + 6;
+        int nIfs = ClassReader.u2(cls, ifs);
+        for (int i = 0; i < nIfs; i++)
+        {
+            int t = classType(ClassReader.u2(cls, ifs + 2 + 2 * i));
+            if (errCode != OK)
+            {
+                return errCode;
+            }
+            int k = t - T_OBJ;
+            int f = hier.classFlags(pool, nmOff[k], nmLen[k]);
+            if (f >= 0 && (f & ACC_INTERFACE) == 0)
+            {
+                errA = t;
+                return fail(E_NOT_INTERFACE);
+            }
+        }
+        if (superType != 0)
+        {
+            int sk = superType - T_OBJ;
+            int cf = hier.classFlags(pool, nmOff[sk], nmLen[sk]);
+            if (cf >= 0)
+            {
+                errA = superType;
+                if ((cf & ACC_INTERFACE) != 0)
+                {
+                    return fail(E_SUPER_INTERFACE);
+                }
+                if ((cf & ACC_FINAL) != 0)
+                {
+                    return fail(E_FINAL_CLASS);
+                }
+                if (!permitted(superType, pub))
+                {
+                    return fail(E_SEALED);
+                }
+                if ((cf & ACC_PUBLIC) == 0 && !samePackage(superType, thisType))
+                {
+                    return fail(E_SUPER_ACCESS);
+                }
+            }
+        }
+        for (int i = nIfs - 1; i >= 0; i--)
+        {
+            int t = classType(ClassReader.u2(cls, ifs + 2 + 2 * i));
+            int k = t - T_OBJ;
+            int f = hier.classFlags(pool, nmOff[k], nmLen[k]);
+            if (f >= 0)
+            {
+                errA = t;
+                if (!permitted(t, pub))
+                {
+                    return fail(E_SEALED);
+                }
+                if ((f & ACC_PUBLIC) == 0 && !samePackage(t, thisType))
+                {
+                    return fail(E_SUPER_ACCESS);
+                }
+            }
+        }
         if (superType == 0)
         {
-            return true;
-        }
-        int sk = superType - T_OBJ;
-        int cf = hier.classFlags(pool, nmOff[sk], nmLen[sk]);
-        if (cf >= 0 && (cf & ACC_FINAL) != 0)
-        {
-            errA = superType;
-            errMethod = 0;
-            fail(E_FINAL_CLASS);
-            return false;
+            return OK;
         }
         if (nSupers < 0)
         {
@@ -551,14 +649,27 @@ public final class BytecodeVerifier
                     {
                         errA = supers[s];
                         errMethod = p;
-                        fail(E_FINAL_METHOD);
-                        return false;
+                        return fail(E_FINAL_METHOD);
                     }
                 }
                 p = ClassReader.skipAttributes(cls, p + 6);
             }
         }
-        return true;
+        return OK;
+    }
+
+    /** False when the sealed class or interface {@code t} does not permit this class: it does not list it, or
+     *  this class is not public and is in another package. */
+    private boolean permitted(int t, boolean pub)
+    {
+        int k = t - T_OBJ;
+        int tk = thisType - T_OBJ;
+        int r = hier.permits(pool, nmOff[k], nmLen[k], pool, nmOff[tk], nmLen[tk]);
+        if (r <= 0)
+        {
+            return true;                                 // not sealed
+        }
+        return r == 1 && (pub || samePackage(t, thisType));
     }
 
     private int verifyMethods()
@@ -676,6 +787,11 @@ public final class BytecodeVerifier
             }
             seedEntry(cpOff[descIdx], (access & ACC_STATIC) != 0);   // the dry pass wrote locals
             runInfer();
+            if (errCode == OK && nJsr != 0 && refuseSubroutines)
+            {
+                errPc = 0;
+                fail(E_JSR);
+            }
             return errCode;
         }
         int smBody = attrBody(attrs, nameStackMap);
@@ -1241,9 +1357,14 @@ public final class BytecodeVerifier
         return hier.isInterface(pool, nmOff[k], nmLen[k]);
     }
 
+    private static boolean isRetAddr(int t)
+    {
+        return t <= T_RET;
+    }
+
     private static boolean isReference(int t)
     {
-        return t >= T_OBJ || t < 0 || t == T_NULL || t == T_UNINIT_THIS;
+        return t >= T_OBJ || (t < 0 && t > T_RET) || t == T_NULL || t == T_UNINIT_THIS;
     }
 
     // ----- instruction boundaries -----
@@ -1328,6 +1449,10 @@ public final class BytecodeVerifier
             {
                 len = 4;
             }
+            else if (w == 169 && infer)
+            {
+                len = 4;
+            }
             else
             {
                 fail(w == 169 ? E_JSR : E_BAD_OPCODE);
@@ -1336,8 +1461,12 @@ public final class BytecodeVerifier
         }
         else if (o == 168 || o == 169 || o == 201)
         {
-            fail(E_JSR);
-            return -1;
+            if (!infer)
+            {
+                fail(E_JSR);                             // the type checker has no subroutines (JVMS 4.10.1)
+                return -1;
+            }
+            len = o == 168 ? 3 : (o == 169 ? 2 : 5);
         }
         else if (o > 201)
         {
@@ -1843,6 +1972,18 @@ public final class BytecodeVerifier
         }
         thisUninit = frFlag[f];
         noReturn = infer && frNoRet[f];
+        if (nJsr != 0)
+        {
+            subN = frSubN[f];
+            for (int i = 0; i < subN; i++)
+            {
+                subEntry[i] = frSubEntry[f * nJsr + i];
+                for (int w = 0; w < subWords; w++)
+                {
+                    subBits[i * subWords + w] = frSubBits[(f * nJsr + i) * subWords + w];
+                }
+            }
+        }
     }
 
     private void branch(int target)
@@ -1899,6 +2040,8 @@ public final class BytecodeVerifier
         mark[0] |= MARK_LEADER;
         int pc = 0;
         sp = 0;
+        nJsr = 0;
+        subN = 0;
         dry = true;
         while (pc < codeLen)
         {
@@ -1929,7 +2072,8 @@ public final class BytecodeVerifier
             }
         }
         int width = maxLocals + maxStack;
-        if ((long) n * width > MAX_INFER_SLOTS)
+        subWords = (maxLocals + 31) >> 5;
+        if ((long) n * width + (long) n * nJsr * (subWords + 1) > MAX_INFER_SLOTS)
         {
             errPc = 0;
             fail(E_TOO_LARGE);
@@ -1949,6 +2093,31 @@ public final class BytecodeVerifier
             frDirty = new boolean[n];
             frNoRet = new boolean[n];
             frWalks = new int[n];
+            frSubN = new int[n];
+            frRet = new int[n];
+        }
+        if (nJsr != 0)
+        {
+            if (subEntry.length < nJsr + 1)
+            {
+                subEntry = new int[nJsr + 1];
+            }
+            if (subBits.length < (nJsr + 1) * subWords)
+            {
+                subBits = new int[(nJsr + 1) * subWords];
+            }
+            if (frSubEntry.length < n * nJsr)
+            {
+                frSubEntry = new int[n * nJsr];
+            }
+            if (frSubBits.length < n * nJsr * subWords)
+            {
+                frSubBits = new int[n * nJsr * subWords];
+            }
+            if (keepLoc.length < maxLocals)
+            {
+                keepLoc = new int[maxLocals];
+            }
         }
         if (fd.length < n * width)
         {
@@ -1969,6 +2138,8 @@ public final class BytecodeVerifier
                 frDirty[f] = false;
                 frNoRet[f] = false;
                 frWalks[f] = 0;
+                frSubN[f] = 0;
+                frRet[f] = -1;
                 f += 1;
             }
         }
@@ -2005,6 +2176,18 @@ public final class BytecodeVerifier
             frNoRet[f] = noReturn;
             frSet[f] = true;
             frDirty[f] = true;
+            if (nJsr != 0)
+            {
+                frSubN[f] = subN;
+                for (int i = 0; i < subN; i++)
+                {
+                    frSubEntry[f * nJsr + i] = subEntry[i];
+                    for (int w = 0; w < subWords; w++)
+                    {
+                        frSubBits[(f * nJsr + i) * subWords + w] = subBits[i * subWords + w];
+                    }
+                }
+            }
             return;
         }
         boolean changed = false;
@@ -2067,9 +2250,208 @@ public final class BytecodeVerifier
             frNoRet[f] = true;
             changed = true;
         }
+        if (nJsr != 0 && frSubN[f] != 0 && mergeSubs(f))
+        {
+            changed = true;
+        }
         if (changed)
         {
             frDirty[f] = true;
+        }
+    }
+
+    /**
+     * Merge the current subroutines into frame {@code f}'s: what is left is the subroutines both are inside,
+     * in order (a-b-d merged with a-c-d gives a-d), each with the locals either touched. True when that
+     * changed the frame. A frame inside no subroutine stays so, as in the old verifier.
+     */
+    private boolean mergeSubs(int f)
+    {
+        int at = f * nJsr;
+        int n = frSubN[f];
+        int kept = 0;
+        int last = -1;
+        boolean changed = false;
+        for (int i = 0; i < n; i++)
+        {
+            int entry = frSubEntry[at + i];
+            for (int j = last + 1; j < subN; j++)
+            {
+                if (subEntry[j] == entry)
+                {
+                    frSubEntry[at + kept] = entry;
+                    for (int w = 0; w < subWords; w++)
+                    {
+                        int old = frSubBits[(at + i) * subWords + w];
+                        int both = old | subBits[j * subWords + w];
+                        if (both != old)
+                        {
+                            changed = true;
+                        }
+                        frSubBits[(at + kept) * subWords + w] = both;
+                    }
+                    kept += 1;
+                    last = j;
+                    break;
+                }
+            }
+        }
+        if (kept != n)
+        {
+            frSubN[f] = kept;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /** Record that local {@code i} was read or written, in every subroutine the current frame is inside. */
+    private void touch(int i)
+    {
+        for (int k = 0; k < subN; k++)
+        {
+            subBits[k * subWords + (i >> 5)] |= 1 << (i & 31);
+        }
+    }
+
+    /** An uninitialized object does not pass into or out of a subroutine: before a jsr or a ret, every one
+     *  made by a {@code new} becomes unusable, in the frame its handlers see as well. */
+    private void dropUninit()
+    {
+        for (int i = 0; i < maxLocals; i++)
+        {
+            if (loc[i] < 0 && !isRetAddr(loc[i]))
+            {
+                loc[i] = T_TOP;
+            }
+        }
+        for (int i = 0; i < sp; i++)
+        {
+            if (stk[i] < 0 && !isRetAddr(stk[i]))
+            {
+                stk[i] = T_TOP;
+            }
+        }
+    }
+
+    /** {@code jsr} at {@code pc}: push the return address and enter the subroutine at {@code target}. */
+    private void doJsr(int pc, int target, int len)
+    {
+        if (dry)
+        {
+            nJsr += 1;
+            setLeader(pc);                               // the frame here is what a ret restores from
+            branch(target);
+            if (pc + len < codeLen)
+            {
+                setLeader(pc + len);
+            }
+            return;
+        }
+        for (int i = 0; i < subN; i++)
+        {
+            if (subEntry[i] == target)
+            {
+                fail(E_JSR);                             // a subroutine calling itself
+                return;
+            }
+        }
+        int f = frameAt(pc);
+        if (frRet[f] >= 0)
+        {
+            int r = frameAt(frRet[f]);
+            if (frSet[r])
+            {
+                frDirty[r] = true;                       // its ret restores from this frame, which may have changed
+            }
+        }
+        push(T_RET - target);
+        subEntry[subN] = target;
+        for (int w = 0; w < subWords; w++)
+        {
+            subBits[subN * subWords + w] = 0;
+        }
+        subN += 1;
+        branch(target);
+    }
+
+    /** {@code ret} at {@code pc} through local {@code i}: continue after every jsr to the subroutine. */
+    private void doRet(int pc, int i)
+    {
+        if (i >= maxLocals)
+        {
+            fail(E_LOCAL_INDEX);
+            return;
+        }
+        if (dry)
+        {
+            setLeader(pc);                               // a jsr walked later sends this ret round again
+            return;
+        }
+        if (!isRetAddr(loc[i]))
+        {
+            failType(loc[i], T_TOP);
+            return;
+        }
+        int called = T_RET - loc[i];
+        touch(i);
+        for (int j = 0; j < codeLen && errCode == OK; j++)
+        {
+            if (mark[j] == 0)
+            {
+                continue;
+            }
+            int o = op(j);
+            if (!((o == 168 && j + s2(j + 1) == called) || (o == 201 && j + s4(j + 1) == called)))
+            {
+                continue;
+            }
+            int next = j + (o == 168 ? 3 : 5);
+            if (next >= codeLen)
+            {
+                fail(E_FALL_OFF_END);
+                return;
+            }
+            int jf = frameAt(j);
+            if (frRet[jf] != pc)
+            {
+                if (frRet[jf] >= 0)
+                {
+                    fail(E_JSR);                         // two rets returning to one jsr
+                    return;
+                }
+                frRet[jf] = pc;
+            }
+            if (!frSet[jf])
+            {
+                continue;                                // not reached yet: walking it sends this ret round again
+            }
+            int k = subN - 1;
+            while (k >= 0 && subEntry[k] != called)
+            {
+                k -= 1;
+            }
+            if (k < 0)
+            {
+                fail(E_JSR);                             // a return from a subroutine this is not inside
+                return;
+            }
+            int n = subN;
+            int jb = frBase[jf];
+            for (int v = 0; v < maxLocals; v++)
+            {
+                keepLoc[v] = loc[v];
+                if ((subBits[k * subWords + (v >> 5)] & (1 << (v & 31))) == 0)
+                {
+                    loc[v] = fd[jb + v];
+                }
+            }
+            subN = k;
+            mergeInto(frameAt(next), 0);
+            subN = n;
+            for (int v = 0; v < maxLocals; v++)
+            {
+                loc[v] = keepLoc[v];
+            }
         }
     }
 
@@ -2124,6 +2506,14 @@ public final class BytecodeVerifier
             int pc = frPc[f];
             for (;;)
             {
+                if (nJsr != 0)
+                {
+                    int o = op(pc);
+                    if (o == 168 || o == 169 || o == 201 || (o == 196 && op(pc + 1) == 169))
+                    {
+                        dropUninit();
+                    }
+                }
                 if (exCount != 0)
                 {
                     mergeHandlers(pc);
@@ -2630,11 +3020,16 @@ public final class BytecodeVerifier
             return;
         }
         int v = loc[i];
+        touch(i);
+        if (size == 2)
+        {
+            touch(i + 1);
+        }
         if (t == T_REFERENCE)
         {
             if (!isReference(v))
             {
-                failType(v, t);
+                failType(v, t);                          // a return address too: it can only be stored and ret'ed
                 return;
             }
             push(v);
@@ -2656,9 +3051,18 @@ public final class BytecodeVerifier
             fail(E_LOCAL_INDEX);
             return;
         }
+        touch(i);
+        if (size == 2)
+        {
+            touch(i + 1);
+        }
         if (t == T_REFERENCE)
         {
-            int v = popReference();
+            int v = pop();
+            if (errCode == OK && !isReference(v) && !isRetAddr(v))
+            {
+                failType(v, T_REFERENCE);                // astore takes a return address as well
+            }
             if (errCode == OK)
             {
                 setLocal(i, v);
@@ -2838,14 +3242,38 @@ public final class BytecodeVerifier
         }
         if (o <= 166)
         {
-            popReference();
-            popReference();
+            // The old verifier lets an uninitialized object be stored, loaded and tested for null, nothing else.
+            if (infer)
+            {
+                popObject();
+                popObject();
+            }
+            else
+            {
+                popReference();
+                popReference();
+            }
             branch(pc + s2(pc + 1));
             return false;
         }
         if (o == 167)
         {
             branch(pc + s2(pc + 1));
+            return true;
+        }
+        if (o == 168)
+        {
+            doJsr(pc, pc + s2(pc + 1), 3);
+            return true;
+        }
+        if (o == 169)
+        {
+            doRet(pc, op(pc + 1));
+            return true;
+        }
+        if (o == 201)
+        {
+            doJsr(pc, pc + s4(pc + 1), 5);
             return true;
         }
         if (o == 170 || o == 171)
@@ -2919,13 +3347,25 @@ public final class BytecodeVerifier
         }
         if (o == 194 || o == 195)
         {
-            popReference();
+            if (infer)
+            {
+                popObject();
+            }
+            else
+            {
+                popReference();
+            }
             return false;
         }
         if (o == 196)
         {
             int w = op(pc + 1);
             int i = ClassReader.u2(cls, code0 + pc + 2);
+            if (w == 169)
+            {
+                doRet(pc, i);
+                return true;
+            }
             if (w == 132)
             {
                 iinc(i);
@@ -2972,7 +3412,7 @@ public final class BytecodeVerifier
             branch(pc + s2(pc + 1));
             return false;
         }
-        // 200 goto_w: every other opcode was refused when the instructions were marked.
+        // 200 goto_w: every other opcode was handled above or refused when the instructions were marked.
         branch(pc + s4(pc + 1));
         return true;
     }
@@ -3301,6 +3741,7 @@ public final class BytecodeVerifier
             fail(E_LOCAL_INDEX);
             return;
         }
+        touch(i);
         if (loc[i] != T_INT)
         {
             failType(loc[i], T_INT);
@@ -3614,6 +4055,7 @@ public final class BytecodeVerifier
             if (loc[i] == obj)
             {
                 loc[i] = made;
+                touch(i);
             }
         }
         for (int i = 0; i < sp; i++)
@@ -3651,6 +4093,7 @@ public final class BytecodeVerifier
             if (loc[i] == made)
             {
                 loc[i] = T_TOP;
+                touch(i);
             }
         }
         push(made);
