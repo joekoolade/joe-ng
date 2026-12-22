@@ -340,19 +340,20 @@ Constraints that hold across all phases:
   The JVMS 4.10.1 type checker runs before the first compile of any class loaded at run time and throws
   `VerifyError`; a class older than version 50 is verified by type inference (4.10.2) instead. Still open, in the
   order that matters for the protection `PLAN.md` 3 asks of it:
-  - **`jsr`/`ret` are refused, not verified.** HotSpot's old verifier accepts sound subroutines; here a method that
-    uses one gets `VerifyError`, and neither compiler compiles them anyway. None of the 623 old classes in
-    `junit.jar` uses one. Verifying them and compiling them belong together.
+  - **`jsr`/`ret` are verified (2026-12-21) but not compiled**, so the loader refuses a class that uses one,
+    sound or not. Reaching `jsr` in a compile stops the VM: see the next item.
+  - **A bytecode the compiler cannot compile hangs the board.** `JIT unsupported` prints and the VM stops with
+    the loader lock held; nothing after it answers and `watchdog=15` does not reset. Measured on the Pi
+    2026-12-21 with opcode 0xA8. It should throw (`VerifyError` or `InternalError`) and release the lock.
   - **Inference time is bounded (2026-12-20, `MAX_INFER_PASSES` = 64 walks from one frame; real classes need
     3).** A crafted 64 KB class went from 13.97 s to a refusal in 0.32 s on the Pi. Still open: the cost of ONE
     pass is unbounded beyond the class-file limits (code length times the handlers covering each instruction),
     in the type checker too; not measured.
-  - **The final rules are applied only where the verifier runs (2026-12-20).** HotSpot's class parser applies
-    them to every class; here they are part of `ClassVerify`, so `verify=0` and the image's own classes skip
-    them. The protected check and both final rules are otherwise done (STATUS).
-  - **Not checked: sealed classes** (a class not among its sealed superclass's permitted subclasses), **access
-    to the superclass and superinterfaces** (a package-private superclass in another package), and whether
-    the linker checks member access (private, package-private) at all -- not looked at.
+  - **The class-level rules (final, sealed, supertype kind and access) are applied at run time to classes
+    that arrive at run time only**, with `verify=0` too (2026-12-21); the image's own classes get them on the
+    host from `make test`'s corpus run. Modules are not looked at: HotSpot also refuses a sealed class's
+    subclass in another module and a superclass in a package not exported to the subclass. Whether the linker
+    checks member access (private, package-private) at all: not looked at.
   - **The protected check does not look in superinterfaces for a field.** HotSpot's field lookup tries a
     class's superinterfaces before its superclass; here only superclasses are walked. A difference needs an
     interface constant and a protected superclass field of the same name and type. Not built, not measured.

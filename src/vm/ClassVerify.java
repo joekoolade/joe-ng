@@ -25,13 +25,14 @@ import magic.Magic;
  * {@code /run} -- whose bytes are a heap blob. The classes in the image's own directory were put there by the
  * build and are trusted, the way HotSpot trusts the boot class path ({@code BytecodeVerificationLocal} is off
  * by default) and verifies everything else. {@code /etc/init verify=all} verifies those too, and
- * {@code verify=0} verifies nothing.
+ * {@code verify=0} turns the bytecode verifier off.
  *
  * <p>How: a class of version 50 or later by the type checker over its {@code StackMapTable}; an older class,
  * which has none, by type inference (and a version 50 class again by inference when the type checker refuses
- * it), as HotSpot does. See {@link BytecodeVerifier}. Two rules HotSpot's class parser applies to every class
- * are applied here, to the classes this verifies only: a final class is not extended and a final method is not
- * overridden ({@code IncompatibleClassChangeError}).
+ * it), as HotSpot does. See {@link BytecodeVerifier}. The rules HotSpot's class parser applies to every class
+ * ({@link BytecodeVerifier#checkClass}: supertypes of the right kind, accessible, not final, permitting this
+ * class if sealed; no final method overridden) are applied here to every class that arrives at run time,
+ * with {@code verify=0} too. The image's own classes are checked on the host instead, by {@code make test}.
  *
  * <p>Where: {@link #check} runs at each of the loader's compile entries, just after the class's context is
  * restored and before any compile state is set, under the loader lock. A failure throws {@code VerifyError}
@@ -64,10 +65,6 @@ final class ClassVerify implements VerifyHierarchy
      */
     static void check(int reg)
     {
-        if (mode == MODE_OFF)
-        {
-            return;
-        }
         ClassFileView v = Loader.gView;
         if (reg < 0 || !ClassRegistry.clTab[reg].base.EQ(v.base))
         {
@@ -78,7 +75,7 @@ final class ClassVerify implements VerifyHierarchy
         {
             return;
         }
-        if (mode == MODE_LOADED && !VMGc.inHeap(v.base.toLong()))
+        if (mode != MODE_ALL && !VMGc.inHeap(v.base.toLong()))
         {
             if (c != null)
             {
@@ -89,7 +86,13 @@ final class ClassVerify implements VerifyHierarchy
         lastLen = -1;                                    // nothing is remembered from one class to the next
         long t0 = Magic.readCNTPCT_EL0();
         BytecodeVerifier bv = new BytecodeVerifier(v.bytes, v.cp, v.cpTag, v.cpCount, v.afterCp, INSTANCE);
-        int r = bv.verifyClass();
+        // The compilers do not compile jsr/ret, and reaching one in a compile stops the VM with the loader lock
+        // held (measured on the Pi 2026-12-21: "JIT unsupported ... a=0xA8", then no answer). So a class that
+        // uses a subroutine is refused here even when the subroutine is sound.
+        bv.refuseSubroutines = true;
+        // verify=0 turns off the bytecode verifier, not the class-level rules: HotSpot's class parser applies
+        // those whatever -Xverify says.
+        int r = mode == MODE_OFF ? bv.checkClass() : bv.verifyClass();
         long ticks = Magic.readCNTPCT_EL0() - t0;
         statTicks += ticks;
         statMethods += bv.statMethods;
@@ -143,15 +146,25 @@ final class ClassVerify implements VerifyHierarchy
     }
 
     /**
-     * {@code VerifyError("a.b.C.method(desc) at pc N: verifier error K")}. A final class extended or a final
-     * method overridden is an {@code IncompatibleClassChangeError}, as HotSpot throws for them; the first has
-     * no method to name.
+     * {@code VerifyError("a.b.C.method(desc) at pc N: verifier error K")}. A class-level rule broken is an
+     * {@code IncompatibleClassChangeError}, or an {@code IllegalAccessError} for a supertype that is not
+     * accessible, as HotSpot throws for them; only a final method overridden has a method to name.
      */
     private static Error refused(ClassFileView v, BytecodeVerifier bv, int r)
     {
         Address base = v.base.toAddress();
         Address nameU = base.plus(v.thisNameOff);
-        boolean icce = r == BytecodeVerifier.E_FINAL_CLASS || r == BytecodeVerifier.E_FINAL_METHOD;
+        int kind = THROW_VERIFY;
+        if (r == BytecodeVerifier.E_FINAL_CLASS || r == BytecodeVerifier.E_FINAL_METHOD
+                || r == BytecodeVerifier.E_SUPER_INTERFACE || r == BytecodeVerifier.E_NOT_INTERFACE
+                || r == BytecodeVerifier.E_SEALED)
+        {
+            kind = THROW_ICCE;
+        }
+        else if (r == BytecodeVerifier.E_SUPER_ACCESS)
+        {
+            kind = THROW_ACCESS;
+        }
         if (bv.errMethod == 0)
         {
             byte[] w = Magic.bytes(": verifier error ");
@@ -159,7 +172,7 @@ final class ClassVerify implements VerifyHierarchy
             int q = Loader.putDotted(m, 0, nameU);
             q = RuntimeEntrypoints.putAsciiAt(m, q, w);
             q = putDec(m, q, r);
-            return thrown(icce, m, q);
+            return thrown(kind, m, q);
         }
         Address mNameU = base.plus(v.cp[ClassBytes.u2(base.plus(bv.errMethod + 2))]);
         Address mDescU = base.plus(v.cp[ClassBytes.u2(base.plus(bv.errMethod + 4))]);
@@ -175,10 +188,14 @@ final class ClassVerify implements VerifyHierarchy
         p = putDec(msg, p, bv.errPc);
         p = RuntimeEntrypoints.putAsciiAt(msg, p, why);
         p = putDec(msg, p, r);
-        return thrown(icce, msg, p);
+        return thrown(kind, msg, p);
     }
 
-    private static Error thrown(boolean icce, byte[] msg, int p)
+    private static final int THROW_VERIFY = 0;
+    private static final int THROW_ICCE = 1;
+    private static final int THROW_ACCESS = 2;
+
+    private static Error thrown(int kind, byte[] msg, int p)
     {
         byte[] cut = new byte[p];
         int i = 0;
@@ -187,12 +204,16 @@ final class ClassVerify implements VerifyHierarchy
             cut[i] = msg[i];
             i += 1;
         }
-        if (icce)
+        byte[] cls = Magic.bytes("java/lang/VerifyError");
+        if (kind == THROW_ICCE)
         {
-            return (Error) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(
-                    Magic.bytes("java/lang/IncompatibleClassChangeError"), cut));
+            cls = Magic.bytes("java/lang/IncompatibleClassChangeError");
         }
-        return (Error) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(Magic.bytes("java/lang/VerifyError"), cut));
+        else if (kind == THROW_ACCESS)
+        {
+            cls = Magic.bytes("java/lang/IllegalAccessError");
+        }
+        return (Error) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(cls, cut));
     }
 
     private static int putDec(byte[] out, int p, int v)
@@ -384,6 +405,47 @@ final class ClassVerify implements VerifyHierarchy
             return -1;
         }
         return ClassBytes.u2(blob.plus((long) lastAfter));
+    }
+
+    public int permits(byte[] sup, int supOff, int supLen, byte[] sub, int subOff, int subLen)
+    {
+        Address blob = blobOf(sup, supOff, supLen);
+        if (blob.isZero())
+        {
+            return -1;
+        }
+        if (ClassBytes.u2(blob.plus(6L)) < 61)
+        {
+            return 0;                                    // the attribute means nothing before version 61
+        }
+        Address p = blob.plus(lastAfter + 6L);           // access_flags, this_class, super_class
+        p = p.plus(2L + ClassBytes.u2(p) * 2L);          // interfaces
+        p = skipMembers(skipMembers(p));                 // fields, methods
+        byte[] attr = Magic.bytes("PermittedSubclasses");
+        int n = ClassBytes.u2(p);
+        p = p.plus(2L);
+        int i = 0;
+        while (i < n)
+        {
+            if (utf8Is(utf8At(blob, ClassBytes.u2(p)), attr, 0, attr.length))
+            {
+                int count = ClassBytes.u2(p.plus(6L));
+                int k = 0;
+                while (k < count)
+                {
+                    Address ce = utf8At(blob, ClassBytes.u2(p.plus(8L + 2L * k)));   // the Class entry's body
+                    if (utf8Is(utf8At(blob, ClassBytes.u2(ce)), sub, subOff, subLen))
+                    {
+                        return 1;
+                    }
+                    k += 1;
+                }
+                return count == 0 ? 0 : 2;
+            }
+            p = p.plus(6L + ClassBytes.u4(p.plus(2L)));
+            i += 1;
+        }
+        return 0;
     }
 
     public int memberFlags(byte[] cls, int clsOff, int clsLen, byte[] name, int nameOff, int nameLen,

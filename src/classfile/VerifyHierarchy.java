@@ -54,6 +54,12 @@ public interface VerifyHierarchy
     /** The {@code access_flags} of the named class, or -1 when it cannot be found. */
     int classFlags(byte[] name, int off, int len);
 
+    /** Whether the named class, {@code sup}, permits {@code sub} as a direct subclass: 0 when {@code sup} is not
+     *  sealed (it has no {@code PermittedSubclasses} attribute, an empty one, or is older than version 61, in
+     *  which the attribute means nothing), 1 when it is sealed and lists {@code sub}, 2 when it is sealed and
+     *  does not, -1 when {@code sup} cannot be found. */
+    int permits(byte[] sup, int supOff, int supLen, byte[] sub, int subOff, int subLen);
+
     /** The {@code access_flags} of the field (or, with {@code method}, the method) of this name and descriptor
      *  that the named class itself declares; -1 when it declares none, -2 when the class cannot be found. Its
      *  superclasses are not searched: the verifier walks them. */
