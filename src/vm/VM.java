@@ -4087,9 +4087,10 @@ public final class VM
     /**
      * Report an on-metal JIT compile failure (the {@link compiler.Symbols} fail() seam, metal side) over
      * the UART so an unsupported bytecode/intrinsic in a loaded class is NAMED rather than a silent hang.
-     * reason = the Symbols.FAIL_* code; for FAIL_OPCODE a = the opcode, b = the bytecode position.
+     * reason = the Symbols.FAIL_* code; for FAIL_OPCODE a = the opcode, b = the bytecode position. Answers the
+     * {@code InternalError} for the caller to throw.
      */
-    static void jitFail(int reason, int a, int b)
+    static InternalError jitFail(int reason, int a, int b)
     {
         Uart.write(Magic.bytes("\nJIT unsupported: reason="));
         printDec(reason);
@@ -4100,6 +4101,48 @@ public final class VM
         Uart.write(Magic.bytes(" in "));
         Loader.printCompiling();
         Uart.putc(0x0A);
+        byte[] head = Magic.bytes("JIT unsupported: reason ");
+        byte[] msg = new byte[head.length + 40];
+        int p = RuntimeEntrypoints.putAsciiAt(msg, 0, head);
+        p = putDecAt(msg, p, reason);
+        p = RuntimeEntrypoints.putAsciiAt(msg, p, Magic.bytes(" a "));
+        p = putDecAt(msg, p, a);
+        p = RuntimeEntrypoints.putAsciiAt(msg, p, Magic.bytes(" b "));
+        p = putDecAt(msg, p, b);
+        byte[] cut = new byte[p];
+        int i = 0;
+        while (i < p)
+        {
+            cut[i] = msg[i];
+            i += 1;
+        }
+        return (InternalError) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(
+                Magic.bytes("java/lang/InternalError"), cut));
+    }
+
+    private static int putDecAt(byte[] out, int p, int v)
+    {
+        if (v < 0)
+        {
+            out[p] = (byte) '-';
+            p += 1;
+            v = -v;
+        }
+        int digits = 1;
+        int t = v;
+        while (t >= 10)
+        {
+            t /= 10;
+            digits += 1;
+        }
+        int q = p + digits;
+        while (q > p)
+        {
+            q -= 1;
+            out[q] = (byte) ('0' + v % 10);
+            v /= 10;
+        }
+        return p + digits;
     }
 
     /**

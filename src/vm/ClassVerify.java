@@ -86,9 +86,9 @@ final class ClassVerify implements VerifyHierarchy
         lastLen = -1;                                    // nothing is remembered from one class to the next
         long t0 = Magic.readCNTPCT_EL0();
         BytecodeVerifier bv = new BytecodeVerifier(v.bytes, v.cp, v.cpTag, v.cpCount, v.afterCp, INSTANCE);
-        // The compilers do not compile jsr/ret, and reaching one in a compile stops the VM with the loader lock
-        // held (measured on the Pi 2026-12-21: "JIT unsupported ... a=0xA8", then no answer). So a class that
-        // uses a subroutine is refused here even when the subroutine is sound.
+        // The compilers do not compile jsr/ret, so a class that uses a subroutine is refused here even when the
+        // subroutine is sound: a VerifyError for the class, not an InternalError at whichever call first
+        // reaches the method.
         bv.refuseSubroutines = true;
         // verify=0 turns off the bytecode verifier, not the class-level rules: HotSpot's class parser applies
         // those whatever -Xverify says.

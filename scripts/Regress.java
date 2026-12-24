@@ -80,14 +80,16 @@ public final class Regress
     private static final Pattern NOISE = Pattern.compile("^launch|^  batch|INITIALIZER RUNNING|^  \\.\\.\\.|^$"
             + "|UNREGISTERED SUPER|arrayadopt|NULL CLASS LITERAL|TRAP-WIRED|^\\[main|^gc:|^qemu|bakeMemosDropped"
             + "|sync: static|ARRAY ELEMENT|^  iface tier|UNRESOLVED STATIC|CTOR SKIPPED|^    tried|HUGE body"
-            + "|^code arena|^gcmap|^gcroots|^gcheap|^heap MISS|^optjit");
+            + "|^code arena|^gcmap|^gcroots|^gcheap|^heap MISS|^optjit|^JIT unsupported");
 
     /** The VM printed this and halted for good (Heap, VMScheduler: a {@code wfe} spin), so no end marker follows. */
     private static final String HALTED = "|code arena OOM|heap OOM|large region OOM|MONITOR TABLE FULL";
 
-    /** A solo run is over: the program returned, or the VM stopped it. */
+    /** A solo run is over: the program returned, or the VM stopped it. Not "JIT unsupported": since 2026-12-21
+     *  that is an InternalError thrown to the program, and the VM goes on (the one place that still halts after
+     *  it, Relocator, prints "Halting."). */
     private static final Pattern SOLO_END = Pattern.compile("\\[main returned normally\\]|\\[exit status=|^Exception in thread"
-            + "|DENYLIST TRAP|^ *FAULT|BOOT RE-ENTERED|LINK FAILED|JIT unsupported|TAIL TARGET IS 0|Halting\\."
+            + "|DENYLIST TRAP|^ *FAULT|BOOT RE-ENTERED|LINK FAILED|TAIL TARGET IS 0|Halting\\."
             + "|LAZY INDEX OUT OF RANGE|CAP EXCEEDED" + HALTED);
 
     /** A batch is over. Not "Exception in thread": a probe's own background thread may print that and go on. */

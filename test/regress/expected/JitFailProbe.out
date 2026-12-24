@@ -1,0 +1,13 @@
+first call: ran or refused
+second call: ran or refused
+same class, another method: 7
+after a failed call: 5050
+class initializer: ran or refused
+class initializer again: ran or refused
+after a failed initializer: x5
+constructor by reflection: ran or refused
+static method by reflection: ran or refused
+after reflection: 4
+another thread, after a collection: 12
+third call: ran or refused
+done
