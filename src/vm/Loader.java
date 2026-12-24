@@ -645,6 +645,7 @@ public final class Loader
         // A class the bytecode verifier refuses (ClassVerify): thrown under the loader lock too.
         pullClass(Magic.bytes("java/lang/VerifyError"));
         pullClass(Magic.bytes("java/lang/IncompatibleClassChangeError"));   // ClassVerify: a class-level rule broken
+        pullClass(Magic.bytes("java/lang/InternalError"));                  // VM.jitFail: a body the compiler cannot compile
         pullClass(Magic.bytes("java/lang/IllegalAccessError"));             // ClassVerify: a supertype not accessible
         // System.in's empty-stream seed needs this class present; nothing else guarantees it, and a program
         // that touches System.in would otherwise find null (see seedSystemIn). Tiny, and loaded once.
@@ -4230,6 +4231,25 @@ public final class Loader
     /** Compiles done once (relocatable), and those that fell back to the two passes. */
     static int singleDone;
     static int singleFellBack;
+    /** Compiles a throw ended, backed out. */
+    static int singleThrew;
+
+    /**
+     * A compile entry's {@link #compile} threw: put back the compile flags the entry had saved and drop the
+     * reloc sites the compile recorded, as the entry does itself after a compile it abandons. Without this a
+     * failed compile left {@code lzCompiling} and {@code compileReuseTib} set for every compile after it.
+     */
+    static void compileFailed(boolean reuseWas, boolean compilingWas, boolean retriedWas, int pullWas,
+            int retriesWas, int rcMark, int rsMark)
+    {
+        compileReuseTib = reuseWas;
+        lzCompiling = compilingWas;
+        lzRetried = retriedWas;
+        lzPullN = pullWas;
+        odRetries = retriesWas;
+        Relocator.truncateRelocs(rcMark);
+        Relocator.rsCount = rsMark;
+    }
 
     /**
      * COMPILE ONCE, as HotSpot (a CodeBuffer with relocations, copied into an exact-size nmethod) and Jikes RVM (a
@@ -4283,14 +4303,32 @@ public final class Loader
                 fx[i] = JitFixups.begin();
                 codeRootOwner = JitFixups.owner(i);         // a placeholder owner, never inside a swept range
                 Relocator.relocRecording = 1;
+                boolean threw = true;
                 try
                 {
                     res[i] = compileMethod(i, 0L, true, true);
+                    threw = false;
                 }
                 finally
                 {
                     Relocator.relocRecording = 0;
                     fx[i].end();
+                    if (threw)
+                    {
+                        // The compiler gave up on this body (MetalSymbols.fail) or something it called threw:
+                        // back out exactly as for a compile that cannot be placed, and let the throw go on.
+                        codeRootOwner = ownerBefore;
+                        Relocator.dropTagged(rcStart, rsStart);
+                        long kept = rootMark - (codeRootsDropped - droppedMark);
+                        ownRoots(kept < 0L ? 0L : kept, 0);
+                        int k = 0;
+                        while (k < n)
+                        {
+                            mBuf.set(k, 0L);
+                            k += 1;
+                        }
+                        singleThrew += 1;
+                    }
                 }
                 ok = !lastBaseRead;
             }

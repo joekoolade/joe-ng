@@ -409,7 +409,16 @@ final class ClassInitializer
         // initializer's ACC_SYNCHRONIZED is ignored), and the convenience overload that used to supply
         // that 0 silently is deleted, because it is what let THREE compile paths drop the monitor without
         // a word: compileMethodOnDemand (reflection), compileSigOnDemand (phase-A cells) and two probes.
-        long buf = Loader.compile(clinitCode[i], clinitCodeLen[i], clinitDescOff[i], clinitStatic[i], 0);
+        long buf;
+        try
+        {
+            buf = Loader.compile(clinitCode[i], clinitCodeLen[i], clinitDescOff[i], clinitStatic[i], 0);
+        }
+        catch (Throwable t)
+        {
+            Loader.compileFailed(reuseWas, outerCompiling, outerRetried, outerPullN, myRetry, rcMark, rsMark);
+            throw t;
+        }
         Loader.lzCompiling = outerCompiling;
         Loader.compileReuseTib = reuseWas;
         boolean pulled = Loader.lzPullN > 0;

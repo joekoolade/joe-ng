@@ -824,6 +824,7 @@ final class Relocator
             if (d > 0x07FFFFFFL || d < -0x08000000L)
             {
                 VM.jitFail(Symbols.FAIL_BL_RANGE, (int) (rcAddr.get(i) >> 12), (int) (target >> 12));
+                board.Uart.write(Magic.bytes("Halting.\n"));   // mid-patch: installed code already names this site
                 for (;;) { }
             }
             int off = (int) (d >> 2);

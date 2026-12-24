@@ -275,7 +275,15 @@ final class LazyCompiler
         Loader.lzRetried = false;
         int myRetry = Loader.odRetries;                       // THIS compile's retries so far: captured, and the
         Loader.odRetries = 0;                                 //   global cleared so a NESTED compile gets its own
-        Loader.compile(code, ClassBytes.codeLength(code), descOff, isStatic, isSync);
+        try
+        {
+            Loader.compile(code, ClassBytes.codeLength(code), descOff, isStatic, isSync);
+        }
+        catch (Throwable t)
+        {
+            Loader.compileFailed(reuseWas, outerCompiling, outerRetried, outerPullN, myRetry, rcMark, rsMark);
+            throw t;
+        }
         Loader.lzCompiling = outerCompiling;
         Loader.compileReuseTib = reuseWas;
         boolean pulled = Loader.lzPullN > 0;
@@ -603,7 +611,15 @@ final class LazyCompiler
         Loader.lzRetried = false;
         int myRetry = Loader.odRetries;                       // THIS compile's retries so far: captured, and the
         Loader.odRetries = 0;                                 //   global cleared so a NESTED compile gets its own
-        Loader.compile(code, ClassBytes.codeLength(code), descOff, isStatic, isSync);
+        try
+        {
+            Loader.compile(code, ClassBytes.codeLength(code), descOff, isStatic, isSync);
+        }
+        catch (Throwable t)
+        {
+            Loader.compileFailed(reuseWas, outerCompiling, outerRetried, outerPullN, myRetry, rcMark, rsMark);
+            throw t;
+        }
         Loader.lzCompiling = outerCompiling;
         Loader.compileReuseTib = reuseWas;
         boolean pulled = Loader.lzPullN > 0;
@@ -934,7 +950,16 @@ final class LazyCompiler
         Loader.lzCompiling = true;                             // collect the classes this body actively uses
         Loader.lzPullN = 0;
         Loader.lzRetried = false;
-        long buf = Loader.compile(code, len, descOff, isStatic, isSync);
+        long buf;
+        try
+        {
+            buf = Loader.compile(code, len, descOff, isStatic, isSync);
+        }
+        catch (Throwable t)
+        {
+            Loader.compileFailed(reuseWas, false, false, 0, Loader.odRetries, rcMark, rsMark);
+            throw t;
+        }
         Loader.lzCompiling = false;
         if (Loader.lzPullN > 0)
         {
@@ -963,7 +988,15 @@ final class LazyCompiler
                 }
             }
             Loader.lzCompiling = true;
-            buf = Loader.compile(code, len, descOff, isStatic, isSync);
+            try
+            {
+                buf = Loader.compile(code, len, descOff, isStatic, isSync);
+            }
+            catch (Throwable t)
+            {
+                Loader.compileFailed(reuseWas, false, false, 0, Loader.odRetries, rcMark, rsMark);
+                throw t;
+            }
             Loader.lzCompiling = false;
         }
         Loader.compileReuseTib = reuseWas;

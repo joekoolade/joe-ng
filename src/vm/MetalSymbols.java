@@ -622,14 +622,15 @@ class MetalSymbols implements Symbols
     {
     }
 
-    /** A compile failure on metal is unrecoverable and message-free: halt. */
+    /**
+     * A compile failure on metal: name it over the UART and throw {@code InternalError} out of the compile.
+     * It used to spin here for ever with the loader lock held, so one method the compiler could not compile
+     * stopped every later compile on the board (measured on the Pi 2026-12-21, opcode 0xA8). The compile
+     * entries back the half-built compile out ({@link Loader#compileFailed}).
+     */
     public void fail(int reason, int a, int b)
     {
-        VM.jitFail(reason, a, b);           // name the gap over the UART (unsupported bytecode/intrinsic/...)
-        for (;;)
-        {
-            // then halt — a JIT bug or an unsupported bytecode; nothing to recover to
-        }
+        throw VM.jitFail(reason, a, b);
     }
 
     /** BL from the current position in {@code cb} to an absolute {@code target}. */
@@ -645,8 +646,7 @@ class MetalSymbols implements Symbols
         long d = target - here;                         // A64 bl reaches +-128 MiB (26-bit word offset)
         if (d > 0x07FFFFFFL || d < -0x08000000L)
         {
-            VM.jitFail(Symbols.FAIL_BL_RANGE, (int) (here >> 12), (int) (target >> 12));
-            for (;;) { }
+            throw VM.jitFail(Symbols.FAIL_BL_RANGE, (int) (here >> 12), (int) (target >> 12));
         }
         int words = (int) (d >> 2);
         cb.emit(A64Enc.bl(words));

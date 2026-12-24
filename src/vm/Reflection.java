@@ -780,7 +780,15 @@ final class Reflection
         int myRetry = Loader.odRetries;                       // THIS compile's retries so far: captured, and the
         Loader.odRetries = 0;                                 //   global cleared so a NESTED compile gets its own
         // JLS 8.8.3 forbids `synchronized` on a constructor, so isSync is 0 by the language, not by omission.
-        Loader.compile(code, ClassBytes.codeLength(code), descOff, 0, 0);           // <init> is an instance method (receiver = the new object)
+        try
+        {
+            Loader.compile(code, ClassBytes.codeLength(code), descOff, 0, 0);   // <init> is an instance method
+        }
+        catch (Throwable t)
+        {
+            Loader.compileFailed(reuseWas, outerCompiling, outerRetried, outerPullN, myRetry, rcMark, rsMark);
+            throw t;
+        }
         Loader.lzCompiling = outerCompiling;
         Loader.compileReuseTib = reuseWas;
         boolean pulled = Loader.lzPullN > 0;

@@ -341,10 +341,13 @@ Constraints that hold across all phases:
   `VerifyError`; a class older than version 50 is verified by type inference (4.10.2) instead. Still open, in the
   order that matters for the protection `PLAN.md` 3 asks of it:
   - **`jsr`/`ret` are verified (2026-12-21) but not compiled**, so the loader refuses a class that uses one,
-    sound or not. Reaching `jsr` in a compile stops the VM: see the next item.
-  - **A bytecode the compiler cannot compile hangs the board.** `JIT unsupported` prints and the VM stops with
-    the loader lock held; nothing after it answers and `watchdog=15` does not reset. Measured on the Pi
-    2026-12-21 with opcode 0xA8. It should throw (`VerifyError` or `InternalError`) and release the lock.
+    sound or not.
+  - **A bytecode the compiler cannot compile throws `InternalError` (2026-12-21; it hung the board).** Still
+    open: `Relocator`'s out-of-range branch at patch time still halts (it prints `Halting.` now); the
+    two-pass compile path (`singleCompile` off, or a compile that fell back) was not exercised with a failure;
+    a class whose initializer fails this way is left the way the loader leaves any failed initializer, which
+    was not compared with HotSpot's `NoClassDefFoundError` on later use. `multianewarray` of more than 4
+    dimensions is the one refusal javac output can reach.
   - **Inference time is bounded (2026-12-20, `MAX_INFER_PASSES` = 64 walks from one frame; real classes need
     3).** A crafted 64 KB class went from 13.97 s to a refusal in 0.32 s on the Pi. Still open: the cost of ONE
     pass is unbounded beyond the class-file limits (code length times the handlers covering each instruction),

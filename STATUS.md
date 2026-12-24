@@ -4,6 +4,34 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A METHOD THE COMPILER CANNOT COMPILE THROWS; IT USED TO STOP THE BOARD (2026-12-21, branch `jit-fail-throws`).**
+  - **Before.** MEASURED on the Pi, trial `24a6e26709ad907b`: a call of a method holding `jsr` printed
+    `JIT unsupported: reason=0 a=0xA8` and nothing answered again. READ, not inferred: `MetalSymbols.fail`
+    printed and then spun in `for (;;)`, inside the compile, so the loader lock was never released and every
+    later compile waited on it. Interrupts were still taken, which is why `watchdog=15` saw nothing.
+  - **Change.** `VM.jitFail` builds an `InternalError` with the same reason and `MetalSymbols.fail` throws it
+    (so does the out-of-range `bl` in `MetalSymbols.emitBl`). `Loader.compileOnce` backs a compile that threw
+    out the way it backs out one it cannot place; the five compile entries (`LazyCompiler` three,
+    `Reflection`, `ClassInitializer`) restore their compile flags and drop the compile's reloc sites
+    (`Loader.compileFailed`). `Relocator`'s out-of-range branch at patch time still halts, and prints
+    `Halting.`. `scripts/Regress.java` no longer reads `JIT unsupported` as the end of a run.
+  - **MEASURED, virt.** New `JitFailProbe` (solo): a `multianewarray` of 5 and 6 dimensions, which the
+    compiler refuses and the verifier accepts, reached by a first call, a class initializer, a constructor
+    through reflection and a static method through reflection; after each, classes never loaded before
+    compile and run, on another thread too, after a collection. Passes, with VerifyRulesProbe, VerifyProbe
+    and InvokeGapProbe. `make test` rc 0.
+  - **MEASURED, Pi, trial `7901fa4c6e9dd77b` with `verify=0`** (so the `jsr` class reaches the compiler): the
+    call that stopped the board answers `InternalError: JIT unsupported: reason 0 a 168 b 1`; the probe (as
+    `JitFailPi`) prints the stock JVM's 13 lines; one suite run after both, 14 of 14.
+  - **MEASURED, full regression on main `39bdaee` before this change, virt:** 241 of 241. 15 probes differed
+    only in a batch: batch 3 and batch 7 each stopped on `large region OOM` (at ExecutorProbe and
+    PretenureProbe), and JarVerifyProbe differed in batch 6. The same two stops are in the logs of 4 and 6 of
+    the 6 earlier full runs kept in `/tmp/joeng-regress`.
+  - **MEASURED, full regression on this branch, virt:** 242 of 242; 4 differed only in a batch (JarVerifyProbe,
+    and batch 7's `large region OOM` at PretenureProbe again; batch 3 did not stop this time).
+  - **Not done.** See BACKLOG: the two-pass path with a failure, the state of a class whose initializer
+    failed this way.
+
 - **BYTECODE VERIFIER: SEALED CLASSES, SUPERTYPE RULES, SUBROUTINES (2026-12-21, branch `verify-sealed-jsr`).**
   - **Before.** A class extending a package-private class of another package, naming an interface as its
     superclass or a class as a superinterface, or extending a sealed class that does not list it, loaded and
