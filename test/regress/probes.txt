@@ -192,6 +192,7 @@ VerifyProbe              solo             # the bytecode verifier refuses four u
 VerifyAccessProbe        solo             # the verifier's protected check and the final rules: 12 broken classes refused, 8 sound ones run
 VerifyRulesProbe         solo             # supertype kind and access, sealed classes, and unsound jsr/ret subroutines: 17 broken classes refused, 7 sound ones linked
 JitFailProbe             solo             # a method the compiler refuses (multianewarray of 5 dimensions) throws InternalError and the VM goes on compiling; alone because a failure here used to stop the whole boot
+LargeHeapProbe           solo             # 80 MB of large arrays against the 64 MiB large-object region, and 1200 zip streams never ended; alone because it is about the state of the whole heap
 SecurityStockProbe
 LazyVarHandleProbe
 JarVerifyProbe

@@ -1,0 +1,7 @@
+round 1 arrays intact big 605550330
+round 2 arrays intact big 1211100660
+round 3 arrays intact big 1816650990
+600 round trips, packed smaller
+ended deflater: java.lang.IllegalStateException: Deflater has been closed
+round 4 arrays intact big 2422201320
+done

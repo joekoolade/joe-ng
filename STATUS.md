@@ -4,6 +4,37 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **`large region OOM` NO LONGER HALTS, AND UN-ENDED ZIP STREAMS ARE COLLECTED (2026-12-24, branch `large-region-oom`).**
+  - **Before.** Two batches of the full regression stopped on `large region OOM` in most runs (batch 3 at
+    ExecutorProbe, batch 7 at PretenureProbe). MEASURED with a new report at the stop (`Heap.largeReport`):
+    batch 7 asked for 6,330 KB with 18,260 KB free in 65 blocks, the largest 4,692 KB, 41 MB live of 64 MB;
+    batch 3 asked for 128-256 KB with 62 MB live. So two causes.
+  - **Cause 1, fragmentation.** The large-object region does not move its objects, and a request larger than
+    its largest free block halted the VM without trying the small arena (128 MB on core 0, by its constants;
+    how full it was at the stops was not measured).
+    **Change:** such a request, after the collection, is served from the small arena (`Heap.allocLocked` falls
+    through; counters `Heap.largeOverflow`, `largeOverflowBytes`). Cores 1-3 already allocate every large object
+    that way. This is the fallback, not compaction.
+  - **Cause 2, a leak.** MEASURED from a block-by-block dump of the region (`largelog=2`) in batch 3: 209
+    `int[]` of 132 KB, 207 of 68 KB and 100 `byte[]` of 68 KB, 48 MB together -- the tables of about 104
+    `zip.ZlibDeflate`. READ: `Deflater`/`Inflater` kept their stream in a static table (`MetalZStreams`) and only
+    `end()` removed it; stock relies on a `Cleaner`, and ours never runs on collection. **Change:** the stream is a
+    field of the `zsRef` object, so it dies with its owner; the table is gone. Five natives of each overlay went
+    from static to instance for that; call sites unchanged.
+  - **MEASURED, virt.** Batch 3 six times after the leak fix: 23 of 23 each, 0 requests overflowed the region
+    (before: the overflow report printed in the one run that had it on, so the instrument fires). Batch 7:
+    23 of 23, two overflows (the 6.3 MB and 14.2 MB requests). New `LargeHeapProbe` (solo): 80 MB of 1 MB
+    arrays held at once, half freed, then a 6 MB array, four rounds, every array checked; 600 `Deflater` and 600
+    `Inflater` used and never ended. Passes; **control: main's sources stop on it with `large region OOM`**.
+    Full regression: **243 of 243, no batch stopped**; JarVerifyProbe alone still differs in its batch
+    (unchanged, not looked at). `make test` and `make overlaycheck` rc 0.
+  - **MEASURED, Pi, trial `a9d182be98e2e240`:** the probe (as `LargeHeapPi`, through `/run`) twice in one boot,
+    the stock JVM's 7 lines both times, about 2.0 s a run. NOT measured there: how many requests overflowed
+    (the serial capture was not running), and the suite (its runner was purged from /tmp).
+  - **Seen, not followed:** our compressor packs the probe's 3,000-byte text to 40 bytes where the host's zlib
+    gives 41; both inflate to the text.
+  - **Not done.** BACKLOG, Collector: a really full heap still halts with `heap OOM`; `Cleaner` on collection.
+
 - **A METHOD THE COMPILER CANNOT COMPILE THROWS; IT USED TO STOP THE BOARD (2026-12-21, branch `jit-fail-throws`).**
   - **Before.** MEASURED on the Pi, trial `24a6e26709ad907b`: a call of a method holding `jsr` printed
     `JIT unsupported: reason=0 a=0xA8` and nothing answered again. READ, not inferred: `MetalSymbols.fail`

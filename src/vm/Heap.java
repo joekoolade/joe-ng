@@ -543,6 +543,75 @@ public final class Heap implements Uninterruptible
         return p;
     }
 
+    /** Large requests the large region could not place after a collection, served from the small arena. */
+    public static long largeOverflow;
+    public static long largeOverflowBytes;
+    /** {@code /etc/init largelog=1}: report the large region's state at each such request; 2: every block too. */
+    public static int largeLog;
+
+    /**
+     * What the large region holds, read from its bump pointer and free list at the moment of the call: the
+     * request, the room never handed out, and the free list's blocks, bytes and largest block. Live bytes
+     * are the rest of the region.
+     */
+    static void largeReport(long want)
+    {
+        long bumped = Address.fromLong(LARGE_PTR_CELL).loadLong();
+        long blocks = 0L;
+        long bytes = 0L;
+        long largest = 0L;
+        Address f = Address.fromLong(LARGE_FREE_CELL).loadAddress();
+        while (!f.isZero())
+        {
+            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+            blocks += 1L;
+            bytes += fsize;
+            if (fsize > largest)
+            {
+                largest = fsize;
+            }
+            f = f.loadAddress();
+        }
+        board.Uart.write(Magic.bytes("  large region: request "));
+        VM.printDec((int) (want >> 10));
+        board.Uart.write(Magic.bytes(" KB, never used "));
+        VM.printDec((int) ((LARGE_LIMIT - bumped) >> 10));
+        board.Uart.write(Magic.bytes(" KB, free list "));
+        VM.printDec((int) blocks);
+        board.Uart.write(Magic.bytes(" blocks "));
+        VM.printDec((int) (bytes >> 10));
+        board.Uart.write(Magic.bytes(" KB largest "));
+        VM.printDec((int) (largest >> 10));
+        board.Uart.write(Magic.bytes(" KB, live "));
+        VM.printDec((int) ((bumped - LARGE_BASE - bytes) >> 10));
+        board.Uart.write(Magic.bytes(" KB of "));
+        VM.printDec((int) ((LARGE_LIMIT - LARGE_BASE) >> 10));
+        board.Uart.write(Magic.bytes(" KB\n"));
+        if (largeLog < 2)
+        {
+            return;
+        }
+        Address p = Address.fromLong(LARGE_BASE);          // largelog=2: every block, in address order
+        while (p.toLong() < bumped)
+        {
+            long st = p.plus(ObjectModel.STATUS_OFFSET).loadLong();
+            long size = st & -8L;
+            if (size <= 0L)
+            {
+                return;
+            }
+            board.Uart.write(Magic.bytes((st & FREE_FLAG) != 0L ? "  LR free " : "  LR live "));
+            VM.printDec((int) (size >> 10));
+            if ((st & FREE_FLAG) == 0L)
+            {
+                board.Uart.write(Magic.bytes(" KB "));
+                HeapShadow.printTypeOf(p.loadLong());
+            }
+            board.Uart.putc((byte) 0x0A);
+            p = p.plus(size);
+        }
+    }
+
     /** Push a run onto the large region's free list. */
     public static void addFreeLarge(Address a, long size)
     {
@@ -2222,10 +2291,16 @@ public final class Heap implements Uninterruptible
             {
                 return big;
             }
-            board.Uart.write(Magic.bytes("large region OOM\n"));
-            while (true)
+            // No block of the large region fits, after a collection: it does not move its objects, so free
+            // space in pieces is no use to a request larger than the largest piece. The request goes to the
+            // small arena below instead, which takes a block of any size (cores 1-3 have no large region and
+            // allocate every large object that way). It used to halt here with "large region OOM".
+            largeOverflow = largeOverflow + 1L;
+            largeOverflowBytes = largeOverflowBytes + (long) aligned;
+            if (largeLog != 0)
             {
-                Magic.wfe();
+                board.Uart.write(Magic.bytes("large region full\n"));
+                largeReport((long) aligned);
             }
         }
         Address freeCell = Address.fromLong(FREE_CELL + core * 8L);

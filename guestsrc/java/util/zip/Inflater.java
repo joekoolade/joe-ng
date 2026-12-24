@@ -108,7 +108,7 @@ public class Inflater implements AutoCloseable {
      */
     @SuppressWarnings("this-escape")
     public Inflater(boolean nowrap) {
-        this.zsRef = new InflaterZStreamRef(this, init(nowrap));
+        this.zsRef = new InflaterZStreamRef(this, init(nowrap), new zip.ZlibInflate(nowrap));
     }
 
     /**
@@ -743,7 +743,7 @@ public class Inflater implements AutoCloseable {
     }
 
     // joe-ng: the natives of Inflater.c, in Java over zip.ZlibInflate -- zlib's inflate() contract over the VM's
-    // own DEFLATE engine -- held in a handle table (MetalZStreams) where the C holds a z_stream pointer.
+    // own DEFLATE engine -- held by the zsRef where the C holds a z_stream pointer.
 
     private static void initIDs()
     {
@@ -753,10 +753,12 @@ public class Inflater implements AutoCloseable {
 
     private static long init(boolean nowrap)
     {
-        return MetalZStreams.put(new zip.ZlibInflate(nowrap));
+        // The stream itself is made by the constructor and held by the zsRef (see there); what the C answers
+        // as a z_stream pointer is only "not 0" here.
+        return 1L;
     }
 
-    private static void setDictionary(long addr, byte[] b, int off, int len)
+    private void setDictionary(long addr, byte[] b, int off, int len)
     {
         zip.ZlibInflate z = stream(addr);
         int res = z.setDictionary(b, off, len);
@@ -766,7 +768,7 @@ public class Inflater implements AutoCloseable {
         }
     }
 
-    private static void setDictionaryBuffer(long addr, long bufAddress, int len)
+    private void setDictionaryBuffer(long addr, long bufAddress, int len)
     {
         setDictionary(addr, MetalZStreams.fromAddress(bufAddress, len), 0, len);
     }
@@ -814,24 +816,24 @@ public class Inflater implements AutoCloseable {
                 outputAddress, outputLen);
     }
 
-    private static int getAdler(long addr)
+    private int getAdler(long addr)
     {
         return stream(addr).adler();
     }
 
-    private static void reset(long addr)
+    private void reset(long addr)
     {
         stream(addr).reset();
     }
 
-    private static void end(long addr)
+    private zip.ZlibInflate stream(long addr)
     {
-        MetalZStreams.remove(addr);
-    }
-
-    private static zip.ZlibInflate stream(long addr)
-    {
-        return (zip.ZlibInflate) MetalZStreams.get(addr);
+        zip.ZlibInflate z = zsRef.stream;
+        if (z == null)
+        {
+            throw new InternalError("Inflater: the stream has ended");
+        }
+        return z;
     }
 
     /**
@@ -842,9 +844,14 @@ public class Inflater implements AutoCloseable {
     static class InflaterZStreamRef implements Runnable {
 
         private long address; // will be a non-zero value when the native resource is in use
+        // joe-ng: the stream the C keeps behind that address. Held HERE, not in a static table, so a Inflater
+        // nobody ended is collected with its stream: no Cleaner runs on collection in this VM, and a table
+        // kept every such stream for ever (measured: 104 of them, 48 MB, filled the large-object region).
+        private zip.ZlibInflate stream;
         private final Cleanable cleanable;
 
-        private InflaterZStreamRef(Inflater owner, long addr) {
+        private InflaterZStreamRef(Inflater owner, long addr, zip.ZlibInflate stream) {
+            this.stream = stream;
             assert addr != 0 : "native address is 0";
             this.cleanable = (owner != null) ? CleanerFactory.cleaner().register(owner, this) : null;
             this.address = addr;
@@ -862,7 +869,7 @@ public class Inflater implements AutoCloseable {
             long addr = address;
             address = 0;
             if (addr != 0) {
-                end(addr);
+                stream = null;                              // joe-ng: end(addr)
             }
         }
 

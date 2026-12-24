@@ -164,6 +164,16 @@ Where the hunt stands; the detail and every measurement are in the two top cards
   without maps). The small heap was as fragmented when tried as a fallback. Non-moving collector; S7 compaction is
   the real fix. Also: what is the ~37 MB live (two image TIBs, ~45 blocks of ~320 KB and ~100 of ~132 KB)? Same
   question as the item below.
+  **2026-12-24: no longer a halt.** A large request the region cannot place after a collection is served from
+  core 0's small arena (STATUS). The region is still non-moving and still fragments; `largelog=1` in /etc/init
+  prints its state at each such request, `largelog=2` every block with its type. Part of the old question is
+  answered: the ~100 blocks of ~132 KB were `Deflater` tables nobody ended (fixed, STATUS). Still open: **a heap
+  that is really full prints `heap OOM` and halts** where it should throw `OutOfMemoryError` (the item above for
+  cores 1-3 is the same thing); what the 8 blocks of 2 MB `long[]` and 10 of 1 MB `int[]` seen in the same dump
+  are (not looked at); whether anything else keyed by a "native address" keeps objects in a static table the way
+  `MetalZStreams` did (`grep` for other handle tables not done); and **`java.lang.ref.Cleaner` never runs on
+  collection** (the overlay cleans only on an explicit `clean()`), so any stock class that leans on it for
+  memory leaks the same way.
 - **Pi did not come back from a soft `/reboot` once (2026-11-21).** The `gcroots=0` S5 image hung on 1 of 4
   reboots (no ping until power-cycled; no serial captured). Not attributed; capture serial next time. (The 600 MHz
   cold boot seen beside it was the firmware dropping an ARM clock nobody asked for -- fixed 2026-11-30, STATUS.md;
@@ -172,6 +182,15 @@ Where the hunt stands; the detail and every measurement are in the two top cards
   on. The serial capture ends at `boot: tryboot.txt written, flag set; resetting`: not one line from the next boot,
   no ping, a power cycle brought back the committed image. The silence starts before the image prints, so the
   watchdog and flight record cannot see it; whether the firmware or our first instructions stopped is not known.
+  Third sighting 2026-12-21: a committed `push.sh` of main `eb2956e`, same last line, power cycle, the re-push
+  worked. Three sightings and no reproduction: a loop of trial reboots with serial captured is the next step.
+- **The suite stopped silently once (2026-12-20).** Mid-suite on a trial of `verify-protected-final`: no trap, no
+  watchdog line, no answer until a power cycle; not seen again in the runs since (one attempt to reproduce). The
+  capture was kept as `/tmp/awfy/pf-hang.cap`, and macOS has since purged files from that directory: check it
+  is still there before counting on it. Needs a soak (the suite in a loop, serial captured, `hangdump=`).
+- **A kernel PUT answered `507 writing kernel8.img.new failed: Read timed out` once (2026-12-21).** Nothing was
+  changed on the card and the retry worked. Not investigated; the collector item above names long pauses as one
+  way to outlast a socket read.
 - **A kernel PUT can stall outright (2026-11-30, twice).** The 40 MB `kernel8.img.new` upload got 0 bytes back
   (curl timeout after 1,054 s once; the console stuck at `web: #2 1` the second time) and the Pi stopped
   answering until power-cycled. The clock at the time was not read (possibly the 600 MHz state, fixed since). Separately, a
@@ -365,12 +384,18 @@ Constraints that hold across all phases:
   - **The class parser** accepts malformed line-number and other debug tables that HotSpot answers
     `ClassFormatError` to (seen as verdict differences when mutating whole Code attributes).
 
-## PretenureProbe: `large region OOM` under load (2026-12-17)
+## PretenureProbe: `large region OOM` under load (2026-12-17) -- CLOSED 2026-12-24
 
-- **MEASURED on QEMU virt (HVF, opt tier):** the probe alone, six boots at a time, stops with `large region OOM` in
-  4 of 60 boots on main's image and 5 of 60 with the value checks in all image code; one boot at a time it passed
-  7 of 7. It was the one failure of a full regression at `-j 4`. Not investigated: which allocation, and what the
-  host's load changes (INFERRED: timing of the background recompiles or of a collection, not measured).
+- It was the large region refusing the probe's own growing `ArrayList` (requests of 6.3 MB and 14.2 MB with
+  18 MB free in 65 pieces, largest 4.7 MB; MEASURED in regression batch 7). Such a request is served from the
+  small arena now (STATUS 2026-12-24). The 60-boots-under-load measurement was not repeated.
+
+## Housekeeping (2026-12-24)
+
+- `/tmp/awfy` holds scratch from many arcs; macOS purged part of it (the trial-push and suite-runner scripts and
+  the suite's programs went), and a bulk delete from the agent was refused. The Pi suite ("14 of 14") cannot be
+  run until its runner and programs are rebuilt.
+- Merged branches still on GitHub: `verify-sealed-jsr`, `jit-fail-throws`. About 147 merged local branches.
 
 ## Runtime checks in image code
 
