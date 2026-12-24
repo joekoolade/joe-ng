@@ -3002,6 +3002,10 @@ public final class VM
         {
             ClassVerify.log = true;                        // verifylog=1: one line per class verified
         }
+        if (manifestValue(conf, flen, Magic.bytes("largelog"), vf.toAddress(), 8) == 1)
+        {
+            Heap.largeLog = vf.loadUnsignedByte() - 0x30;  // largelog=1: the large region's state when a request
+        }                                                  //   overflows it; 2: every block of it too
         DataReference w = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("jit1"), w.toAddress(), 8) > 0 && w.loadUnsignedByte() == 0x30)
         {
