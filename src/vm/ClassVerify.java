@@ -629,7 +629,7 @@ final class ClassVerify implements VerifyHierarchy
 
     /** Address of the body of constant-pool entry {@code idx} of the classfile at {@code blob}; for
      *  {@code idx} = the pool's count, the address just past the pool (access_flags). */
-    private static Address cpBody(Address blob, int idx)
+    static Address cpBody(Address blob, int idx)
     {
         int n = ClassBytes.u2(blob.plus(8L));
         Address p = blob.plus(10L);

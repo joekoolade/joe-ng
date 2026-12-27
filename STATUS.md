@@ -4,6 +4,45 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A FULL HEAP THROWS `OutOfMemoryError`; A SUPER CALL NO LONGER DEPENDS ON THE PARSE CACHE (2026-12-24, branch `heap-oom-throws`). virt only: no Pi run.**
+  - **Out of memory, before.** `Heap.allocLocked` printed `heap OOM` and halted in `wfe`, with whatever the task
+    held. An array too big for `alloc` (`new long[0x20000000]`) halted as `BAD ARRAY LENGTH`.
+  - **Change.** `allocLocked` answers zero and `Heap.allocAs` throws, interrupts put back as its caller had them
+    first. `Heap.outOfMemory` prints one line (`OutOfMemoryError: request N KB on core C`) and makes the error; a
+    failed request under 4 KB means there is no room to make one, so it throws a spare made at launch
+    (`Heap.oomSpare`; HotSpot preallocates its errors the same way). The too-big array throws as well; a negative
+    length still halts.
+  - **Found on the way, MEASURED with the new probe:** filling the heap with small objects never reached the
+    allocator's failure. With 537 MB live of 576 MB every survivor of a minor phase failed to promote, stayed
+    pinned, and the VM halted on `nursery: pin list full`. **Change:** at the end of a full collection, if the
+    mature heap cannot take all four nurseries, they CLOSE (`Nursery.afterFull`): each gap is filled, so inline
+    allocation declines, and objects are allocated mature until a later full collection finds the room.
+  - **Also:** a failed allocation ran up to three full collections back to back, interrupts masked (MEASURED
+    beside three other QEMUs: `IRQ SILENT ... 3929ms`, `SCHED GAP ... 3676ms`). It gives up after one that it
+    asked for has ended. `scripts/Regress.java` ignores those two reports for OomProbe only.
+  - **MEASURED, virt.** New `OomProbe` (solo; host recipe `-Xmx64m -XX:+UseSerialGC`): the too-big array, a heap
+    filled with 1 MB arrays, one filled with small objects, both again on other threads and three more times,
+    a class never loaded before used after each, 8 MB allocated at the end. 13 lines equal to the host's; 11
+    errors thrown, 5 of them the spare. Every one printed `on core 0`: **cores 1-3 were not exercised.**
+  - **The super call, before.** JarVerifyProbe differed in its regression batch in every full run of the week
+    and passed alone: `JarInputStream` listed no entries, and **a tampered signed jar read through with no
+    `SecurityException`**. Not one predecessor: removing any one of ten made it pass.
+  - **Cause, MEASURED.** `DynamicLinker.blobDeclares` answers "does this class declare the method" from the
+    constant-pool parse cache, and answered "unknown" for a blob not in it; `globalBufByRef` then climbed to the
+    superclass. The cache holds 2,048 blobs and the batch had filled it (a temporary print: `pcN=2048 name=read`,
+    29 unknowns in the batch, 0 alone). So `super.read` in `JarInputStream.read`, naming `ZipInputStream.read`,
+    was bound to `InflaterInputStream.read`: the entry never ended, and the next header was read from the wrong
+    place. The same bug as 2026-10-18 (`super.close`), through the one door its fix left.
+  - **Change.** `blobDeclares` walks the constant pool itself when the cache has no entry, so it always answers.
+    New `/etc/init parsecache=N` shrinks the cache for tests.
+  - **MEASURED.** The ten-predecessor batch: differs before, passes after. **Control:** at `parsecache=64` the
+    old resolver fails after ONE predecessor (`SecurityStockProbe JarVerifyProbe`, and ZipFileProbe breaks too);
+    the fix passes both. Full regression at `parsecache=64`: every probe but OomProbe passed (it differed by the
+    `IRQ SILENT` report above, before that was dealt with).
+  - **MEASURED, final code:** full regression 244 of 244, **no probe differing only in a batch** (the first such
+    run this week). `make test` rc 0.
+  - **Not done.** BACKLOG, Collector (`OutOfMemoryError`, what is left) and Class loading (the parse cache).
+
 - **`large region OOM` NO LONGER HALTS, AND UN-ENDED ZIP STREAMS ARE COLLECTED (2026-12-24, branch `large-region-oom`).**
   - **Before.** Two batches of the full regression stopped on `large region OOM` in most runs (batch 3 at
     ExecutorProbe, batch 7 at PretenureProbe). MEASURED with a new report at the stop (`Heap.largeReport`):

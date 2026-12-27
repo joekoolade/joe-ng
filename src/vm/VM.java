@@ -3002,6 +3002,27 @@ public final class VM
         {
             ClassVerify.log = true;                        // verifylog=1: one line per class verified
         }
+        int pccLen = manifestValue(conf, flen, Magic.bytes("parsecache"), vf.toAddress(), 8);
+        int pcc = 0;
+        int pccI = 0;
+        while (pccI < pccLen)
+        {
+            int pch = vf.plus(pccI).loadUnsignedByte() & 0xFF;
+            if (pch < 0x30 || pch > 0x39)
+            {
+                pcc = 0;
+                break;
+            }
+            pcc = pcc * 10 + (pch - 0x30);
+            pccI += 1;
+        }
+        if (pcc > 0 && pcc < Loader.parseCacheCap)
+        {
+            Loader.parseCacheCap = pcc;                    // parsecache=N: the constant-pool parse cache holds N blobs
+            Uart.write(Magic.bytes("parsecache: the parse cache holds "));
+            printDec(pcc);
+            Uart.write(Magic.bytes(" blobs\n"));
+        }
         if (manifestValue(conf, flen, Magic.bytes("largelog"), vf.toAddress(), 8) == 1)
         {
             Heap.largeLog = vf.loadUnsignedByte() - 0x30;  // largelog=1: the large region's state when a request

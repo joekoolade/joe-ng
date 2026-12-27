@@ -150,6 +150,17 @@ Where the hunt stands; the detail and every measurement are in the two top cards
   loaderOwner=5 (collection SKIPPED)`, the loader lock stayed held (`held 606408ms`, owner RUNNABLE), and the
   board stopped answering ping. Same root as the item above; the failure mode is the separate bug: an OOM should
   throw `OutOfMemoryError` in the allocating task, not leave it spinning with the loader lock.
+  **2026-12-24: the allocator throws now** (STATUS). NOT MEASURED on cores 1-3: on QEMU virt every failed request
+  of OomProbe, its threads' included, printed `on core 0`; this FrameBench case on the Pi is the check still owed.
+- **`OutOfMemoryError`, what is left (2026-12-24).** (1) Cores 1-3, above. (2) The VM's own allocations throw too:
+  a loader or compiler allocation that fails unwinds through code that was written for a halt; the compile entries
+  back out (2026-12-21) but class loading mid-way was not looked at. (3) A direct allocation fails when ITS core's
+  arena is full even if another core's has room (a promotion may cross arenas, an allocation may not). (4) The
+  nurseries close while the mature heap has less free than all four nurseries (32 MB), so the last 32 MB is used
+  without a young generation; nothing measures how slow that is. (5) A full collection whose own first phase finds
+  the mature heap too full for the nurseries' survivors can still end in `nursery: pin list full` (a halt): the
+  guarantee is checked after each collection, and mature allocations between two checks can eat the room.
+  (6) The spare error is one shared object; its stack trace is whatever the last throw left.
 - **A full core-0 heap leaves core 0 ~2.5x slower until reboot (2026-11-21, pre-existing).** With the volume trigger
   off (`gcvolume=0` in `/etc/init`, or `Heap.GC_TRIGGER_BYTES = 0` on main), core 0's heap fills before each
   collection (~55 MB live after) and, from about the third to fifth such collection, FrameBench via `/run` runs every
@@ -167,9 +178,8 @@ Where the hunt stands; the detail and every measurement are in the two top cards
   **2026-12-24: no longer a halt.** A large request the region cannot place after a collection is served from
   core 0's small arena (STATUS). The region is still non-moving and still fragments; `largelog=1` in /etc/init
   prints its state at each such request, `largelog=2` every block with its type. Part of the old question is
-  answered: the ~100 blocks of ~132 KB were `Deflater` tables nobody ended (fixed, STATUS). Still open: **a heap
-  that is really full prints `heap OOM` and halts** where it should throw `OutOfMemoryError` (the item above for
-  cores 1-3 is the same thing); what the 8 blocks of 2 MB `long[]` and 10 of 1 MB `int[]` seen in the same dump
+  answered: the ~100 blocks of ~132 KB were `Deflater` tables nobody ended (fixed, STATUS). A heap that is really
+  full throws `OutOfMemoryError` since 2026-12-24 (above). Still open: what the 8 blocks of 2 MB `long[]` and 10 of 1 MB `int[]` seen in the same dump
   are (not looked at); whether anything else keyed by a "native address" keeps objects in a static table the way
   `MetalZStreams` did (`grep` for other handle tables not done); and **`java.lang.ref.Cleaner` never runs on
   collection** (the overlay cleans only on an explicit `clean()`), so any stock class that leans on it for
@@ -367,6 +377,11 @@ Constraints that hold across all phases:
     a class whose initializer fails this way is left the way the loader leaves any failed initializer, which
     was not compared with HotSpot's `NoClassDefFoundError` on later use. `multianewarray` of more than 4
     dimensions is the one refusal javac output can reach.
+  - **A direct call must not depend on the parse cache (2026-12-24, STATUS).** Fixed for `blobDeclares`. The
+    control is cheap: `--init-extra 'parsecache=64' --batch SecurityStockProbe JarVerifyProbe` fails on the old
+    resolver. The whole regression passes at `parsecache=64`; nothing runs it that way regularly, and `probes.txt`
+    cannot give one probe its own /etc/init line. The cache holds 2,048 blobs and a miss re-parses: what that costs
+    past 2,048 classes was not measured.
   - **Inference time is bounded (2026-12-20, `MAX_INFER_PASSES` = 64 walks from one frame; real classes need
     3).** A crafted 64 KB class went from 13.97 s to a refusal in 0.32 s on the Pi. Still open: the cost of ONE
     pass is unbounded beyond the class-file limits (code length times the handlers covering each instruction),

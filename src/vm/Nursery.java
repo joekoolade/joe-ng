@@ -765,6 +765,10 @@ final class Nursery implements Uninterruptible
      */
     static Address alloc(int size)
     {
+        if (closed != 0)
+        {
+            return Address.zero();                     // see afterFull: the mature heap could not take the nurseries
+        }
         int core = (int) (Magic.readMPIDR() & 3L);
         long aligned = ((long) size + 7L) & -8L;
         if (aligned < (long) ObjectModel.HEADER_SIZE)
@@ -825,6 +829,53 @@ final class Nursery implements Uninterruptible
             Heap.gcPressure += 1;
             Magic.gc();                                // spills x19..x28: the callers' frames are walkable
             minorOnly = 0;
+        }
+    }
+
+    /** 1 while the nurseries take no allocation ({@link #afterFull}); how often that began, and the room seen last. */
+    static int closed;
+    static long closedN;
+    static long roomAfterFull;
+
+    /**
+     * The end of a full collection, the world still stopped: can the mature heap take every nursery whole? If
+     * not even now, the nurseries CLOSE: each core's gap is filled, so compiled code's inline allocation finds
+     * no room and comes to {@link #alloc}, which answers zero, and every object is allocated mature until a later
+     * full collection finds the room again. Without this the survivors of the next minor phase had nowhere to
+     * go, stayed pinned, and more than the pin list holds halted the VM ({@code nursery: pin list full},
+     * MEASURED 2026-12-24 with OomProbe: 537 MB live in 576 MB). With it a heap that is filling up runs out in
+     * the mature allocator, which throws {@code OutOfMemoryError} (Heap.outOfMemory). HotSpot's version of the
+     * same decision is the full collection it runs when a young one could not be promoted.
+     */
+    static void afterFull()
+    {
+        if (on == 0)
+        {
+            return;
+        }
+        long need = slot * 4L;
+        roomAfterFull = Heap.oldFreeUpTo(need);
+        if (roomAfterFull >= need)
+        {
+            closed = 0;                                // the minor phase of this collection left fresh gaps
+            return;
+        }
+        if (closed == 0)
+        {
+            closedN = closedN + 1L;
+        }
+        closed = 1;
+        int c = 0;
+        while (c < 4)
+        {
+            if (lim(c) > cur(c))
+            {
+                filler(cur(c), lim(c) - cur(c));
+            }
+            account(c);
+            setCur(c, lim(c));
+            mark[c] = lim(c);
+            c += 1;
         }
     }
 

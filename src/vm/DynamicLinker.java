@@ -202,7 +202,7 @@ final class DynamicLinker
             Loader.bufResolveLog(refBase, classOff, nameOff, descOff, own, 5);
             return own;
         }
-        fits = fits && dec == 0;                         // -1 (unparsed) may read 1 next pass: no gate
+        fits = fits && dec == 0;
         while (pd >= 0 && Loader.pdSuperOff[pd] != 0)
         {
             int spd = Loader.findPdByName(Loader.pdBase.get(pd), Loader.pdSuperOff[pd]);
@@ -321,8 +321,12 @@ final class DynamicLinker
      * Whether the class whose blob is at {@code base} DECLARES a method named and typed like the Utf8 runs at
      * {@code (nameBase, nameOff)} / {@code (descBase, descOff)}: 1 yes, 0 no, -1 unknown. Read from the blob's
      * CACHED constant-pool parse ({@code pcBase}/{@code pcTab}) so the global parse context is untouched --
-     * this is asked mid-patch, with the caller's blob current. A blob never parsed answers -1, and the
-     * callers then keep their previous behaviour rather than guess.
+     * this is asked mid-patch, with the caller's blob current. A blob with no entry in that cache -- never
+     * parsed, or parsed after the cache filled ({@code MAXPARSECACHE}) -- has its constant pool walked here
+     * instead ({@link ClassVerify#cpBody}), which touches no shared state either. It used to answer -1,
+     * "unknown", and the direct-call walk then climbed past the class: MEASURED 2026-12-24, a regression batch
+     * that had parsed 2,048 blobs bound {@code super.read} in JarInputStream, naming ZipInputStream.read, to
+     * InflaterInputStream.read, and a tampered signed jar read through without a SecurityException.
      */
     private static int blobDeclares(Address base, Address nameBase, int nameOff, Address descBase, int descOff)
     {
@@ -334,7 +338,8 @@ final class DynamicLinker
         }
         if (ci >= n)
         {
-            return -1;
+            declWalked = declWalked + 1L;
+            return blobDeclaresWalked(base, nameBase, nameOff, descBase, descOff);
         }
         Magic.dsb();                                    // the count was read before the entry (parseConstPool)
         ClassFileView v = Loader.pcTab[ci];
@@ -356,6 +361,40 @@ final class DynamicLinker
         while (m < mcount)
         {
             if (Loader.utf8EqAt(base, cp[u2(p.plus(2))], nameBase, nameOff) && Loader.utf8EqAt(base, cp[u2(p.plus(4))], descBase, descOff))
+            {
+                return 1;
+            }
+            p = Loader.skipAttributes(p.plus(8), u2(p.plus(6)));
+            m += 1;
+        }
+        return 0;
+    }
+
+    /** How often {@link #blobDeclares} had no cached parse and walked the constant pool. */
+    static long declWalked;
+
+    /** {@link #blobDeclares} for a blob with no cached parse: the same walk, each Utf8 found by {@code cpBody}. */
+    private static int blobDeclaresWalked(Address base, Address nameBase, int nameOff, Address descBase, int descOff)
+    {
+        Address p = ClassVerify.cpBody(base, u2(base.plus(8)));
+        p = p.plus(6);                                         // access_flags, this_class, super_class
+        p = p.plus(2 + u2(p) * 2);                             // interfaces
+        int fcount = u2(p);
+        p = p.plus(2);
+        int f = 0;
+        while (f < fcount)
+        {
+            p = Loader.skipAttributes(p.plus(8), u2(p.plus(6)));
+            f += 1;
+        }
+        int mcount = u2(p);
+        p = p.plus(2);
+        int m = 0;
+        while (m < mcount)
+        {
+            Address mn = ClassVerify.cpBody(base, u2(p.plus(2)));
+            Address md = ClassVerify.cpBody(base, u2(p.plus(4)));
+            if (Loader.utf8EqAt(mn, 0, nameBase, nameOff) && Loader.utf8EqAt(md, 0, descBase, descOff))
             {
                 return 1;
             }

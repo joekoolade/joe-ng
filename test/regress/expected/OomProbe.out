@@ -1,0 +1,13 @@
+huge array: OutOfMemoryError: Java heap space
+large fill: OutOfMemoryError: Java heap space
+after: 42
+small fill: OutOfMemoryError: Java heap space
+after: n7
+thread large fill: OutOfMemoryError: Java heap space
+thread small fill: OutOfMemoryError: Java heap space
+after: 10
+again 0: OutOfMemoryError: Java heap space / OutOfMemoryError: Java heap space
+again 1: OutOfMemoryError: Java heap space / OutOfMemoryError: Java heap space
+again 2: OutOfMemoryError: Java heap space / OutOfMemoryError: Java heap space
+8 MB after it all: 5
+done
