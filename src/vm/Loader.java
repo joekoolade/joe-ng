@@ -65,6 +65,9 @@ public final class Loader
     static AddressArray pcBase; // cached blob base address, the scan key (0 = empty slot)
     static ClassFileView[] pcTab; // the cached view for pcBase[i]
     static int pcN;
+    /** How many blobs the cache takes: {@code MAXPARSECACHE}, or less under {@code /etc/init parsecache=N} (a test:
+     *  nothing may depend on a blob being cached, and a small cap makes every probe run past a full one). */
+    static int parseCacheCap = MAXPARSECACHE;
     /**
      * THE CURRENT CLASS: the parsed blob the loader is working on, set only by {@code parseConstPool} (through
      * {@link #useView}); null before the first parse of a boot. Its fields replaced seven separate statics that
@@ -574,6 +577,7 @@ public final class Loader
         Closure.entryPoint(entry, Magic.bytes("main"), Magic.bytes("([Ljava/lang/String;)V"));
         pullSupportClasses();
         loadAll();                                          // first call: the base closure. Later: only the new.
+        Heap.makeOomSpare();                                // after loadAll: the class is registered by then
         // EVERY call, not once. Each of these is an ENSURE, not a set: it does nothing if its slot is already
         // filled, and nothing if the class it needs is not registered YET. Those two cases are why a one-shot
         // latch is wrong -- java/io/PrintStream was absent from the FIRST program's closure, so the streams
@@ -647,6 +651,7 @@ public final class Loader
         pullClass(Magic.bytes("java/lang/IncompatibleClassChangeError"));   // ClassVerify: a class-level rule broken
         pullClass(Magic.bytes("java/lang/InternalError"));                  // VM.jitFail: a body the compiler cannot compile
         pullClass(Magic.bytes("java/lang/IllegalAccessError"));             // ClassVerify: a supertype not accessible
+        pullClass(Magic.bytes("java/lang/OutOfMemoryError"));               // Heap.outOfMemory
         // System.in's empty-stream seed needs this class present; nothing else guarantees it, and a program
         // that touches System.in would otherwise find null (see seedSystemIn). Tiny, and loaded once.
         pullClass(Magic.bytes("java/io/ByteArrayInputStream"));
@@ -758,6 +763,7 @@ public final class Loader
         Closure.entryPoint(entry, Magic.bytes("main"), Magic.bytes("([Ljava/lang/String;)V"));
         pullSupportClasses();
         loadAll();                                          // reachability-gated JIT of the whole closure
+        Heap.makeOomSpare();                                // after loadAll: the class is registered by then
         BootSeeds.seedSystemIn();                                     // System.in -> an empty stream (never null)
         buildRunTramp();                                    // enable Thread.start(): the shared Runnable.run()
                                                             //   trampoline (needs Runnable loaded by loadAll;
@@ -3285,7 +3291,7 @@ public final class Loader
         // FITS, NOT PROVEN. The failure is intermittent (2 in 4 contended runs) and this has not been
         // reproduced against an instrumented boot, so the barrier is justified on its own terms -- an
         // unordered publish read by another core is a defect whether or not it is THAT defect.
-        if (pcN < MAXPARSECACHE)                         // remember it: RTA/phase-A/phase-B all re-parse this blob
+        if (pcN < parseCacheCap)                         // remember it: RTA/phase-A/phase-B all re-parse this blob
         {
             pcBase.set(pcN, base.toAddress());
             pcTab[pcN] = v;                              // the view is complete before this one store publishes it

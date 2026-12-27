@@ -2239,6 +2239,14 @@ public final class Heap implements Uninterruptible
         {
             p = allocLocked(size);
         }
+        if (p.isZero() && noCollect == 0)
+        {
+            if ((daif & 0x80L) == 0L)                      // out of memory: as the caller had interrupts, then throw
+            {
+                Magic.enableIrq();
+            }
+            throw outOfMemory((long) size);
+        }
         if (reason != YOUNG)
         {
             tenured(p, reason);
@@ -2275,6 +2283,7 @@ public final class Heap implements Uninterruptible
         }
         noteRequest(STATS_DATA, (long) aligned);            // the object-size distribution, for size classes
         int core = (int) (Magic.readMPIDR() & 3L);          // this core's arena (low 2 bits of MPIDR)
+        boolean collected = false;                          // a full collection this call asked for has ended
         if (core == 0 && (long) aligned >= LARGE_REQ)
         {
             Address big = allocLarge((long) aligned);
@@ -2285,8 +2294,10 @@ public final class Heap implements Uninterruptible
             VMGc.gcWhy[core] = VMGc.WHY_LARGE_FULL;
             VMGc.fullWhyBytes = (long) aligned;
             gcPressure += 1;                                // an allocation-pressure collection like any
-            Magic.gc();                                     //   other: count it, or the churn demo reports
-            big = allocLarge((long) aligned);               //   "collections=0" while collecting elevenfold
+            long largeBefore = VMGc.collections;            //   other: count it, or the churn demo reports
+            Magic.gc();                                     //   "collections=0" while collecting elevenfold
+            collected = VMGc.collections != largeBefore;
+            big = allocLarge((long) aligned);
             if (!big.isZero())
             {
                 return big;
@@ -2371,6 +2382,14 @@ public final class Heap implements Uninterruptible
             {
                 return Address.zero();                      // a minor collection's copy: the object stays put
             }
+            if (collected)
+            {
+                // A full collection this call asked for has ended and the request still does not fit: another
+                // would trace the same heap and free nothing. It used to run up to three here, interrupts masked
+                // throughout -- seconds on a full 576 MB heap (MEASURED 2026-12-24, OomProbe beside three other
+                // QEMUs: `IRQ SILENT ... 3929ms`, `SCHED GAP ... 3676ms`).
+                return Address.zero();
+            }
             if (attempt == 1)
             {
                 waitForCollection();
@@ -2380,15 +2399,56 @@ public final class Heap implements Uninterruptible
                 VMGc.gcWhy[core] = VMGc.WHY_ARENA_FULL + core;
                 VMGc.fullWhyBytes = (long) aligned;
                 gcPressure += 1;                            // arena full: collect (Magic.gc spills x19..x28 so
-                Magic.gc();                                 //   callee-saved refs are on the scannable stack)
+                long before = VMGc.collections;             //   callee-saved refs are on the scannable stack)
+                Magic.gc();
+                collected = VMGc.collections != before;     // not when another core was collecting: that returns at once
             }
             attempt += 1;
         }
-        board.Uart.write(Magic.bytes("heap OOM\n"));
-        while (true)
+        return Address.zero();                              // out of memory after the collections: allocAs throws
+    }
+
+    /** {@code java.lang.OutOfMemoryError}s thrown by {@link #outOfMemory}, and how many of them were the spare. */
+    public static long oomThrown;
+    public static long oomSpareThrown;
+    /**
+     * An {@code OutOfMemoryError} made while there was room, for a failure that leaves none to make one in
+     * (HotSpot keeps such preallocated errors too). Made by {@code Loader.pullSupportClasses}; a static, so a root.
+     */
+    static OutOfMemoryError oomSpare;
+    /** A failed request below this is a heap with no room left: the spare is thrown, nothing is allocated. */
+    static final long OOM_FRESH_MIN = 4096L;
+
+    /** Make the spare error (again after a loader reset: the class may be a new one). */
+    static void makeOomSpare()
+    {
+        oomSpare = (OutOfMemoryError) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(
+                Magic.bytes("java/lang/OutOfMemoryError"), Magic.bytes("Java heap space")));
+    }
+
+    /**
+     * The error for a request of {@code bytes} that the heap could not serve after collecting; it used to print
+     * {@code heap OOM} and halt, on cores 1-3 with whatever lock the task held. Called with interrupts as the
+     * allocation's caller had them. A large request can fail with plenty of room for small objects, so that case
+     * gets a fresh error; a small one means the heap is full, and making an error would fail the same way and
+     * come back here, so it gets the spare. The line on the console says which, and what was asked.
+     */
+    static OutOfMemoryError outOfMemory(long bytes)
+    {
+        boolean fresh = bytes >= OOM_FRESH_MIN || oomSpare == null;
+        oomThrown = oomThrown + 1L;
+        board.Uart.write(Magic.bytes("OutOfMemoryError: request "));
+        VM.printDec((int) (bytes >> 10));
+        board.Uart.write(Magic.bytes(" KB on core "));
+        VM.printDec((int) (Magic.readMPIDR() & 3L));
+        board.Uart.write(Magic.bytes(fresh ? "\n" : " (the spare error)\n"));
+        if (fresh)
         {
-            Magic.wfe();                                    // out of memory even after a collection: halt
+            return (OutOfMemoryError) Magic.fromAddr(RuntimeEntrypoints.newExcWithMessage(
+                    Magic.bytes("java/lang/OutOfMemoryError"), Magic.bytes("Java heap space")));
         }
+        oomSpareThrown = oomSpareThrown + 1L;
+        return oomSpare;
     }
 
     /**
@@ -2607,7 +2667,11 @@ public final class Heap implements Uninterruptible
     private static Address arrayAs(int length, int elemSize, long site, int reason)
     {
         long bytes = (long) ObjectModel.ARRAY_BASE_OFFSET + (long) length * (long) elemSize;
-        if (length < 0 || bytes > (long) MAX_ARRAY_BYTES)
+        if (length >= 0 && bytes > (long) MAX_ARRAY_BYTES)
+        {
+            throw outOfMemory(bytes);                        // more than alloc can be asked for: HotSpot throws too
+        }
+        if (length < 0)
         {
             board.Uart.write(Magic.bytes("BAD ARRAY LENGTH len="));
             VM.printHex((long) length);

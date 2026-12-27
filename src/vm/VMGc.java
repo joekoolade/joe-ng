@@ -534,6 +534,7 @@ final class VMGc implements Uninterruptible
             Pmu.gcEndTo(Pmu.gcSweepSum);
         }
         fullArenasTicks = fullArenasTicks + (Magic.readCNTPCT_EL0() - tR);
+        Nursery.afterFull();                          // can the mature heap still take the nurseries? else they close
         if (gcLog != 0)
         {
             Uart.write(Magic.bytes("  [gc walked="));

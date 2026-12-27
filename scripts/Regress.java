@@ -80,10 +80,19 @@ public final class Regress
     private static final Pattern NOISE = Pattern.compile("^launch|^  batch|INITIALIZER RUNNING|^  \\.\\.\\.|^$"
             + "|UNREGISTERED SUPER|arrayadopt|NULL CLASS LITERAL|TRAP-WIRED|^\\[main|^gc:|^qemu|bakeMemosDropped"
             + "|sync: static|ARRAY ELEMENT|^  iface tier|UNRESOLVED STATIC|CTOR SKIPPED|^    tried|HUGE body"
-            + "|^code arena|^gcmap|^gcroots|^gcheap|^heap MISS|^optjit|^JIT unsupported");
+            + "|^code arena|^gcmap|^gcroots|^gcheap|^heap MISS|^optjit|^JIT unsupported|^OutOfMemoryError: request |^GC: promotion guarantee");
+
+    /**
+     * Console lines that are noise for ONE probe run alone, and a signal anywhere else. OomProbe fills a 576 MB heap,
+     * so the full collections behind one failed allocation can keep its task from a switch point past the scheduler's
+     * three-second reports (seen 2026-12-24 with four QEMUs running: "SCHED GAP ... 3676ms" and its stack, and
+     * "IRQ SILENT ... 3929ms" and its four lines).
+     */
+    private static final Map<String, Pattern> OWN_NOISE = Map.of("OomProbe", Pattern.compile(
+            "^SCHED GAP|^      at |^IRQ SILENT|^  runs task|^  gcGen |^  console: |^  other cores"));
 
     /** The VM printed this and halted for good (Heap, VMScheduler: a {@code wfe} spin), so no end marker follows. */
-    private static final String HALTED = "|code arena OOM|heap OOM|large region OOM|MONITOR TABLE FULL";
+    private static final String HALTED = "|code arena OOM|MONITOR TABLE FULL";
 
     /** A solo run is over: the program returned, or the VM stopped it. Not "JIT unsupported": since 2026-12-21
      *  that is an InternalError thrown to the program, and the VM goes on (the one place that still halts after
@@ -585,9 +594,10 @@ public final class Regress
         List<String> shown = new ArrayList<>();
         if (from >= 0)
         {
+            Pattern own = job.batch() ? null : OWN_NOISE.get(first.name());
             for (String line : all.subList(from, all.size()))
             {
-                if (!NOISE.matcher(line).find())
+                if (!NOISE.matcher(line).find() && (own == null || !own.matcher(line).find()))
                 {
                     shown.add(line);
                 }
