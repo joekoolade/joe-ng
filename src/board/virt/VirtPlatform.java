@@ -19,6 +19,7 @@ import board.arm.Gic;
 import board.arm.Pl011;
 import board.arm.Psci;
 import board.usb.UsbStorage;
+import board.usb.Xhci;
 import compiler.Target;
 import magic.Address;
 import magic.Magic;
@@ -233,6 +234,10 @@ public final class VirtPlatform implements magic.Uninterruptible
                 return Irq.DEV_WAKE_NET;
             }
             return Irq.DEV_DONE;
+        }
+        if (Xhci.intid != 0 && id == Xhci.intid)
+        {
+            return Xhci.onIrq() ? Irq.DEV_POST + Xhci.semaphore() : Irq.DEV_DONE;
         }
         return Irq.DEV_UNKNOWN;
     }

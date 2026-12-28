@@ -174,7 +174,11 @@ logs what informed each piece so encodings and boot facts are auditable.
   Interface for USB") sections 4.2, 4.3, 4.6, 4.9, 4.11, 5.3-5.6, 6.2, 6.4 -- `board.usb.Xhci`. **USB 2.0** chapter
   9 and **USB 3.2** 9.6.7 -- `board.usb.UsbDevice`. **USB 2.0** sections 11.23.2.1 and 11.24.2 (hub descriptor,
   hub class requests, port status) and **xHCI 1.2** 6.2.2 and 8.3 (hub and route-string fields of the slot
-  context) -- `board.usb.UsbHub`. **USB Mass Storage Class, Bulk-Only Transport 1.0** and the
+  context) -- `board.usb.UsbHub`. Interrupts: **xHCI 1.2** 4.17 and 5.5.2 (interrupters, IMAN, IMOD);
+  **QEMU `hw/arm/virt.c` and `hw/pci-host/gpex.c`** (INTx to SPI 3..6), **Linux v6.6 `bcm2711.dtsi`** (pcie0's
+  interrupt-map: INTA = SPI 143) and `drivers/usb/host/xhci.c` (the 40 us moderation value), *numbers
+  recalled from those files, not re-read this session; the two interrupt numbers were confirmed by the interrupt
+  arriving on each board. No code copied*. **USB Mass Storage Class, Bulk-Only Transport 1.0** and the
   SCSI command blocks of SPC/SBC -- `board.usb.UsbStorage`. **PCI Local Bus 3.0** section 6 and **PCI Express
   Base** 7.2.2 (ECAM) -- `board.pci.Pci`. **QEMU `hw/arm/virt.c`** (the virt memory map: ECAM, the 32-bit PCI
   window) -- `board.virt.VirtUsb`. **Linux v6.6 `drivers/pci/controller/pcie-brcmstb.c`**,

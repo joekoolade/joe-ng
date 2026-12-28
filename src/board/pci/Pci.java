@@ -32,9 +32,11 @@ public final class Pci
     public static final long REG_COMMAND = 0x04L;       // command (low 16), status (high 16)
     public static final long REG_CLASS = 0x08L;         // revision (low 8), class code (high 24)
     public static final long REG_BAR0 = 0x10L;
+    public static final long REG_INTERRUPT = 0x3CL;     // line (low 8), pin (next 8): 1 = INTA .. 4 = INTD, 0 = none
 
     private static final int CMD_MEMORY = 1 << 1;
     private static final int CMD_MASTER = 1 << 2;
+    private static final int CMD_NO_INTX = 1 << 10;     // interrupt disable
     private static final int BAR_IO = 1;
     private static final int BAR_64 = 4;                // type field (bits 2:1) = 2: a 64-bit memory BAR
 
@@ -118,10 +120,16 @@ public final class Pci
         return size;
     }
 
-    /** Let the function decode its memory BARs and master the bus (DMA). */
+    /** The function's interrupt pin: 1 = INTA .. 4 = INTD, 0 when it has none. */
+    public static int interruptPin(long cfg)
+    {
+        return (read(cfg, REG_INTERRUPT) >>> 8) & 0xFF;
+    }
+
+    /** Let the function decode its memory BARs, master the bus (DMA) and raise its interrupt pin. */
     public static void enable(long cfg)
     {
-        int cmd = read(cfg, REG_COMMAND) & 0xFFFF;
+        int cmd = read(cfg, REG_COMMAND) & 0xFFFF & ~CMD_NO_INTX;
         write(cfg, REG_COMMAND, cmd | CMD_MEMORY | CMD_MASTER);
     }
 }

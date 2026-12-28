@@ -48,6 +48,10 @@ public final class BrcmPcie
     private static final long BASE = 0xFD50_0000L;
 
     /** The outbound window: where the CPU finds PCI memory, and the PCI address its first byte has. */
+    /** The bridge raises a device's legacy INTA as SPI 143, level high (Linux v6.6 bcm2711.dtsi, pcie0's
+     *  interrupt-map; the only pin it maps). SPI 148 is the bridge's own and its MSI controller's, unused here. */
+    public static final int INTA_SPI = 143;
+
     public static final long MEM_PHYS = 0x6_0000_0000L;
     public static final long MEM_BUS = 0xF800_0000L;
     private static final long MEM_BYTES = 0x0400_0000L;

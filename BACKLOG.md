@@ -409,8 +409,8 @@ Constraints that hold across all phases:
 
 - **Hubs, the rest.** USB 2 hubs work on virt (full speed) and on the Pi's on-board high-speed hub. Not written: USB 3 hubs (descriptor 0x2A, SET_HUB_DEPTH, their port status
   layout). Not measured: a full-speed device behind a high-speed hub, a hub behind a hub.
-- **Interrupts.** The driver polls the event ring with the caller spinning. The bridge's MSI (`pcie-brcmstb.c`,
-  SPI 148) would let a transfer block instead.
+- **Interrupts, the rest.** Waits sleep on the INTx interrupt now (STATUS, 2026-12-28). Not done: MSI through
+  the bridge (`pcie-brcmstb.c`, SPI 148); a measure of the CPU freed; the SD driver (`Emmc`) still spins.
 - **Not handled:** a stick inserted after first use or removed while running; GPT; 4 KiB sectors; more than one
   stick; READ/WRITE (16) past 2 TiB.
 - **`SelfBuild`'s raw sector writes** (sector 1, LBA 4096) would land on the stick if that retired demo were

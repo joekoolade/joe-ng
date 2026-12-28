@@ -94,6 +94,15 @@ public final class PiUsb
         {
             return -5;
         }
+        int pin = Pci.interruptPin(cfg);
+        if (pin == 1)
+        {
+            Xhci.interrupts(32 + BrcmPcie.INTA_SPI);
+        }
+        else
+        {
+            Uart.write(Magic.bytes("usb: the controller's interrupt pin is not INTA; polling\n"));
+        }
         if (!UsbDevice.findStorage(5000))
         {
             return (int) Platform.BLOCK_NO_DEVICE;
@@ -102,6 +111,7 @@ public final class PiUsb
         {
             return -7;
         }
+        Xhci.report();
         return 1;
     }
 }

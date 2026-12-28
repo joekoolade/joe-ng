@@ -77,6 +77,14 @@ public final class VirtUsb
         {
             return -3;
         }
+        int pin = Pci.interruptPin(cfg);
+        if (pin != 0)
+        {
+            // QEMU's generic PCIe host wires INTA..INTD to SPI 3..6, rotated by the device number (hw/arm/virt.c
+            // VIRT_PCIE, hw/pci-host/gpex.c).
+            int device = (int) ((cfg - Board.VIRT_PCI_ECAM) >>> 15) & 31;
+            Xhci.interrupts(32 + Board.VIRT_PCI_SPI + ((device + pin - 1) & 3));
+        }
         if (!UsbDevice.findStorage(2000))
         {
             return (int) Platform.BLOCK_NO_DEVICE;
@@ -85,6 +93,7 @@ public final class VirtUsb
         {
             return -5;
         }
+        Xhci.report();
         return 1;
     }
 }
