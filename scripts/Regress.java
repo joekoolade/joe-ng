@@ -60,6 +60,11 @@ import java.util.zip.CRC32;
  * {@code --tcg} emulates a Cortex-A72 instead. The default is the Pi image on {@code -M raspi4b}. The same list and
  * expected outputs serve both: a probe's output is the program's, not the board's.
  *
+ * <p>A probe marked {@code usb} in the list needs a USB memory stick: it runs only with {@code --board virt}, always
+ * alone, with {@code bootdev=usb} in its {@code /etc/init} and a fresh FAT32 disk image on an emulated stick
+ * ({@code -device qemu-xhci -device usb-storage}); see {@link #usbStick}. {@code usbhub} is the same with an emulated
+ * hub between the controller and the stick.
+ *
  * <p>A probe marked {@code net} in the list needs a network: it runs only with {@code --board virt}, always alone,
  * with {@code net=1} in its {@code /etc/init} (the VM brings virtio-net up -- QEMU {@code -netdev user}) and
  * {@code args=10.0.2.2 <port>}, the address of {@link NetTcpServer}, which this run starts on the host's loopback
@@ -86,10 +91,12 @@ public final class Regress
      * Console lines that are noise for ONE probe run alone, and a signal anywhere else. OomProbe fills a 576 MB heap,
      * so the full collections behind one failed allocation can keep its task from a switch point past the scheduler's
      * three-second reports (seen 2026-12-24 with four QEMUs running: "SCHED GAP ... 3676ms" and its stack, and
-     * "IRQ SILENT ... 3929ms" and its four lines).
+     * "IRQ SILENT ... 3929ms" and its four lines). UsbBootProbe's boot is the only one that brings the USB stack up.
      */
     private static final Map<String, Pattern> OWN_NOISE = Map.of("OomProbe", Pattern.compile(
-            "^SCHED GAP|^      at |^IRQ SILENT|^  runs task|^  gcGen |^  console: |^  other cores"));
+            "^SCHED GAP|^      at |^IRQ SILENT|^  runs task|^  gcGen |^  console: |^  other cores"),
+            "UsbBootProbe", Pattern.compile("^usb: "),      // the driver's bring-up lines (the probe's are "stick: ")
+            "UsbHubBootProbe", Pattern.compile("^usb: "));
 
     /** The VM printed this and halted for good (Heap, VMScheduler: a {@code wfe} spin), so no end marker follows. */
     private static final String HALTED = "|code arena OOM|MONITOR TABLE FULL";
@@ -109,9 +116,9 @@ public final class Regress
     private static final String MARK = "@@@ ProbeBatch ";
     private static final int MAX_PER_BATCH = 25;
 
-    /** One line of probes.txt: the probe, whether it must boot alone, its RAMFS classpath, its pass rule, and
-     *  whether it needs the network. */
-    private record Probe(String name, boolean solo, String cp, String gate, boolean net)
+    /** One line of probes.txt: the probe, whether it must boot alone, its RAMFS classpath, its pass rule, whether
+     *  it needs the network, and whether it needs a USB memory stick. */
+    private record Probe(String name, boolean solo, String cp, String gate, boolean net, boolean usb, boolean hub)
     {
     }
 
@@ -227,7 +234,7 @@ public final class Regress
         List<String> skipped = new ArrayList<>();
         for (Probe p : List.copyOf(probes))
         {
-            if (p.net() && !virt)
+            if ((p.net() || p.usb()) && !virt)
             {
                 probes.remove(p);
                 skipped.add(p.name());
@@ -253,7 +260,7 @@ public final class Regress
         log("logs in " + runDir);
         if (!skipped.isEmpty())
         {
-            log("skipped (need a network: --board virt): " + skipped);
+            log("skipped (need a network or a USB stick: --board virt): " + skipped);
         }
         if (netPort != 0)
         {
@@ -287,9 +294,9 @@ public final class Regress
             plan = new ArrayList<>();
             for (Probe p : probes)
             {
-                if (p.net())
+                if (p.net() || p.usb())
                 {
-                    plan.add(new Job(p.name(), List.of(p), false));   // its args cannot ride in a batch
+                    plan.add(new Job(p.name(), List.of(p), false));   // its args or its machine cannot ride in a batch
                 }
                 else
                 {
@@ -377,7 +384,7 @@ public final class Regress
         System.exit(failed.isEmpty() ? 0 : 1);
     }
 
-    /** Parse probes.txt: {@code <Probe> [solo] [net] [cp=<ramfs path>] [gate=<line the output must contain>]}. */
+    /** Parse probes.txt: {@code <Probe> [solo] [net] [usb|usbhub] [cp=<ramfs path>] [gate=<line the output must contain>]}. */
     private static Map<String, Probe> readList() throws IOException
     {
         Map<String, Probe> m = new LinkedHashMap<>();
@@ -393,9 +400,11 @@ public final class Regress
             String rest = f.length > 1 ? f[1] : "";
             boolean solo = false;
             boolean net = false;
+            boolean usb = false;
+            boolean hub = false;
             String cp = null;
             String gate = null;
-            for (String opt : rest.isEmpty() ? new String[0] : rest.split("\\s+(?=solo\\b|net\\b|cp=|gate=)"))
+            for (String opt : rest.isEmpty() ? new String[0] : rest.split("\\s+(?=solo\\b|net\\b|usb\\b|usbhub\\b|cp=|gate=)"))
             {
                 if (opt.equals("solo"))
                 {
@@ -405,6 +414,12 @@ public final class Regress
                 {
                     net = true;
                     solo = true;                                  // its args cannot ride in a batch
+                }
+                else if (opt.equals("usb") || opt.equals("usbhub"))
+                {
+                    usb = true;
+                    hub = opt.equals("usbhub");
+                    solo = true;                                  // its machine has the stick: no other probe's does
                 }
                 else if (opt.startsWith("cp="))
                 {
@@ -419,7 +434,7 @@ public final class Regress
                     die("probes.txt: cannot read '" + raw + "'");
                 }
             }
-            if (m.put(f[0], new Probe(f[0], solo, cp, gate, net)) != null)
+            if (m.put(f[0], new Probe(f[0], solo, cp, gate, net, usb, hub)) != null)
             {
                 die("probes.txt lists " + f[0] + " twice");
             }
@@ -522,6 +537,12 @@ public final class Regress
         {
             init.append("net=1\nargs=10.0.2.2 ").append(netPort).append('\n');
         }
+        Path stick = null;
+        if (first.usb() && !job.batch())
+        {
+            init.append("bootdev=usb\n");
+            stick = usbStick(tag);
+        }
         init.append(initExtra);
         Path initFile = runDir.resolve(tag + ".init");
         Path img = runDir.resolve(tag + ".img");
@@ -548,7 +569,7 @@ public final class Regress
 
         long ceiling = job.batch() ? 600 + 120L * job.probes().size() : 900;
         long t0 = System.nanoTime();
-        Process q = new ProcessBuilder(qemuCommand(img)).redirectErrorStream(true).redirectOutput(logFile.toFile()).start();
+        Process q = new ProcessBuilder(qemuCommand(img, stick, first.hub())).redirectErrorStream(true).redirectOutput(logFile.toFile()).start();
         long poll = virt ? 250 : 2000;                            // a virt boot is over in about a second
         Pattern end = job.batch() ? BATCH_END : SOLO_END;
         boolean finished = false;
@@ -685,14 +706,15 @@ public final class Regress
 
     /** A probe name as one file name: a packaged probe ({@code demo/RunProbe}) would otherwise name a directory. */
     /** The QEMU command line for this run's board: the Pi on raspi4b (console on the second UART), or virt. */
-    private static List<String> qemuCommand(Path img)
+    private static List<String> qemuCommand(Path img, Path stick, boolean hub)
     {
         if (!virt)
         {
             return List.of("qemu-system-aarch64", "-M", "raspi4b", "-kernel", img.toString(),
                     "-serial", "null", "-serial", "stdio", "-display", "none", "-no-reboot");
         }
-        List<String> cmd = new ArrayList<>(List.of("qemu-system-aarch64", "-M", "virt"));
+        // With a stick: PCI configuration space below 4 GiB, where the VM's map has it (board.Board.VIRT_PCI_ECAM).
+        List<String> cmd = new ArrayList<>(List.of("qemu-system-aarch64", "-M", stick == null ? "virt" : "virt,highmem-ecam=off"));
         if (tcg)
         {
             cmd.addAll(List.of("-cpu", "cortex-a72"));
@@ -706,7 +728,48 @@ public final class Regress
                 "-netdev", "user,id=n0", "-device", "virtio-net-device,netdev=n0",   // board.virt.VirtioNet (net=1)
                 "-kernel", img.toString(), "-serial", "stdio",
                 "-display", "none", "-no-reboot"));
+        if (stick != null)
+        {
+            cmd.addAll(List.of("-device", "qemu-xhci,id=xhci", "-drive", "if=none,id=u0,format=raw,file=" + stick));
+            if (hub)
+            {
+                cmd.addAll(List.of("-device", "usb-hub,bus=xhci.0,port=1",            // board.usb.UsbHub
+                        "-device", "usb-storage,drive=u0,bus=xhci.0,port=1.2"));
+            }
+            else
+            {
+                cmd.addAll(List.of("-device", "usb-storage,drive=u0"));               // board.virt.VirtUsb (bootdev=usb)
+            }
+        }
         return cmd;
+    }
+
+    /** Bytes in the one file a {@code usb} probe's stick holds; {@code UsbBootProbe} computes the same pattern. */
+    private static final int USB_SEED_BYTES = 300_000;
+
+    /**
+     * A 64 MB disk image for a {@code usb} probe: an MBR, one FAT32 partition, one file {@code seed.bin}. Made by
+     * macOS's {@code hdiutil}, so the file system the VM mounts was not written by the VM's own FAT code.
+     */
+    private static Path usbStick(String tag) throws Exception
+    {
+        Path dir = runDir.resolve(tag + ".stick");
+        Files.createDirectories(dir);
+        byte[] seed = new byte[USB_SEED_BYTES];
+        for (int i = 0; i < seed.length; i++)
+        {
+            seed[i] = (byte) ((i * 31L + (i >>> 9) * 7L + 1) & 0xFF);
+        }
+        Files.write(dir.resolve("seed.bin"), seed);
+        Path image = runDir.resolve(tag + ".usb.dmg");
+        int rc = run(List.of("hdiutil", "create", "-size", "64m", "-fs", "MS-DOS FAT32", "-layout", "MBRSPUD",
+                "-volname", "JOEUSB", "-srcfolder", dir.toString(), "-format", "UDRW", "-o", image.toString()),
+                runDir.resolve(tag + ".hdiutil"));
+        if (rc != 0)
+        {
+            die("hdiutil could not make the USB stick image, see " + runDir.resolve(tag + ".hdiutil"));
+        }
+        return image;
     }
 
     private static String fileName(String probe)

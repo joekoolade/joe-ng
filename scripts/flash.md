@@ -122,6 +122,18 @@ for `/version` to answer the new build id, and only then commits. If the trial n
 boots the untouched old files. `-n` shows what would be sent; `-k` sends the kernel only; `-i <img>` pushes an image
 built elsewhere. The same steps are buttons on `http://<pi-ip>/boot`.
 
+## 7. A USB memory stick instead of the card (in progress, 2026-12-27)
+
+The Pi 4's bootloader can load the same files from a USB stick, and the VM can use a stick as `/boot`
+(`src/board/bcm2711/PiUsb.java`). Measured 2026-12-27 on a USB 2 stick with no SD card: boot, `/boot`, `push.sh`-style trial boot and commit.
+
+- The stick: FAT32 with an MBR partition table (`diskutil eraseDisk FAT32 BOOTFS MBRFormat /dev/diskN`), then
+  `CARD=/Volumes/BOOTFS scripts/sdcard.sh`.
+- Any socket. The black sockets, and any USB 2 stick, are behind the board's USB 2 hub, which the driver goes
+  through (`board.usb.UsbHub`). An external USB 3 hub is not supported.
+- `/etc/init`: `bootdev=usb` makes `/boot` the stick even with a card in; with no key the card wins if there is
+  one, else the stick.
+
 ## Troubleshooting
 
 - **Nothing at all.** Re-seat the SD card and check the FAT32 files are at the

@@ -37,7 +37,7 @@ echo "connect a USB-TTL serial adapter (see scripts/flash.md), and power on."
 
 # Copy ONLY what the Pi boots from. sdcard/ also collects saved images (kernel8-<tag>.img) from earlier runs;
 # a `cp sdcard/*` copied all of them, filled the 512 MB boot partition, and stopped before the verify below.
-CARD=/Volumes/bootfs
+CARD="${CARD:-/Volumes/bootfs}"      # CARD=/Volumes/<name> scripts/sdcard.sh writes another volume, e.g. a USB stick
 BOOT_FILES="kernel8.img config.txt start4.elf fixup4.dat"
 for b in "$ROOT"/armstub/*.bin; do
     BOOT_FILES="$BOOT_FILES $(basename "$b")"

@@ -24,10 +24,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ACCEL=hvf
 NET=0
 FWD=""
+USB=""
+HUB=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --tcg) ACCEL=tcg; shift ;;
         --net) NET=1; shift ;;
+        --usb)
+            [ $# -ge 2 ] || { echo "virt.sh: --usb needs a disk image (raw, FAT32)" >&2; exit 2; }
+            USB="$2"
+            shift 2 ;;
+        --usb-hub) HUB=1; shift ;;
         --fwd)
             [ $# -ge 2 ] || { echo "virt.sh: --fwd needs HOST:GUEST" >&2; exit 2; }
             NET=1
@@ -36,6 +43,10 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
+if [ -n "$USB" ] && [ $# -eq 0 ]; then
+    echo "virt.sh: --usb needs MAIN (it writes bootdev=usb into the image's /etc/init)" >&2
+    exit 2
+fi
 if [ "$NET" = 1 ] && [ $# -eq 0 ]; then
     echo "virt.sh: --net needs MAIN (it writes net=1 into the image's /etc/init)" >&2
     exit 2
@@ -57,6 +68,9 @@ if [ $# -gt 0 ]; then
     if [ "$NET" = 1 ]; then
         printf 'net=1\n' >> "$INIT"
     fi
+    if [ -n "$USB" ]; then
+        printf 'bootdev=usb\n' >> "$INIT"
+    fi
     if [ -n "${VIRT_INIT_EXTRA:-}" ]; then
         printf '%b\n' "$VIRT_INIT_EXTRA" >> "$INIT"       # extra /etc/init lines, e.g. VIRT_INIT_EXTRA='optbg=0'
     fi
@@ -68,14 +82,29 @@ make -C "$ROOT" build >/dev/null
     -cp out writer.BuildRuntimeImage out "$IMG" --board virt ${INIT_ARGS[@]+"${INIT_ARGS[@]}"} > /tmp/joeng-virt-build.txt)
 echo "== $IMG built (writer log: /tmp/joeng-virt-build.txt); booting under $ACCEL; Ctrl-A X quits ==" >&2
 
+# The memory stick: the VM's PCI map expects configuration space below 4 GiB (board.Board.VIRT_PCI_ECAM).
+ECAM=""
+if [ -n "$USB" ]; then
+    ECAM=",highmem-ecam=off"
+fi
 if [ "$ACCEL" = hvf ]; then
-    MACHINE=(-M virt -accel hvf -cpu host)
+    MACHINE=(-M "virt$ECAM" -accel hvf -cpu host)
 else
-    MACHINE=(-M virt -cpu cortex-a72)
+    MACHINE=(-M "virt$ECAM" -cpu cortex-a72)
+fi
+USBDEV=()
+if [ -n "$USB" ]; then
+    if [ "$HUB" = 1 ]; then
+        USBDEV=(-device qemu-xhci,id=xhci -drive "if=none,id=u0,format=raw,file=$USB" \
+            -device usb-hub,bus=xhci.0,port=1 -device usb-storage,drive=u0,bus=xhci.0,port=1.2)
+    else
+        USBDEV=(-device qemu-xhci -drive "if=none,id=u0,format=raw,file=$USB" -device usb-storage,drive=u0)
+    fi
 fi
 NETDEV=()
 if [ "$NET" = 1 ]; then
     NETDEV=(-netdev "user,id=n0$FWD" -device virtio-net-device,netdev=n0)
 fi
 exec qemu-system-aarch64 "${MACHINE[@]}" -smp 4 -m 4G -device virtio-rng-device ${NETDEV[@]+"${NETDEV[@]}"} \
+    ${USBDEV[@]+"${USBDEV[@]}"} \
     -global virtio-mmio.force-legacy=false -kernel "$IMG" -display none -serial mon:stdio -no-reboot

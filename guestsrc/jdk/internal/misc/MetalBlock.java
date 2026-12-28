@@ -51,7 +51,7 @@ public final class MetalBlock
         int rc = init0();
         if (rc != 0)
         {
-            throw new IOException("SD card init failed (step " + rc + ")");
+            throw new IOException("boot device init failed (step " + rc + ")");
         }
         up = true;
     }
@@ -63,7 +63,7 @@ public final class MetalBlock
         open();
         if (read0(lba, b, off, n) != 0)
         {
-            throw new IOException("SD read failed at sector " + lba + " (+" + n + ")");
+            throw new IOException("boot device read failed at sector " + lba + " (+" + n + ")");
         }
     }
 
@@ -74,7 +74,7 @@ public final class MetalBlock
         open();
         if (write0(lba, b, off, n) != 0)
         {
-            throw new IOException("SD write failed at sector " + lba + " (+" + n + ")");
+            throw new IOException("boot device write failed at sector " + lba + " (+" + n + ")");
         }
     }
 

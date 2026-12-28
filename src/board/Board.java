@@ -57,6 +57,26 @@ public final class Board
     public static final int VIRT_UART_SPI = 33;
 
     /**
+     * QEMU virt's PCI host, used only for a USB controller ({@code board.virt.VirtUsb}): two 2 MiB blocks above the
+     * device window. Configuration space (ECAM) for buses 0 and 1 is physical 0x3F00_0000, which is where QEMU puts
+     * it under {@code -M virt,highmem-ecam=off}; the second block is the start of the machine's 32-bit PCI memory
+     * window, physical 0x1000_0000, where the driver places the controller's registers.
+     */
+    public static final long VIRT_PCI_ECAM = 0xFC00_0000L;
+    public static final long VIRT_PCI_ECAM_PHYS = 0x3F00_0000L;
+    public static final long VIRT_PCI_MEM = 0xFC20_0000L;
+    public static final long VIRT_PCI_MEM_PHYS = 0x1000_0000L;
+
+    /**
+     * The Pi 4's PCI memory, used only for the USB controller ({@code board.bcm2711.PiUsb}): one 2 MiB block. The
+     * SoC puts PCI memory at physical 0x6_0000_0000, above the 4 GiB the page tables cover, so the block is mapped
+     * at the last 2 MiB of virtual space below the peripheral window instead. That virtual range is RAM in the
+     * identity map of a 4 GiB board, far above anything the VM uses (its heap ends at 0x2A00_0000); the RAM behind
+     * it is simply not reachable any more.
+     */
+    public static final long PI_PCI_MEM = 0xFBE0_0000L;
+
+    /**
      * Where RAM's virtual 0 is physically: the platform class's {@code RAM_PHYS} (0 on the Pi, {@link #VIRT_RAM_PHYS}
      * on virt). Filled by the writer (never written at run time).
      */
