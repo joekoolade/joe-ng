@@ -1,0 +1,10 @@
+stick: at the top [seed.bin]
+stick: seed.bin 300000 bytes, matches the pattern = true
+stick: mkdir true
+stick: wrote a.bin 2500000 bytes, sha256 2aaa329ceb2ce50de0c449c22785def7b5b829a0e543b258e82f4c28a449a299
+stick: patched a.bin 2500000 bytes, sha256 6a597dd134bf1e166c0f505241c39b5d9aed99f54e13891a0196054af93ec982
+stick: rename true, a exists false, b 2500000 bytes
+stick: in up [b.bin]
+stick: delete true, rmdir true
+stick: at the top [seed.bin]
+stick: seed.bin still matches = true

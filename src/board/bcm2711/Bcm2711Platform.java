@@ -14,7 +14,9 @@ package board.bcm2711;
 import board.Flight;
 import board.Irq;
 import board.Platform;
+import board.Board;
 import board.Uart;
+import board.usb.UsbStorage;
 import board.arm.Gic;
 import board.cyw43.Cyw43;
 import board.cyw43.Supplicant;
@@ -95,10 +97,34 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         Reset.reboot();
     }
 
-    /** {@code MetalBlock.init0()}: bring the microSD card up (EMMC2); 0 or a negative step. */
+    /** True once {@link #blockInit} chose the USB memory stick; false = the microSD card. */
+    private static boolean usb;
+
+    /**
+     * {@code MetalBlock.init0()}: bring the boot device up; 0 or a negative step. Which device is {@code /etc/init}'s
+     * {@code bootdev=}: {@code sd} the microSD card (EMMC2), {@code usb} the memory stick ({@link PiUsb}), and with
+     * no key the card if there is one, else the stick -- the order the bootloader itself tries by default.
+     */
     public static long blockInit()
     {
-        return Emmc.init();
+        int want = board.Block.bootDev;
+        if (want == board.Block.DEV_USB)
+        {
+            usb = true;
+            return PiUsb.init();
+        }
+        long sd = Emmc.init();
+        if (sd == 0L || want == board.Block.DEV_SD)
+        {
+            usb = false;
+            return sd;
+        }
+        if (PiUsb.init() == 0L)
+        {
+            usb = true;
+            return 0L;
+        }
+        return sd;
     }
 
     /** {@code MetalBlock.read0(long,byte[],int,int)}: bounds and alignment checked by the guest. 0 = ok. */
@@ -108,6 +134,10 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         {
             return n == 0L ? 0L : -1L;
         }
+        if (usb)
+        {
+            return UsbStorage.readArray(lba, arr, off, (int) n) ? 0L : -1L;
+        }
         long dst = arr.toLong() + ObjectModel.ARRAY_BASE_OFFSET + off;
         return Emmc.readBlocks(lba, dst, (int) n) ? 0L : -1L;
     }
@@ -115,12 +145,20 @@ public final class Bcm2711Platform implements magic.Uninterruptible
     /** {@code board.Block.read}: {@code n} sectors from {@code lba} into memory at {@code dst}. 0 = ok. */
     public static long sectorRead(long lba, long dst, long n)
     {
+        if (usb)
+        {
+            return UsbStorage.readBlocks(lba, dst, (int) n) ? 0L : -1L;
+        }
         return Emmc.readBlocks(lba, dst, (int) n) ? 0L : -1L;
     }
 
     /** {@code board.Block.write}: {@code n} sectors to {@code lba} from memory at {@code src}. 0 = ok. */
     public static long sectorWrite(long lba, long src, long n)
     {
+        if (usb)
+        {
+            return UsbStorage.writeBlocks(lba, src, (int) n) ? 0L : -1L;
+        }
         return Emmc.writeBlocks(lba, src, (int) n) ? 0L : -1L;
     }
 
@@ -130,6 +168,10 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         if (arr.isNull() || n <= 0L)
         {
             return n == 0L ? 0L : -1L;
+        }
+        if (usb)
+        {
+            return UsbStorage.writeArray(lba, arr, off, (int) n) ? 0L : -1L;
         }
         long src = arr.toLong() + ObjectModel.ARRAY_BASE_OFFSET + off;
         return Emmc.writeBlocks(lba, src, (int) n) ? 0L : -1L;
@@ -349,7 +391,7 @@ public final class Bcm2711Platform implements magic.Uninterruptible
     }
 
     /**
-     * The map for the 2 MiB block at virtual {@code a}: identity, RAM Normal Inner-Shareable Write-Back (attr 0),
+     * The map for the 2 MiB block at virtual {@code a}: identity but for {@link Board#PI_PCI_MEM}, RAM Normal Inner-Shareable Write-Back (attr 0),
      * the peripheral window from 0xFC00_0000 (UART, mailbox, ARM-local, GIC) Device-nGnRnE (attr 1) and never
      * executable (UXN and PXN, bits 54 and 53). Without those bits the CPU may fetch instructions from the window
      * speculatively, and a read of the GIC's acknowledge register is an acknowledge. MEASURED on the Pi,
@@ -361,6 +403,10 @@ public final class Bcm2711Platform implements magic.Uninterruptible
         if (a >= 0xFC00_0000L)
         {
             return a | 0x0060_0000_0000_0405L;             // block | AF | AttrIdx=1 (Device) | UXN | PXN: never executable
+        }
+        if (a == Board.PI_PCI_MEM)
+        {
+            return BrcmPcie.MEM_PHYS | 0x0060_0000_0000_0405L;     // the USB controller's registers: not an identity
         }
         return a | 0x701L;                                 // block | AF | SH=inner | AttrIdx=0 (Normal WB)
     }

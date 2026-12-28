@@ -405,6 +405,19 @@ Constraints that hold across all phases:
   18 MB free in 65 pieces, largest 4.7 MB; MEASURED in regression batch 7). Such a request is served from the
   small arena now (STATUS 2026-12-24). The 60-boots-under-load measurement was not repeated.
 
+## USB boot (2026-12-27, branch `usb-boot`)
+
+- **Hubs, the rest.** USB 2 hubs work on virt (full speed) and on the Pi's on-board high-speed hub. Not written: USB 3 hubs (descriptor 0x2A, SET_HUB_DEPTH, their port status
+  layout). Not measured: a full-speed device behind a high-speed hub, a hub behind a hub.
+- **Interrupts.** The driver polls the event ring with the caller spinning. The bridge's MSI (`pcie-brcmstb.c`,
+  SPI 148) would let a transfer block instead.
+- **Not handled:** a stick inserted after first use or removed while running; GPT; 4 KiB sectors; more than one
+  stick; READ/WRITE (16) past 2 TiB.
+- **`SelfBuild`'s raw sector writes** (sector 1, LBA 4096) would land on the stick if that retired demo were
+  ever turned on with a stick as the block device.
+- **`Emmc`'s array transfers** hand a Java array's address to a polled transfer that can be preempted; the USB
+  path copies with no yieldpoint (`UsbCopy`). Not seen to fail; not examined.
+
 ## Housekeeping (2026-12-24)
 
 - `/tmp/awfy` holds scratch from many arcs; macOS purged part of it (the trial-push and suite-runner scripts and

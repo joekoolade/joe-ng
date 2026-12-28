@@ -33,6 +33,15 @@ public final class Block
     public static long hwReadAddr;    // sectorRead(JJJ)J: lba, address, count -> 0 ok / -1
     public static long hwWriteAddr;   // sectorWrite(JJJ)J: as sectorRead, the other way
 
+    /**
+     * Which device {@code /boot} is, from {@code /etc/init}'s {@code bootdev=}: {@link #DEV_AUTO} (the key is absent)
+     * leaves the choice to the board, {@code sd} and {@code usb} name one.
+     */
+    public static int bootDev;
+    public static final int DEV_AUTO = 0;
+    public static final int DEV_SD = 1;
+    public static final int DEV_USB = 2;
+
     /** The size of one sector, in bytes. */
     public static final int SECTOR = 512;
 

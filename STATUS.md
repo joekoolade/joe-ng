@@ -4,6 +4,66 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **`/boot` ON A USB MEMORY STICK: WORKS ON virt AND ON THE Pi, WHICH BOOTS AND UPDATES FROM THE STICK WITH NO SD CARD (2026-12-27, branch `usb-boot`).**
+  - **Why.** The Pi 4's bootloader loads `kernel8.img` from a USB stick by itself, but the VM could not see the
+    stick afterwards, so `/boot`, the boot page and `push.sh` had nothing under them. The repo had no PCI, xHCI
+    or USB code.
+  - **Change.** A storage stack behind the five block operations of `board.Platform`: `board.pci.Pci`
+    (configuration space, BAR placement), `board.usb.Xhci` (one controller, one device on a root port, polled:
+    no interrupt), `board.usb.UsbDevice` (enumeration; passes over a device that is not storage and tries the
+    next port), `board.usb.UsbStorage` (bulk-only transport, SCSI READ/WRITE (10)), `board.usb.UsbCopy`. Data
+    moves through the driver's own 64 KiB buffer, never straight to a Java array. Per board: `board.virt.VirtUsb`
+    (QEMU `qemu-xhci`: ECAM at physical 0x3F00_0000, the BAR placed at 0x1000_0000, two new 2 MiB blocks in
+    `VirtPlatform.pageBlock`) and `board.bcm2711.BrcmPcie` + `PiUsb` (the bridge, one 2 MiB block at virtual
+    0xFBE0_0000 for physical 0x6_0000_0000, the firmware notice that loads the VL805's code, cache maintenance
+    around every structure the controller shares).
+  - **`/etc/init`: `bootdev=sd|usb`.** virt looks for a stick only under `bootdev=usb` (every other boot is
+    unchanged). The Pi with no key uses the card if `Emmc.init` finds one, else the stick.
+  - **MEASURED, virt (HVF, `-M virt,highmem-ecam=off -device qemu-xhci -device usb-storage`).**
+    - `demo/BootFsDemo` on a 64 MB FAT32 image made by macOS: a 3,000,000-byte file's SHA-256 equals the host's.
+    - `demo/BootWriteDemo`: 0 failures, 337 files, 10 MB written at 30 MB/s. Host afterwards: `fsck_msdos -n`
+      clean; 335 of 337 files have the guest's SHA-256 and size. The other two are how macOS looks names up (an
+      accented name it returns decomposed; a file named like another file's short alias), not checked further.
+    - New `UsbBootProbe` (`usb` in probes.txt: Regress makes the image with `hdiutil` and adds the devices): 10
+      lines equal to the host's. Controls: the same image with the controller and no stick prints `no device on
+      any root port` and `/boot is empty`; with no controller, `no xHCI controller on PCI bus 0`.
+    - `make test` rc 0; FileProbe, NioFileProbe, NioWriteProbe, ZipFileProbe, NetTcpProbe, LargeHeapProbe pass.
+      The full regression was not run.
+  - **MEASURED, Pi (trial builds `2a42dd56363773a4`, `d99dc6e78ee5ec7e`, not committed; SD card in,
+    `bootdev=usb`).** `PCIe link up after 100 ms, bridge revision 0x304`; device `1106:3483` class `0C0330` (the
+    VL805); the firmware answered the reset notice; `xhci version 0x100 ports 5 slots 32 context 32 scratchpad
+    31`; the device on port 1 was read (`2109:3431`, class 9: the board's USB 2 hub), so commands, control
+    transfers, DMA and the cache handling work there. **No other root port had a device: no storage command has
+    run on the Pi.** Not measured: bulk transfers, reads, writes, speed, booting with no card.
+  - **USB 2 hubs (`board.usb.UsbHub`, later the same day).** `Xhci` holds a chain of up to 6 devices (a slot,
+    device context and endpoint-0 ring each; `select`, `child`), the slot context carries the route string and
+    the translator fields, and a hub's slot is marked Hub with its port count in the same Configure Endpoint that
+    opens its status-change endpoint (never read: ports are asked with GET_STATUS). `UsbHub` powers the ports,
+    resets each one with a device and hands it back to `UsbDevice.open`.
+    - **MEASURED, virt:** new `UsbHubBootProbe` (`usbhub` in probes.txt: `-device usb-hub` on the controller,
+      the stick on hub port 2) prints the same 10 lines; its boot shows `device on port 5 speed 1 ... class 9`,
+      `hub with 8 ports`, `hub port 2 has a device`, `route 0x2 speed 1`, `bulk out 2 (64) bulk in 1 (64)`.
+      QEMU's hub is full speed, so this is the full-speed path with no translator. `UsbBootProbe` still passes;
+      `make test` rc 0.
+    - **MEASURED, Pi (trial build `b8c52e6678170bcc`, not committed; SD card in, `bootdev=usb`; a 62 GB USB 2
+      stick `6557:0121`, FAT32 with an MBR, made by `sdcard.sh`).** `hub with 4 ports`, `hub port 1 has a
+      device`, `route 0x1 speed 3`, `bulk out 2 (512) bulk in 1 (512)`, `storage 59153 MB, block size 512`. The
+      boot page lists the stick's 8 files. `/boot/sha256` of `kernel8.img` (43,219,956 bytes) and `start4.elf`
+      equal the Mac's. A 43 MB PUT to `kernel8.img.new`: `staged in 20057 ms ... card write 4212 ms, read back
+      1496 ms`, SHA-256 equal, then discarded. (The same upload to the SD card earlier that day: write 16005 ms,
+      read back 4864 ms.)
+    - **MEASURED, Pi, NO SD CARD.** Power on with only the stick: build `b33b8f35be3d393c` (the stick's
+      `kernel8.img`) answered `/version`; with no `bootdev=` key the VM found no card and took the stick (same
+      `usb:` lines), and the boot page lists its files. Then a trial push (`kernel8.img.new` staged on the stick,
+      write 3341 ms, read back 1462 ms; `tryboot`): build `32efc43942aac0ca` up after 25 s, so the bootloader
+      honours `tryboot.txt` on USB. `POST /boot/commit`, `POST /reboot`: `32efc43942aac0ca` again, nothing staged.
+      A power cycle (not a reboot) of the committed stick was not done after the commit.
+    - **NOT MEASURED:** a full-speed device behind a high-speed
+      hub (the translator fields), a hub behind a hub. USB 3 hubs are refused by name.
+  - **Limits.** 512-byte sectors, MBR or no partition table, one stick, present at first use.
+  - **A trial with `bootdev=usb` and no stick cannot take another push** (`/boot` is empty, the upload answers
+    507 read-only): `POST /reboot` returns to the card's committed image first.
+
 - **A FULL HEAP THROWS `OutOfMemoryError`; A SUPER CALL NO LONGER DEPENDS ON THE PARSE CACHE (2026-12-24, branch `heap-oom-throws`). virt only: no Pi run.**
   - **Out of memory, before.** `Heap.allocLocked` printed `heap OOM` and halted in `wfe`, with whatever the task
     held. An array too big for `alloc` (`new long[0x20000000]`) halted as `BAD ARRAY LENGTH`.

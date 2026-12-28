@@ -3027,6 +3027,15 @@ public final class VM
         {
             Heap.largeLog = vf.loadUnsignedByte() - 0x30;  // largelog=1: the large region's state when a request
         }                                                  //   overflows it; 2: every block of it too
+        int bdn = manifestValue(conf, flen, Magic.bytes("bootdev"), vf.toAddress(), 8);
+        if (bdn == 3 && vf.loadUnsignedByte() == 0x75)     // bootdev=usb: /boot is the USB memory stick
+        {
+            board.Block.bootDev = board.Block.DEV_USB;
+        }
+        else if (bdn == 2 && vf.loadUnsignedByte() == 0x73)    // bootdev=sd: /boot is the SD card, even with no card
+        {
+            board.Block.bootDev = board.Block.DEV_SD;
+        }
         DataReference w = Heap.allocData(16);
         if (manifestValue(conf, flen, Magic.bytes("jit1"), w.toAddress(), 8) > 0 && w.loadUnsignedByte() == 0x30)
         {

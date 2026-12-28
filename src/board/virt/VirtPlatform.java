@@ -18,6 +18,7 @@ import board.Uart;
 import board.arm.Gic;
 import board.arm.Pl011;
 import board.arm.Psci;
+import board.usb.UsbStorage;
 import compiler.Target;
 import magic.Address;
 import magic.Magic;
@@ -27,7 +28,8 @@ import objectmodel.ObjectModel;
 import vm.VMStats;
 
 /**
- * The QEMU {@code virt} platform: the {@link Platform#OPS} over virtio-rng, with no block device and no firmware.
+ * The QEMU {@code virt} platform: the {@link Platform#OPS} over virtio-rng and virtio-net, a USB memory stick as the
+ * block device when asked for ({@code bootdev=usb}), and no firmware.
  * Bound into a {@code --board virt} image by the writer; nothing calls it by name.
  */
 public final class VirtPlatform implements magic.Uninterruptible
@@ -67,34 +69,50 @@ public final class VirtPlatform implements magic.Uninterruptible
         Psci.systemReset();
     }
 
-    /** {@code MetalBlock.init0()}: no SD controller on virt -- {@link Platform#BLOCK_NO_DEVICE}. */
+    /**
+     * {@code MetalBlock.init0()}: virt's only block device is a USB memory stick ({@link VirtUsb}), and it is looked
+     * for only under {@code bootdev=usb}: the PCI host is not where this map expects it unless QEMU was started for
+     * it. Otherwise {@link Platform#BLOCK_NO_DEVICE}.
+     */
     public static long blockInit()
     {
-        return Platform.BLOCK_NO_DEVICE;
+        if (board.Block.bootDev != board.Block.DEV_USB)
+        {
+            return Platform.BLOCK_NO_DEVICE;
+        }
+        return VirtUsb.init();
     }
 
-    /** {@code MetalBlock.read0}: unreachable past a failed init; answers failure if reached. */
+    /** {@code MetalBlock.read0(long,byte[],int,int)}: bounds and alignment checked by the guest. 0 = ok. */
     public static long blockRead(long lba, ObjectReference arr, long off, long n)
     {
-        return -1L;
+        if (arr.isNull() || n <= 0L)
+        {
+            return n == 0L ? 0L : -1L;
+        }
+        return UsbStorage.readArray(lba, arr, off, (int) n) ? 0L : -1L;
     }
 
-    /** {@code board.Block.read}: unreachable past a failed init; answers failure if reached. */
+    /** {@code board.Block.read}: {@code n} sectors from {@code lba} into memory at {@code dst}. 0 = ok. */
     public static long sectorRead(long lba, long dst, long n)
     {
-        return -1L;
+        return UsbStorage.readBlocks(lba, dst, (int) n) ? 0L : -1L;
     }
 
-    /** {@code board.Block.write}: as {@link #sectorRead}. */
+    /** {@code board.Block.write}: as {@link #sectorRead}, the other way. */
     public static long sectorWrite(long lba, long src, long n)
     {
-        return -1L;
+        return UsbStorage.writeBlocks(lba, src, (int) n) ? 0L : -1L;
     }
 
-    /** {@code MetalBlock.write0}: as {@link #blockRead}. */
+    /** {@code MetalBlock.write0(long,byte[],int,int)}: as {@link #blockRead}, the other way. */
     public static long blockWrite(long lba, ObjectReference arr, long off, long n)
     {
-        return -1L;
+        if (arr.isNull() || n <= 0L)
+        {
+            return n == 0L ? 0L : -1L;
+        }
+        return UsbStorage.writeArray(lba, arr, off, (int) n) ? 0L : -1L;
     }
 
     /** {@code MetalRamfs.hwEntropy0(byte[],int)}: up to {@code len} bytes from virtio-rng; how many it gave. */
@@ -285,8 +303,10 @@ public final class VirtPlatform implements magic.Uninterruptible
 
     /**
      * The map for the 2 MiB block at virtual {@code a}: RAM at {@code a + VIRT_RAM_PHYS}, the device window at
-     * {@code a - VIRT_DEV_VA}, and the Pi's peripheral window left unmapped (a Pi-only driver then faults by name).
-     * Must agree with {@code writer.VirtPrelude}, which built the same map to turn the MMU on.
+     * {@code a - VIRT_DEV_VA}, and the Pi's peripheral window left unmapped (a Pi-only driver then faults by name)
+     * but for the two PCI blocks ({@link Board#VIRT_PCI_ECAM}). Must agree with {@code writer.VirtPrelude}, which
+     * built the same map to turn the MMU on -- except those two blocks, which the prelude leaves unmapped: nothing
+     * touches them before {@code buildPageTables} has run, and an entry going from invalid to valid needs no break.
      */
     public static long pageBlock(long a)
     {
@@ -297,6 +317,14 @@ public final class VirtPlatform implements magic.Uninterruptible
         if (a < Board.VIRT_DEV_HI)
         {
             return (a - Board.VIRT_DEV_VA) | 0x0060_0000_0000_0405L;  // block | AF | AttrIdx=1 (Device) | UXN | PXN: never executable
+        }
+        if (a == Board.VIRT_PCI_ECAM)
+        {
+            return Board.VIRT_PCI_ECAM_PHYS | 0x0060_0000_0000_0405L;
+        }
+        if (a == Board.VIRT_PCI_MEM)
+        {
+            return Board.VIRT_PCI_MEM_PHYS | 0x0060_0000_0000_0405L;
         }
         return 0L;
     }
