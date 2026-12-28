@@ -1044,6 +1044,10 @@ public final class VMScheduler implements Uninterruptible
         {
             semPostRaw(WIFI_SEM);
         }
+        else if (dev >= Irq.DEV_POST)                      // a driver's own semaphore (the USB controller's events)
+        {
+            semPostRaw((int) (dev - Irq.DEV_POST));
+        }
         return switchOrRequest(curSp);
     }
 
@@ -2057,6 +2061,15 @@ public final class VMScheduler implements Uninterruptible
     }
 
     /**
+     * Whether the caller may wait on a semaphore now: a scheduler exists and this caller has IRQs on. Before the
+     * scheduler, or with IRQs masked, a driver has to spin on its device instead.
+     */
+    public static boolean canBlock()
+    {
+        return VM.taskSp != null && (Magic.readDaif() & 0x80L) == 0L;
+    }
+
+    /**
      * Wait on counting semaphore {@code s}: consume a token if one is available, else block this task
      * (TASK_BLOCKED) until another task or an ISR {@link #semPost}s it, then re-check. IRQs are masked
      * across the test-and-block so a post can't slip in between (lost-wakeup race); yield/SVC still works
@@ -2778,7 +2791,7 @@ public final class VMScheduler implements Uninterruptible
     }
 
     /** Allocate a fresh counting semaphore initialised to {@code initial}; returns its index (a "fork"). */
-    static int newSem(int initial)
+    public static int newSem(int initial)
     {
         int s = nextSem;
         nextSem = s + 1;

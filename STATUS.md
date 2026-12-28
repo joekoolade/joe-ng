@@ -4,6 +4,37 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **USB TRANSFERS SLEEP ON THE CONTROLLER'S INTERRUPT (2026-12-28, branch `usb-irq`).**
+  - **What.** `Xhci.interrupts(id)` turns on interrupter 0 and the controller's legacy PCI interrupt (INTx; MSI
+    stays off). A wait on the event ring now sleeps on a scheduler semaphore that the interrupt posts
+    (`Irq.DEV_POST` + semaphore, a new answer from a board's `irqDevice`), instead of the caller spinning for the
+    whole transfer. A caller that may not sleep (`VMScheduler.canBlock()` false: no scheduler yet, IRQs masked)
+    still spins. virt: INTA..INTD are SPI 3..6 rotated by device number. Pi: INTA is SPI 143 (INTID 175).
+  - **Instrument.** `usb: so far N interrupts, W waits woken by one, S spun, L events with no interrupt`, printed
+    when the stick comes up and at W = 1, 4, 16, ... An event found on the ring after a sleep ran to its deadline
+    prints `an event arrived without its interrupt; polling from here` and turns sleeping off. Control (virt,
+    the GIC enable commented out): the warning printed. The control ran before the fallback to polling was
+    added, so the fallback itself has not been exercised.
+  - **MEASURED, virt:** `UsbBootProbe` and `UsbHubBootProbe` pass; each boot ends at `1024 interrupts, 1024
+    waits woken by one, 0 spun, 0 events with no interrupt`. `make test` rc 0; FileProbe, NetTcpProbe,
+    NioWriteProbe pass. The full regression was not run.
+  - **MEASURED, Pi (trial builds, not committed; booted from the USB 2 stick, no SD card).** `usb: interrupt 175
+    enabled`; 4096 interrupts, 4096 waits woken, 0 spun, 0 with no interrupt. 43 MB PUT to the stick, SHA-256
+    equal every time, two runs each:
+
+    | build | wait | write ms | read back ms |
+    |---|---|---|---|
+    | `2288f2669cb2df1f` (main) and earlier | spin on the ring | 3109 to 4212 | 1455 to 1496 |
+    | `f92dc1080a3a418c` | sleep, moderation at reset (1 ms) | 4268, 4637 | 2459, 2720 |
+    | `407c3d28b55c44ec` | spin 300 us then sleep, 1 ms | 2777, 3031 | 1506, 1653 |
+    | `726636716d1927dd` | sleep, moderation 40 us | 2847, 3121 | 1461, 1604 |
+
+    The last row is what is kept (`IMOD = 160`, Linux's value; no spin). The committed code differs from that
+    build by the removal of the unused spin constant; it was not pushed to the Pi again.
+  - **NOT MEASURED:** how much CPU the sleeping frees (no before/after of another task's throughput during a
+    transfer). A wait counts as "woken" when the semaphore had a token, including one left by an interrupt whose
+    event was read without sleeping, so W is an upper bound on real sleeps.
+
 - **`/boot` ON A USB MEMORY STICK: WORKS ON virt AND ON THE Pi, WHICH BOOTS AND UPDATES FROM THE STICK WITH NO SD CARD (2026-12-27, branch `usb-boot`).**
   - **Why.** The Pi 4's bootloader loads `kernel8.img` from a USB stick by itself, but the VM could not see the
     stick afterwards, so `/boot`, the boot page and `push.sh` had nothing under them. The repo had no PCI, xHCI

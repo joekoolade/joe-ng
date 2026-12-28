@@ -12,20 +12,23 @@
 package board.usb;
 
 import board.Board;
+import board.Irq;
 import board.Uart;
 import magic.Address;
 import magic.DataReference;
 import magic.Magic;
 import vm.Heap;
 import vm.VM;
+import vm.VMScheduler;
 
 /**
  * An xHCI host controller driving one CHAIN of devices: a device on a root-hub port, or hubs and the device behind
  * them ({@link #MAX_DEVICES} deep). One device of the chain is selected at a time ({@link #select}); control
  * transfers go to it, and bulk transfers to the two endpoints {@link #bulkEndpoints} opened. Enough for a memory
- * stick. Polled, like the SD driver ({@code board.bcm2711.Emmc}): a command or a transfer is queued, the doorbell
- * rung, and the event ring read in a loop until its completion shows up or a deadline passes. No interrupt is
- * enabled.
+ * stick. A command or a transfer is queued, the doorbell rung, and the event ring read until its completion shows
+ * up or a deadline passes. Until the board calls {@link #interrupts} the caller spins on the ring, like the SD
+ * driver ({@code board.bcm2711.Emmc}); after it, the caller sleeps on a semaphore the controller's interrupt
+ * posts, whenever it is allowed to sleep, and still spins when it is not (before the scheduler, IRQs masked).
  *
  * <p>What it does not do: two devices side by side, isochronous endpoints, transfers on a hub's interrupt endpoint
  * (it is opened because that is how a slot is told it is a hub, and never read), streams, power management,
@@ -74,7 +77,9 @@ public final class Xhci
 
     private static final int CMD_RUN = 1;
     private static final int CMD_RESET = 1 << 1;
+    private static final int CMD_INTERRUPTS = 1 << 2;
     private static final int STS_HALTED = 1;
+    private static final int STS_EVENT = 1 << 3;        // an interrupter has an event; write 1 to clear
     private static final int STS_NOT_READY = 1 << 11;
 
     private static final int PORT_CONNECT = 1;
@@ -84,6 +89,8 @@ public final class Xhci
     private static final int PORT_CHANGES = 0x00FE_0000;    // the write-1-to-clear change bits, 17..23
 
     // Interrupter 0 (from base + RTSOFF + 0x20).
+    private static final long IR_IMAN = 0x00L;          // bit 0 pending (write 1 to clear), bit 1 enable
+    private static final long IR_IMOD = 0x04L;          // least time between interrupts, in 250 ns units
     private static final long IR_ERSTSZ = 0x08L;
     private static final long IR_ERSTBA = 0x10L;
     private static final long IR_ERDP = 0x18L;
@@ -187,6 +194,19 @@ public final class Xhci
     private static int tt;
     private static int dciOut;
     private static int dciIn;
+
+    /** The controller's interrupt number once {@link #interrupts} has enabled it; 0 while the driver only polls. */
+    public static int intid;
+    private static int sem;                             // posted by the interrupt (through Irq.DEV_POST)
+    private static boolean asleep;                      // waits sleep on it (off again once an interrupt went missing)
+
+    /** Counted since {@link #interrupts}: interrupts taken; waits a post ended; waits that had to spin because the
+     *  caller could not sleep; events found on the ring after a sleep ran to its deadline with no post. */
+    public static long irqCount;
+    public static long irqWoken;
+    public static long irqSpun;
+    public static long irqLate;
+    private static long irqNextReport = 1L;
 
     /** The 64 KiB transfer buffer (virtual). */
     public static long buffer()
@@ -469,6 +489,7 @@ public final class Xhci
     {
         long want = trb == 0L ? 0L : bus(trb);
         long d = deadline(ms);
+        boolean late = false;
         while (true)
         {
             int got = nextEvent();
@@ -478,7 +499,21 @@ public final class Xhci
                 {
                     return 0;
                 }
+                if (asleep)
+                {
+                    late = sleep(d);
+                }
                 continue;
+            }
+            if (late)
+            {
+                // The sleep ran out, and yet an event is here: its interrupt never posted. With only the deadline
+                // to wake it, every transfer would take its whole timeout and still "work" -- so say so and go
+                // back to spinning on the ring.
+                irqLate += 1L;
+                asleep = false;
+                say(Magic.bytes("usb: an event arrived without its interrupt; polling from here\n"));
+                late = false;
             }
             if (got != type)
             {
@@ -501,6 +536,96 @@ public final class Xhci
             {
                 return code;
             }
+        }
+    }
+
+    /**
+     * The event ring is empty: sleep until the interrupt posts or {@code deadline} (a counter value) passes. True
+     * when the deadline ended it. A caller that may not sleep returns at once (it spins, as before interrupts).
+     * A post left over from an event already read ends a sleep early; the caller reads the ring and comes back.
+     */
+    private static boolean sleep(long deadline)
+    {
+        if (!VMScheduler.canBlock())
+        {
+            irqSpun += 1L;
+            return false;
+        }
+        long left = (deadline - Magic.readCNTPCT_EL0()) * 1000L / Magic.readCNTFRQ_EL0() + 1L;
+        if (VMScheduler.semWaitTimeout(sem, left))
+        {
+            irqWoken += 1L;
+            if (irqWoken == irqNextReport)
+            {
+                irqNextReport = irqNextReport * 4L;     // at 1, 4, 16, ...: a few lines over any run
+                report();
+            }
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * The interrupt handler, called from the VM's interrupt entry with IRQs masked: drop the controller's
+     * (level) interrupt. True when it was this controller's, and the waiter is to be woken. Pending is cleared
+     * here and "handler busy" by the waiter's next ERDP write, so an event that arrives in between raises no
+     * second interrupt -- and is not lost, because the waiter reads the ring until it is empty.
+     */
+    public static boolean onIrq()
+    {
+        if ((r32(ir + IR_IMAN) & 1) == 0)
+        {
+            return false;
+        }
+        w32(op + OP_USBSTS, STS_EVENT);
+        w32(ir + IR_IMAN, 3);
+        irqCount += 1L;
+        return true;
+    }
+
+    /** The semaphore {@link #onIrq}'s caller posts. */
+    public static int semaphore()
+    {
+        return sem;
+    }
+
+    /**
+     * Turn the controller's interrupt on: {@code id} is the board's interrupt number for its PCI interrupt pin
+     * (the legacy INTx line; MSI is left off). Call after {@link #init}. From here waits sleep when they can.
+     */
+    public static void interrupts(int id)
+    {
+        sem = VMScheduler.newSem(0);
+        w32(op + OP_USBSTS, STS_EVENT);
+        w32(ir + IR_IMAN, 3);                           // clear pending, enable interrupter 0
+        // 40 us between interrupts, the value Linux's xhci driver sets. The reset value is 4000 (1 ms), and a
+        // storage command is three transfers of which two finish within a microframe or two. MEASURED on the Pi,
+        // 43 MB read back from a USB 2 stick: 2.5 to 2.7 s at the reset value, 1.5 to 1.6 s at 160 -- the same as
+        // spinning on the ring with no interrupt (1.5 s).
+        w32(ir + IR_IMOD, 160);
+        w32(op + OP_USBCMD, r32(op + OP_USBCMD) | CMD_INTERRUPTS);
+        intid = id;
+        asleep = true;
+        Irq.enableOther(id);
+        say(Magic.bytes("usb: interrupt "));
+        VM.printDec(id);
+        say(Magic.bytes(" enabled\n"));
+    }
+
+    /** One line of the counters: the board prints it when the stick is up, and the driver as waits add up. */
+    public static void report()
+    {
+        if (intid != 0)
+        {
+            say(Magic.bytes("usb: so far "));
+            VM.printDec((int) irqCount);
+            say(Magic.bytes(" interrupts, "));
+            VM.printDec((int) irqWoken);
+            say(Magic.bytes(" waits woken by one, "));
+            VM.printDec((int) irqSpun);
+            say(Magic.bytes(" spun, "));
+            VM.printDec((int) irqLate);
+            say(Magic.bytes(" events with no interrupt\n"));
         }
     }
 

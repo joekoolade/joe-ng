@@ -52,6 +52,9 @@ public final class Irq implements magic.Uninterruptible
     public static final long DEV_DONE = 0L;
     public static final long DEV_WAKE_NET = 1L;
 
+    /** {@link #device} answers at or above this mean: handled, and post the scheduler semaphore (answer - this). */
+    public static final long DEV_POST = 0x100L;
+
     /** The tick's interrupt number, set by {@link #initTimer} (the same on every core). */
     public static int timer;
 
@@ -80,6 +83,12 @@ public final class Irq implements magic.Uninterruptible
     public static void enable(int id)
     {
         lastEnabled = id;
+        long u = Magic.call2(hwEnableAddr, id, 0L);
+    }
+
+    /** {@link #enable} for a device that is not the network link: {@link #lastEnabled} stays the link's. */
+    public static void enableOther(int id)
+    {
         long u = Magic.call2(hwEnableAddr, id, 0L);
     }
 
@@ -117,7 +126,8 @@ public final class Irq implements magic.Uninterruptible
         return Magic.call2(hwDiagAddr, which, 0L);
     }
 
-    /** Hand interrupt {@code id} to the board's driver for it: {@link #DEV_UNKNOWN}, {@link #DEV_DONE} or {@link #DEV_WAKE_NET}. */
+    /** Hand interrupt {@code id} to the board's driver for it: {@link #DEV_UNKNOWN}, {@link #DEV_DONE},
+     *  {@link #DEV_WAKE_NET}, or {@link #DEV_POST} plus a semaphore. */
     public static long device(int id)
     {
         return Magic.call2(hwDeviceAddr, id, 0L);

@@ -17,6 +17,7 @@ import board.Platform;
 import board.Board;
 import board.Uart;
 import board.usb.UsbStorage;
+import board.usb.Xhci;
 import board.arm.Gic;
 import board.cyw43.Cyw43;
 import board.cyw43.Supplicant;
@@ -308,6 +309,10 @@ public final class Bcm2711Platform implements magic.Uninterruptible
                 return Irq.DEV_WAKE_NET;
             }
             return Irq.DEV_DONE;
+        }
+        if (Xhci.intid != 0 && id == Xhci.intid)
+        {
+            return Xhci.onIrq() ? Irq.DEV_POST + Xhci.semaphore() : Irq.DEV_DONE;
         }
         return Irq.DEV_UNKNOWN;
     }

@@ -56,6 +56,9 @@ public final class Board
     public static final long VIRT_PL011 = 0x0900_0000L + VIRT_DEV_VA;
     public static final int VIRT_UART_SPI = 33;
 
+    /** QEMU virt's PCIe host: its INTA..INTD are SPI 3..6 (INTID 35..38). */
+    public static final int VIRT_PCI_SPI = 3;
+
     /**
      * QEMU virt's PCI host, used only for a USB controller ({@code board.virt.VirtUsb}): two 2 MiB blocks above the
      * device window. Configuration space (ECAM) for buses 0 and 1 is physical 0x3F00_0000, which is where QEMU puts
