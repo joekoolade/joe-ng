@@ -188,3 +188,8 @@ logs what informed each piece so encodings and boot facts are auditable.
   loads the VL805's code; no code copied.* The Java in `board.bcm2711.BrcmPcie` and `PiUsb` was written from
   those facts. Not taken: MSI, spread-spectrum clocking, the DT-driven window sizing (one fixed 1 GiB inbound
   window here).
+- **Thin locks (2026-12-29).** Bacon, Konuru, Murthy, Serrano, *Thin Locks: Featherweight Synchronization for
+  Java* (PLDI 1998) -- the idea: owner and recursion count in spare header bits, taken by compare-and-swap, a
+  full monitor only on contention. **Jikes RVM `ThinLock`** and **HotSpot's lightweight locking**
+  (`LightweightSynchronizer`) -- *concepts only: that the owner's release must be a swap for a contender to
+  inflate a lock it does not own.* The code in `vm.VMScheduler` is ours; the lost wakeup it first had is too.

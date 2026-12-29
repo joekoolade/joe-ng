@@ -202,7 +202,7 @@ public final class Heap implements Uninterruptible
             return Address.zero();
         }
         Address e = Address.fromLong(CODE_BLOCKS + b * 16L);
-        return e.loadAddress().plus(e.plus(8).loadLong() & -8L);
+        return e.loadAddress().plus(e.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK);
     }
 
     /** The registry index of the code block containing {@code addr}, as {@link #codeBlockIndexScan}; see below. */
@@ -270,7 +270,7 @@ public final class Heap implements Uninterruptible
         {
             Address e = Address.fromLong(CODE_BLOCKS + i * 16L);
             Address start = e.loadAddress();
-            long usable = e.plus(8).loadLong() & -8L;
+            long usable = e.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK;
             if (!start.isZero() && ad.GE(start) && ad.LT(start.plus(usable)))
             {
                 return i;
@@ -502,7 +502,7 @@ public final class Heap implements Uninterruptible
         Address f = head.loadAddress();
         while (!f.isZero())
         {
-            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;   // without FREE_FLAG
+            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;   // without FREE_FLAG
             if (fsize >= want)
             {
                 Address next = f.loadAddress();
@@ -521,7 +521,7 @@ public final class Heap implements Uninterruptible
                     addFreeLarge(f.plus(want), rest);
                 }
                 largeReuse = largeReuse + 1L;
-                long served = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+                long served = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
                 servedSinceGc = servedSinceGc + served;
                 zeroPayload(f, (int) served);
                 return f;
@@ -563,7 +563,7 @@ public final class Heap implements Uninterruptible
         Address f = Address.fromLong(LARGE_FREE_CELL).loadAddress();
         while (!f.isZero())
         {
-            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
             blocks += 1L;
             bytes += fsize;
             if (fsize > largest)
@@ -595,7 +595,7 @@ public final class Heap implements Uninterruptible
         while (p.toLong() < bumped)
         {
             long st = p.plus(ObjectModel.STATUS_OFFSET).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size <= 0L)
             {
                 return;
@@ -976,7 +976,7 @@ public final class Heap implements Uninterruptible
             {
                 if (f.EQ(Address.fromLong(start + len)))    // the block immediately after this run is free
                 {
-                    len = len + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+                    len = len + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK);
                     grew = 1;
                     f = Address.zero();
                 }
@@ -1439,7 +1439,7 @@ public final class Heap implements Uninterruptible
     private static void mergeInto(long head, long i, long usable)
     {
         Address e = Address.fromLong(CODE_BLOCKS + head * 16L);
-        e.plus(8).store(((e.plus(8).loadLong() & -8L) + usable) | CODE_FREE);
+        e.plus(8).store(((e.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK) + usable) | CODE_FREE);
         codeFitBound = CODE_FIT_UNKNOWN;               // coalescing makes a BIGGER free block than either
         Address dead = Address.fromLong(CODE_BLOCKS + i * 16L);
         dead.store(0L);                                    // dead entry: compaction drops it
@@ -1762,7 +1762,7 @@ public final class Heap implements Uninterruptible
         Address f = Address.fromLong(FREE_CELL + core * 8L).loadAddress();
         while (!f.isZero() && free < need)
         {
-            free = free + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+            free = free + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK);
             f = f.loadAddress();
         }
         return free;
@@ -1804,7 +1804,7 @@ public final class Heap implements Uninterruptible
                     zeroPayload(sized, aligned);
                     if (core == 0)
                     {
-                        servedSinceGc = servedSinceGc + (sized.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+                        servedSinceGc = servedSinceGc + (sized.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK);
                     }
                     promoSized = promoSized + 1L;
                     return sized;
@@ -1851,7 +1851,7 @@ public final class Heap implements Uninterruptible
                 zeroPayload(sized, aligned);
                 if (core == 0)
                 {
-                    servedSinceGc = servedSinceGc + (sized.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+                    servedSinceGc = servedSinceGc + (sized.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK);
                 }
                 return sized;
             }
@@ -1919,7 +1919,7 @@ public final class Heap implements Uninterruptible
         promoWalked = promoWalked + scanFreeBlocks;
         if (!chunk.isZero())
         {
-            bytes = chunk.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;   // the block's own size is its extent
+            bytes = chunk.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;   // the block's own size is its extent
         }
         else
         {
@@ -2058,7 +2058,7 @@ public final class Heap implements Uninterruptible
         long bytes;
         if (!chunk.isZero())
         {
-            bytes = chunk.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;   // whole: the block's own size
+            bytes = chunk.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;   // whole: the block's own size
         }
         else
         {
@@ -2147,7 +2147,7 @@ public final class Heap implements Uninterruptible
         scanFreeBlocks = 0L;
         while (!f.isZero())                                 // first fit in this core's free list
         {
-            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;   // without FREE_FLAG
+            long fsize = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;   // without FREE_FLAG
             scanFreeBytes = scanFreeBytes + fsize;
             scanFreeBlocks = scanFreeBlocks + 1L;
             if (fsize > scanFreeMax)
@@ -2186,7 +2186,7 @@ public final class Heap implements Uninterruptible
                 }
                 if (core == 0)
                 {
-                    servedSinceGc = servedSinceGc + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+                    servedSinceGc = servedSinceGc + (f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK);
                 }
                 return f;
             }
@@ -2205,7 +2205,7 @@ public final class Heap implements Uninterruptible
     /** Record block {@code p}, just allocated, as pretenured for {@code reason}. IRQs masked (alloc's caller). */
     private static void tenured(Address p, int reason)
     {
-        long size = p.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+        long size = p.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
         if (reason == OLD_DATA)
         {
             oldDataN = oldDataN + 1L;
@@ -2338,7 +2338,7 @@ public final class Heap implements Uninterruptible
                     zeroPayload(sized, aligned);
                     if (core == 0)
                     {
-                        servedSinceGc = servedSinceGc + (sized.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L);
+                        servedSinceGc = servedSinceGc + (sized.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK);
                     }
                     return sized;
                 }
@@ -2597,7 +2597,7 @@ public final class Heap implements Uninterruptible
         {
             // gcheap=2: one word more, at the block's end, recording where the struct came from (HeapShadow).
             q = allocAs(size + ObjectModel.HEADER_SIZE + 8, OLD_DATA);
-            q.plus((q.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L) - 8L).store(site);
+            q.plus((q.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK) - 8L).store(site);
             keep = 8L;
         }
         else
@@ -2608,7 +2608,7 @@ public final class Heap implements Uninterruptible
         // keeps whatever the block held before. A layout is read to the BLOCK's end (PreciseTrace), so a stale word
         // there would be followed as a data reference -- found by gcverify=1 as an interior pointer in an itable
         // directory's trailing word (frames/GC arc S6d-3). Zero it.
-        Address end = q.plus((q.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L) - keep);
+        Address end = q.plus((q.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK) - keep);
         Address z = q.plus(((long) size + (long) ObjectModel.HEADER_SIZE + 7L) & -8L);
         while (z.LT(end))
         {
@@ -2697,7 +2697,7 @@ public final class Heap implements Uninterruptible
         p.plus(ObjectModel.ARRAY_LENGTH_OFFSET).store((long) length);
         if (HeapShadow.sites != 0)
         {
-            p.plus((p.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L) - 8L).store(site);   // ... recorded
+            p.plus((p.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK) - 8L).store(site);   // ... recorded
         }
         return p;
     }

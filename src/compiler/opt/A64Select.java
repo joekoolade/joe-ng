@@ -81,7 +81,10 @@ public final class A64Select
     public static final int YIELD = 34;      // a yieldpoint: poll the request word, call the helper when it is set
     public static final int VCALL = 35;      // vtable dispatch: imm = the vtable slot; as CALL otherwise
     public static final int ICALL = 36;      // itable dispatch: aux = InterfaceMethodref cp, imm = the itable slot
-    public static final int HCALL = 37;      // a VM helper call: aux = the Symbols helper id
+    public static final int HCALL = 37;      // a VM helper call: aux = the Symbols helper id; imm THIN_ENTER or
+                                             //   THIN_EXIT: the thin lock's fast path first, the call only if it fails
+    public static final long THIN_ENTER = 1L;
+    public static final long THIN_EXIT = 2L;
     public static final int STATICADDR = 38; // defs[0] = the address of the static at Fieldref aux (relocated)
     public static final int STRX = 39;       // [uses[0] + imm] = uses[1]
     public static final int STRB = 40;       // [uses[0]] = uses[1], one byte
@@ -198,6 +201,7 @@ public final class A64Select
     private boolean captureTraces;
     /** An instance-synchronized method on the board: the implicit monitor (Baseline's emitSyncEnter/Exit). */
     private boolean sync;
+    private int syncHome = -1;       // ... the home slot that holds its monitor when the thin lock is inline
     /** O5-2: the {@code optdeopt=N} countdown cell (0: off), and whether this method may trap at all. */
     private long deoptCell;
     private boolean deoptOk;
@@ -1499,9 +1503,25 @@ public final class A64Select
                 recv = vreg[entry.code[i].id];
             }
         }
+        if (!compiler.ThinLock.storesLocal0(g.code))
+        {
+            // The thin lock inline and no per-call record (Baseline's syncInline): the monitor goes in local 0's
+            // reference home once it is held -- null until then -- where the unwinder finds it (VM.syncMonitorAt).
+            syncHome = home(0, Kind.A);
+            callInstr(HCALL, -1, new int[] { recv }, Symbols.MON_ENTER, THIN_ENTER, -1);
+            MInstr m = emit(HSTORE, -1, new int[] { recv }, -1);
+            m.aux = syncHome;
+            return;
+        }
         int sp = temp();
         emit(SPVAL, sp, null, -1);
         callInstr(HCALL, -1, new int[] { recv, sp }, Symbols.MON_ENTER_SYNC, 0, -1);
+    }
+
+    /** The home slot holding a synchronized method's monitor when its thin lock is inline, or -1. */
+    public int syncHome()
+    {
+        return syncHome;
     }
 
     /** Everything this increment does not select, decided before any machine IR exists. */
@@ -2116,13 +2136,25 @@ public final class A64Select
         {
             nullCheck(v(x.in[0]), x);
             callInstr(HCALL, -1, new int[] { v(x.in[0]) }, op == Op.MONITORENTER ? Symbols.MON_ENTER
-                      : Symbols.MON_EXIT, 0, x);
+                      : Symbols.MON_EXIT, op == Op.MONITORENTER ? THIN_ENTER : THIN_EXIT, x);
         }
         else if (op == Op.RETURN)
         {
             if (sync)
             {
-                callInstr(HCALL, -1, new int[0], Symbols.MON_EXIT_SYNC, 0, x);   // Baseline's emitSyncExit
+                if (syncHome >= 0)
+                {
+                    // From the home, not the receiver's register: a return a handler reaches has no value of the
+                    // try's left in a register (that is what the homes are for).
+                    int mon = valueVreg(Kind.A);
+                    MInstr hl = emit(HLOAD, mon, null, x);
+                    hl.aux = syncHome;
+                    callInstr(HCALL, -1, new int[] { mon }, Symbols.MON_EXIT, THIN_EXIT, x);
+                }
+                else
+                {
+                    callInstr(HCALL, -1, new int[0], Symbols.MON_EXIT_SYNC, 0, x);   // Baseline's emitSyncExit
+                }
             }
             MInstr m;
             if (x.in.length == 0)
@@ -2673,6 +2705,10 @@ public final class A64Select
         {
             return asm.A64Enc.TPIDR_EL1;
         }
+        if (id == compiler.Intrinsics.READ_TPIDR_EL0)
+        {
+            return asm.A64Enc.TPIDR_EL0;
+        }
         if (id == compiler.Intrinsics.READ_DAIF)
         {
             return asm.A64Enc.DAIF;
@@ -2699,6 +2735,10 @@ public final class A64Select
         if (id == compiler.Intrinsics.WRITE_TPIDR_EL1)
         {
             return asm.A64Enc.TPIDR_EL1;
+        }
+        if (id == compiler.Intrinsics.WRITE_TPIDR_EL0)
+        {
+            return asm.A64Enc.TPIDR_EL0;
         }
         if (id == compiler.Intrinsics.WRITE_MAIR_EL1)
         {

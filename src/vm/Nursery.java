@@ -1063,7 +1063,7 @@ final class Nursery implements Uninterruptible
             Address f = Address.fromLong(Heap.FREE_CELL + core * 8L).loadAddress();
             while (!f.isZero() && blocks < 10_000_000L)
             {
-                long fs = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+                long fs = f.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
                 general = general + fs;
                 if (fs > largest)
                 {
@@ -1141,7 +1141,7 @@ final class Nursery implements Uninterruptible
             {
                 size = Address.fromLong(a).loadLong();  // forwarded: the status word is the copy, the size is here
             }
-            size = size & -8L;
+            size = size & ObjectModel.STATUS_SIZE_MASK;
             if (size < (long) ObjectModel.HEADER_SIZE || a + size > top)
             {
                 corrupt(a, size);
@@ -1296,7 +1296,7 @@ final class Nursery implements Uninterruptible
     {
         Address o = Address.fromLong(w);
         Address st = o.plus(ObjectModel.STATUS_OFFSET);
-        long size = s & -8L;
+        long size = s & ObjectModel.STATUS_SIZE_MASK;
         if (size < (long) ObjectModel.HEADER_SIZE || size > slot || (w & 7L) != 0L)
         {
             corrupt(w, size);
@@ -1350,11 +1350,16 @@ final class Nursery implements Uninterruptible
         long k = (long) ObjectModel.HEADER_SIZE;       // the status word is the allocator's (the size handed out)
         Magic.copyWords(n.toLong() + k, w + k, size - k);   // ldp/stp, not a word at a time (S7-4d'''')
         k = size;
-        long got = n.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+        long got = n.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
         while (k < got)
         {
             n.plus(k).store(0L);                       // past the copy: allocInGc did not zero the block
             k += 8L;
+        }
+        if ((s & ObjectModel.STATUS_LOCK_MASK) != 0L)  // a locked object: its copy is locked the same (thin locks)
+        {
+            Address ns = n.plus(ObjectModel.STATUS_OFFSET);
+            ns.store(ns.loadLong() | (s & ObjectModel.STATUS_LOCK_MASK));
         }
         // The forwarding address goes in the STATUS word, whole, with FWD: one word, so a parallel collection can
         // install it with one CAS and a reader needs no second load ordered after it. The size it replaces moves
@@ -1598,7 +1603,7 @@ final class Nursery implements Uninterruptible
             while (a < e)
             {
                 long st = Address.fromLong(a).plus(ObjectModel.STATUS_OFFSET).loadLong();
-                long size = st & -8L;
+                long size = st & ObjectModel.STATUS_SIZE_MASK;
                 if (size < (long) ObjectModel.HEADER_SIZE || size > slot)
                 {
                     break;                             // not a block start: stop this core's walk
@@ -2234,7 +2239,7 @@ final class Nursery implements Uninterruptible
         long r1 = t.plus(ObjectModel.TYPE_REFKIND_OFFSET + 8).loadLong();
         long d0 = t.plus(ObjectModel.TYPE_DATAKIND_OFFSET).loadLong();
         long d1 = t.plus(ObjectModel.TYPE_DATAKIND_OFFSET + 8).loadLong();
-        long size = b.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+        long size = b.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
         if (size == 0L)
         {
             size = isz & 0xFFFF_FFFFL;                 // an image object: no size in its status word
@@ -2331,12 +2336,12 @@ final class Nursery implements Uninterruptible
                     break;                             // the next core's
                 }
                 Address st = Address.fromLong(b).plus(ObjectModel.STATUS_OFFSET);
-                long size = st.loadLong() & -8L;
+                long size = st.loadLong() & ObjectModel.STATUS_SIZE_MASK;
                 if (size < (long) ObjectModel.HEADER_SIZE || b + size > top || b < run)
                 {
                     corrupt(b, size);
                 }
-                st.store(size);                        // no longer RESIDENT
+                st.store(size | (st.loadLong() & ObjectModel.STATUS_LOCK_MASK));   // no longer RESIDENT; still locked
                 if (b > run)
                 {
                     n = gap(c, n, run, b);
@@ -2402,7 +2407,7 @@ final class Nursery implements Uninterruptible
             while (o < top)
             {
                 long s = Address.fromLong(o).plus(ObjectModel.STATUS_OFFSET).loadLong();
-                long size = s & -8L;
+                long size = s & ObjectModel.STATUS_SIZE_MASK;
                 if (size < (long) ObjectModel.HEADER_SIZE || o + size > top || (s & RESIDENT) != 0L)
                 {
                     corrupt(o, s);
@@ -2415,7 +2420,7 @@ final class Nursery implements Uninterruptible
             {
                 long lo = gapLo[c * GAPS + g];
                 long s = Address.fromLong(lo).plus(ObjectModel.STATUS_OFFSET).loadLong();
-                if ((s & FILLER) == 0L || (s & -8L) != gapHi[c * GAPS + g] - lo)
+                if ((s & FILLER) == 0L || (s & ObjectModel.STATUS_SIZE_MASK) != gapHi[c * GAPS + g] - lo)
                 {
                     corrupt(lo, s);
                 }
@@ -2462,7 +2467,7 @@ final class Nursery implements Uninterruptible
         {
             return o;
         }
-        long size = Address.fromLong(o).plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+        long size = Address.fromLong(o).plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
         long c = Heap.allocOld((int) size).toLong();
         Address.fromLong(c).store(Address.fromLong(o).loadLong());     // the TIB; the status word is the copy's own
         long i = 16L;
@@ -2484,7 +2489,7 @@ final class Nursery implements Uninterruptible
         while (i < pinN)
         {
             long b = Address.fromLong(PINS + (long) i * 8L).loadLong();
-            long size = Address.fromLong(b).plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+            long size = Address.fromLong(b).plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
             VMGc.scanSrc = b;
             PreciseTrace.scanBlock(Address.fromLong(b), size);
             VMGc.scanSrc = 0L;
@@ -2532,7 +2537,7 @@ final class Nursery implements Uninterruptible
                 VM.printHex(Address.fromLong(src).loadLong());
                 Uart.write(Magic.bytes(" status "));
                 VM.printHex(Address.fromLong(src).plus(ObjectModel.STATUS_OFFSET).loadLong());
-                long ssz = Address.fromLong(src).plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+                long ssz = Address.fromLong(src).plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
                 long off = 16L;
                 while (off < ssz && off < 4096L)
                 {

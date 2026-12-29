@@ -3,6 +3,19 @@
 Open work items, highest value first. When one is taken, its result goes in `STATUS.md` as an increment card and
 the item leaves this list; new findings that are not fixed on the spot come here.
 
+## Thin locks: what is left (2026-12-29)
+
+- Not validated on a Pi (`STATUS.md`, top card). `ldaxr`/`stlxr` pairs cost what they cost on a Cortex-A72; the
+  10-12 ns per uncontended lock is an Apple-silicon HVF figure.
+- Still out of line: static synchronized methods (the per-call record, and the opt tier declines them), methods
+  that store to local 0, monitor bytecodes in deep-stack Baseline methods, and every recursive enter or exit.
+  Count how often each happens (a `/locks` row per reason) before doing any of them.
+- The opt tier models an inline lock as a call (`HCALL`): values live across it are kept out of caller-saved
+  registers even though the call is rare. Lock elision or coarsening (HotSpot does both) is probably
+  where the remaining distance to HotSpot's Monte Carlo is -- a guess, not measured.
+- The copy of a LOCKED young object (`Nursery.copy`) ran once in a `ThinLockProbe` boot; a probe that locks
+  objects no frame pins would exercise it properly.
+
 ## Interrupts stuck active in the GIC (state at 2026-12-15)
 
 Where the hunt stands; the detail and every measurement are in the two top cards of `STATUS.md`.

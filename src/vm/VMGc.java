@@ -1218,7 +1218,7 @@ final class VMGc implements Uninterruptible
         while (o.LT(to))
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(to) || o.plus(size).LE(o))
             {
                 o = to;         // corrupt / out-of-bounds: stop the walk instead of dereferencing garbage
@@ -1269,7 +1269,7 @@ final class VMGc implements Uninterruptible
         {
             markSp = markSp - 8L;
             Address o = Address.fromLong(markSp).loadAddress();   // pushed by tryMark: a verified block base
-            long size = o.plus(8).loadLong() & -8L;
+            long size = o.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK;
             // Bound by the region the object is IN. This guard used to read Heap.PTR_CELL unconditionally,
             // which is the SMALL region's top: once large objects lived above it, every one of them was
             // marked and then silently never scanned, so anything reachable only through a large object was
@@ -1451,7 +1451,7 @@ final class VMGc implements Uninterruptible
         // setting a mark bit on a word that is NOT a block turns data into data+1, which is exactly the
         // "blob 0x1" the loader reports much later, with nothing left to say where it came from. Check
         // here, where the address and its caller are still in hand.
-        long sz = st & -8L;
+        long sz = st & ObjectModel.STATUS_SIZE_MASK;
         if (sz < 16L || w + sz > regionTop)
         {
             falseBases += 1L;
@@ -1556,7 +1556,7 @@ final class VMGc implements Uninterruptible
             return;
         }
         long top = regionTopFor(w);
-        long size = st & -8L;
+        long size = st & ObjectModel.STATUS_SIZE_MASK;
         if ((st & Heap.FREE_FLAG) != 0L || top == 0L || size < 16L || w + size > top || markSp >= MARK_STACK_END)
         {
             exactFrom = -1L;
@@ -1651,7 +1651,7 @@ final class VMGc implements Uninterruptible
                     printHex(exactSrc);
                     Uart.write(Magic.bytes(" layout "));
                     printHex(Address.fromLong(exactSrc).loadLong());
-                    long ssz = Address.fromLong(exactSrc).plus(8).loadLong() & -8L;
+                    long ssz = Address.fromLong(exactSrc).plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK;
                     Uart.write(Magic.bytes(" size "));
                     printHex(ssz);
                     Uart.write(Magic.bytes("\n  words:"));
@@ -1962,7 +1962,7 @@ final class VMGc implements Uninterruptible
         while (o.LT(to) && freedN2 > 0L)
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(to) || o.plus(size).LE(o))
             {
                 o = to;
@@ -2294,7 +2294,7 @@ final class VMGc implements Uninterruptible
         while (o.LT(stop))
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(stop) || o.plus(size).LE(o))
             {
                 core0StoppedAt = o.toLong();           // corrupt / out-of-bounds: stop
@@ -2317,7 +2317,7 @@ final class VMGc implements Uninterruptible
                     }
                     marked = marked + 1L;
                     liveSum = liveSum + size;          // what SURVIVED: retention vs uncollected garbage
-                    o.plus(8).store(size);             // clear the mark
+                    o.plus(8).store(size | (st & ObjectModel.STATUS_LOCK_MASK));   // clear the mark, keep the lock
                     if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
                     {
                         crossRecord(o.toLong(), size, o.toLong());   // the crossing map: a window starts in here
@@ -2406,7 +2406,7 @@ final class VMGc implements Uninterruptible
         while (o.LT(stop))
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(stop) || o.plus(size).LE(o))
             {
                 crossForget(o.toLong(), stop.toLong());
@@ -2427,7 +2427,7 @@ final class VMGc implements Uninterruptible
                         runSize = 0L;
                     }
                     liveSum = liveSum + size;
-                    o.plus(8).store(size);             // clear the mark
+                    o.plus(8).store(size | (st & ObjectModel.STATUS_LOCK_MASK));   // clear the mark, keep the lock
                     if (((o.toLong() - 1L) ^ (o.toLong() + size - 1L)) >> CROSS_SHIFT != 0L)
                     {
                         arenaCrossed[c] = arenaCrossed[c] + 1L;
@@ -2491,7 +2491,7 @@ final class VMGc implements Uninterruptible
         while (o.LT(top))
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(top) || o.plus(size).LE(o))
             {
                 crossForget(o.toLong(), top.toLong());
@@ -2508,7 +2508,7 @@ final class VMGc implements Uninterruptible
                         runSize = 0L;
                     }
                     liveBytes = liveBytes + size;
-                    o.plus(8).store(size);             // clear the mark
+                    o.plus(8).store(size | (st & ObjectModel.STATUS_LOCK_MASK));   // clear the mark, keep the lock
                     crossRecord(o.toLong(), size, o.toLong());   // the crossing map (every block here is pages)
                 }
                 else
@@ -2562,7 +2562,7 @@ final class VMGc implements Uninterruptible
         Address prev = Address.zero();
         while (o.LT(to) && o.toLong() <= w)
         {
-            long size = o.plus(8).loadLong() & -8L;
+            long size = o.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L)
             {
                 break;
@@ -2592,7 +2592,7 @@ final class VMGc implements Uninterruptible
         while (o.LT(to))
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(to) || o.plus(size).LE(o))
             {
                 if (bitmapStopsPrinted < 4)
@@ -2944,7 +2944,7 @@ final class VMGc implements Uninterruptible
         long steps = 0L;
         while (o < limit)
         {
-            long size = Address.fromLong(o).plus(8).loadLong() & -8L;
+            long size = Address.fromLong(o).plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK;
             long next = o + size;
             if (size == 0L || next > top || next <= o)
             {

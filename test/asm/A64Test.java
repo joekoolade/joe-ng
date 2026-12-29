@@ -98,6 +98,9 @@ public final class A64Test
         // TPIDR_EL1, S3_0_C13_C0_4: the running task's stack limit (vm.StackGuard) -- llvm-mc's encodings
         T.eqWord("MRS x16,TPIDR_EL1",    0xD538D090, asm.A64Enc.mrs(16, asm.A64Enc.TPIDR_EL1));
         T.eqWord("MSR TPIDR_EL1,x3",     0xD518D083, asm.A64Enc.msr(asm.A64Enc.TPIDR_EL1, 3));
+        // TPIDR_EL0, S3_3_C13_C0_2: the running task's id + 1 (thin locks) -- llvm-mc's encodings
+        T.eqWord("MRS x16,TPIDR_EL0",    0xD53BD050, asm.A64Enc.mrs(16, asm.A64Enc.TPIDR_EL0));
+        T.eqWord("MSR TPIDR_EL0,x3",     0xD51BD043, asm.A64Enc.msr(asm.A64Enc.TPIDR_EL0, 3));
         // performance monitors (vm.Pmu) and MDCR_EL2 (the EL2 drop) -- llvm-mc's encodings
         T.eqWord("MSR MDCR_EL2,x6",       0xD51C1126, asm.A64Enc.msr(asm.A64Enc.MDCR_EL2, 6));
         T.eqWord("MRS x6,PMCR_EL0",       0xD53B9C06, asm.A64Enc.mrs(6, asm.A64Enc.PMCR_EL0));

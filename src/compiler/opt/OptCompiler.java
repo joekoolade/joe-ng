@@ -225,6 +225,7 @@ public final class OptCompiler
             return REJECTED;
         }
         frameSize = e.frameSize;
+        syncSlot = sel.syncHome() >= 0 ? e.homeOffset(sel.syncHome()) : -1;
         bcToWord = e.bcToWord;
         inline = new InlineRanges(f, e);
         pcBci = new int[2 * e.nPcBci];
@@ -348,6 +349,15 @@ public final class OptCompiler
     {
         return frameSize;
     }
+
+    /** A synchronized method compiled with an inline thin lock: the frame offset of the slot that holds its monitor
+     *  while it is held, for the unwinder (as Baseline.syncSlotOffset); -1 for every other method. */
+    public int syncSlotOffset()
+    {
+        return syncSlot;
+    }
+
+    private int syncSlot = -1;
 
     public int[] bcToWord()
     {

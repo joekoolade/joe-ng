@@ -380,9 +380,10 @@ public final class MetalStats
     };
 
     public static final String[] LOCKS_NAMES = {
-        "monitor acquisitions",
+        "monitor acquisitions off the thin-lock fast path",
         "... contended (waited for another thread)",
-        "monitors held now",
+        "thin locks moved to the monitor table",
+        "table monitors held now",
         "monitor table size",
         "class-loader lock holds",
         "... that found it held",

@@ -739,6 +739,8 @@ public final class WriterSymbols implements Symbols, ClassFile.Resolver
         case "readFAR_EL1()J" -> Intrinsics.READ_FAR_EL1;
         case "readTPIDR_EL1()J" -> Intrinsics.READ_TPIDR_EL1;
         case "writeTPIDR_EL1(J)V" -> Intrinsics.WRITE_TPIDR_EL1;
+        case "readTPIDR_EL0()J" -> Intrinsics.READ_TPIDR_EL0;
+        case "writeTPIDR_EL0(J)V" -> Intrinsics.WRITE_TPIDR_EL0;
         case "gc()V" -> Intrinsics.GC;
         case "call0(J)J" -> Intrinsics.CALL0;
         case "call2(JJJ)J" -> Intrinsics.CALL2;

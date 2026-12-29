@@ -6481,7 +6481,8 @@ public final class Loader
         if (r.frameSize > 0)                            // let VM.unwind pop this JIT'd frame
         {
             ObjectReference map = gcMapOf(words, codeLen, r.implicitW, r.implicitT, r.deoptW);
-            VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out), r.frameSize, mapAddr(map));
+            VM.addJitFrame(Address.fromLong(mBuf.get(i)), Address.fromLong(out),
+                           (long) r.frameSize | ((long) (r.syncSlot + 1) << VM.SYNC_SLOT_SHIFT), mapAddr(map));
             mapHold = map.toObject();                   // after the publish: see gcMapOf
         }
         int h = 0;                                      // register try/catch ranges: a throw in another JIT'd

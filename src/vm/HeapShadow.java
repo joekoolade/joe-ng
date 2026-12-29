@@ -102,7 +102,7 @@ final class HeapShadow implements Uninterruptible
     private static long siteOf(long block)
     {
         Address o = Address.fromLong(block);
-        long pc = o.plus((o.plus(8).loadLong() & -8L) - 8L).loadLong();
+        long pc = o.plus((o.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK) - 8L).loadLong();
         if (pc == 0L || (pc & 3L) != 0L || VM.frameSizeAt(Address.fromLong(pc - 4L)) == 0L)
         {
             return 0L;
@@ -201,7 +201,7 @@ final class HeapShadow implements Uninterruptible
         while (o.LT(to))
         {
             long st = o.plus(8).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o.plus(size).GT(to) || o.plus(size).LE(o))
             {
                 return;
@@ -373,7 +373,7 @@ final class HeapShadow implements Uninterruptible
             k = S_MAPPED_RAW;                          // cannot happen: an exact word the precise phase skipped
         }
         if ((k == S_STATIC || k == S_CODE_ROOT) && srcViaData != 0
-            && (Address.fromLong(block).plus(8).loadLong() & -8L) == (long) ObjectModel.HEADER_SIZE)
+            && (Address.fromLong(block).plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK) == (long) ObjectModel.HEADER_SIZE)
         {
             // A root's w-16 probe on a 16-byte neighbour: the false positive, COUNTED with the others but not reported
             // -- report() would read the root's source as a heap block (siteOf faulted on the statics region inside
@@ -389,7 +389,7 @@ final class HeapShadow implements Uninterruptible
             reportRoot(k, block, false);
             return;
         }
-        else if (k == S_REF_DATA && (Address.fromLong(block).plus(8).loadLong() & -8L) > (long) ObjectModel.HEADER_SIZE)
+        else if (k == S_REF_DATA && (Address.fromLong(block).plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK) > (long) ObjectModel.HEADER_SIZE)
         {
             // The w-16 probe of an exact reference usually lands on a 16-byte neighbour (w is the next block's base:
             // a conservative false positive). A LARGER block means w is inside it, one header past its base -- an
@@ -437,7 +437,7 @@ final class HeapShadow implements Uninterruptible
         }
         printTypeOf(Address.fromLong(block).loadLong());
         Uart.write(Magic.bytes(" size "));
-        printDec((int) (Address.fromLong(block).plus(8).loadLong() & -8L));
+        printDec((int) (Address.fromLong(block).plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK));
         Uart.putc((byte) 0x0A);
     }
 
@@ -468,7 +468,7 @@ final class HeapShadow implements Uninterruptible
         if (k == S_DATA || k == S_RAW_ARRAY || k == S_WORD_ARRAY || k == S_REF_DATA)
         {
             Uart.write(Magic.bytes("size "));
-            printDec((int) (src.plus(8).loadLong() & -8L));
+            printDec((int) (src.plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK));
             Uart.write(Magic.bytes(" allocated at "));
             if (who == 0L)
             {
@@ -492,7 +492,7 @@ final class HeapShadow implements Uninterruptible
         }
         printTypeOf(Address.fromLong(block).loadLong());
         Uart.write(Magic.bytes(" size "));
-        printDec((int) (Address.fromLong(block).plus(8).loadLong() & -8L));
+        printDec((int) (Address.fromLong(block).plus(8).loadLong() & ObjectModel.STATUS_SIZE_MASK));
         Uart.putc((byte) 0x0A);
     }
 
