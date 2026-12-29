@@ -46,10 +46,15 @@ public final class UsbHub
     private static final int ST_ENABLED = 1 << 1;
     private static final int ST_LOW_SPEED = 1 << 9;
     private static final int ST_HIGH_SPEED = 1 << 10;
+    private static final int ST_RESET = 1 << 4;
     private static final int CH_RESET = 1 << 20;            // the change word is the status reply's upper half
 
     /** How long after power a port is given to show a device before the hub is called empty. */
     private static final int SETTLE_MS = 1500;
+
+    /** How long one port reset is given to finish, and how many resets a port gets before it is given up. */
+    private static final int RESET_WAIT_MS = 500;
+    private static final int RESET_TRIES = 5;
 
     /** wPortStatus in the low half, wPortChange in the high half; -1 when the request failed. */
     private static int portStatus(int port)
@@ -121,7 +126,7 @@ public final class UsbHub
         }
         Xhci.delay(powerGoodMs + 100);                      // power good, then the connect debounce
 
-        // A port is tried once. The ports are read again until SETTLE_MS has passed, because a device may take
+        // A port is tried once (with several resets, see resetPort). The ports are read again until SETTLE_MS has passed, because a device may take
         // longer than the debounce to show.
         long tried = 0L;
         int waited = 0;
@@ -156,46 +161,74 @@ public final class UsbHub
     }
 
     /**
+     * Reset the hub's port {@code p} until it comes out enabled: the port status, or -1 when it never did.
+     *
+     * <p>A reset is over when the port's reset bit has cleared, not when the reset-change bit shows: a Pi 4 boot
+     * printed {@code did not enable, status 0x110511} -- reset-change set with the reset bit still set and the
+     * port not enabled -- from the one reset this method used to send, and {@code /boot} was absent for that
+     * whole boot. Why the hub answered so was not found. So the wait is for both bits, and a port that still
+     * comes out disabled is reset again, as Linux does (hub_port_reset, PORT_RESET_TRIES).
+     */
+    private static int resetPort(int p)
+    {
+        int attempt = 1;
+        while (true)
+        {
+            Xhci.control(0x23, CLEAR_FEATURE, C_PORT_RESET, p, 0);         // a change bit left from before
+            if (!Xhci.control(0x23, SET_FEATURE, PORT_RESET, p, 0))
+            {
+                UsbDevice.fail(Magic.bytes("hub port reset"));
+                return -1;
+            }
+            int status = 0;
+            int waited = 0;
+            boolean over = false;
+            while (!over && waited < RESET_WAIT_MS)
+            {
+                Xhci.delay(10);
+                waited += 10;
+                status = portStatus(p);
+                over = status != -1 && (status & CH_RESET) != 0 && (status & ST_RESET) == 0;
+            }
+            Xhci.control(0x23, CLEAR_FEATURE, C_PORT_RESET, p, 0);
+            Xhci.control(0x23, CLEAR_FEATURE, C_PORT_CONNECTION, p, 0);
+            if (over && (status & ST_ENABLED) != 0)
+            {
+                if (attempt > 1)
+                {
+                    Uart.write(Magic.bytes("usb: hub port "));
+                    VM.printDec(p);
+                    Uart.write(Magic.bytes(" enabled on reset "));
+                    VM.printDec(attempt);
+                    Uart.write(Magic.bytes("\n"));
+                }
+                return status;
+            }
+            Uart.write(Magic.bytes("usb: hub port "));
+            VM.printDec(p);
+            Uart.write(Magic.bytes(" reset "));
+            VM.printDec(attempt);
+            Uart.write(over ? Magic.bytes(" left it disabled, status ") : Magic.bytes(" did not finish, status "));
+            VM.printHex(status & 0xFFFF_FFFFL);
+            Uart.write(Magic.bytes("\n"));
+            if (attempt >= RESET_TRIES)
+            {
+                return -1;
+            }
+            attempt += 1;
+            Xhci.delay(200);
+        }
+    }
+
+    /**
      * Reset the hub's port {@code p}, which has a device on it, and open that device. True with the stick
      * selected. On false the caller selects the hub again; the device's slot has been given back.
      */
     private static boolean openPort(int p)
     {
-        if (!Xhci.control(0x23, SET_FEATURE, PORT_RESET, p, 0))
+        int status = resetPort(p);
+        if (status == -1)
         {
-            UsbDevice.fail(Magic.bytes("hub port reset"));
-            return false;
-        }
-        int status = 0;
-        int waited = 0;
-        while (true)
-        {
-            Xhci.delay(10);
-            waited += 10;
-            status = portStatus(p);
-            if (status != -1 && (status & CH_RESET) != 0)
-            {
-                break;
-            }
-            if (waited >= 500)
-            {
-                Uart.write(Magic.bytes("usb: hub port "));
-                VM.printDec(p);
-                Uart.write(Magic.bytes(" reset did not finish, status "));
-                VM.printHex(status & 0xFFFF_FFFFL);
-                Uart.write(Magic.bytes("\n"));
-                return false;
-            }
-        }
-        Xhci.control(0x23, CLEAR_FEATURE, C_PORT_RESET, p, 0);
-        Xhci.control(0x23, CLEAR_FEATURE, C_PORT_CONNECTION, p, 0);
-        if ((status & ST_ENABLED) == 0)
-        {
-            Uart.write(Magic.bytes("usb: hub port "));
-            VM.printDec(p);
-            Uart.write(Magic.bytes(" did not enable, status "));
-            VM.printHex(status & 0xFFFF_FFFFL);
-            Uart.write(Magic.bytes("\n"));
             return false;
         }
         Xhci.delay(20);                                     // reset recovery

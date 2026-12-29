@@ -4,6 +4,41 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A HUB PORT IS RESET UNTIL IT ENABLES; THE CPU FREED BY SLEEPING ON THE USB INTERRUPT IS MEASURED (2026-12-28, branch `hub-port-reset`).**
+  - **The failure.** One Pi boot of main `524092a` (build `32976a89ba325211`, after a power cycle; the firmware
+    had loaded the kernel from the stick) printed `usb: hub port 1 did not enable, status 0x110511`, then `no
+    memory stick behind the hub`: reset-change set, the reset bit still set, the port not enabled. `/boot` was
+    empty for that whole boot, because a port got one reset and the mount is not tried again. Seen once in about
+    fifteen boots that day; the next reboot enumerated the stick. Why the hub answered so was NOT FOUND.
+  - **The fix (`UsbHub.resetPort`).** The wait ends when reset-change is set AND the reset bit is clear (it used
+    to end on reset-change alone). A port that comes out disabled is reset again, up to 5 times, 200 ms apart,
+    each attempt printing the status it read. This is what Linux does (`hub_port_reset`, `PORT_RESET_TRIES`).
+  - **MEASURED, virt:** `UsbHubBootProbe` and `UsbBootProbe` pass; `make test` rc 0. Retry path, with the first
+    two resets forced to count as failures (a throwaway edit): `hub port 2 reset 1 left it disabled`, the same
+    for reset 2, `hub port 2 enabled on reset 3`, probe passed. That run was on the first copy of the fix; the
+    committed copy was re-applied from the same script and reran the probes without the forcing.
+  - **MEASURED, Pi:** trial build `839316c60f89b201` (not committed) enumerated the stick on the first reset and
+    mounted `/boot`. The original failure was NOT reproduced, so the fix is shown to work and not to regress,
+    not shown to cure that boot.
+  - **Cold power cycle of the committed stick:** done twice on `32976a89ba325211`. The first came up with `/boot`
+    mounted, nothing staged; the second is the failure above.
+  - **Also seen, not attributed:** one `POST /reboot` from the polling trial build printed `boot: resetting` and
+    then nothing for ten minutes, until a power cycle. Nothing was printed, so whether the bootloader failed on
+    the stick is a guess.
+  - **CPU FREED BY SLEEPING ON THE INTERRUPT (Pi, `test/pi/UsbCpuFree.java` through `/run`, 4 compute threads on
+    the 4 cores, 86 MB read off the stick per round).** Polling arm: main with the `Xhci.interrupts` call
+    skipped, capture shows the polling line. One core is about 122,000 iter/ms.
+
+    | build | rounds | compute alone, iter/ms | compute during the read | share of alone | read under load, ms | read, no load, ms |
+    |---|---|---|---|---|---|---|
+    | `32976a89ba325211` (interrupt) | 9 in 2 boots | 469,468 to 493,600 | 479,873 to 527,869 | 98 to 112 % | 2786 to 3566 | 2615 to 2657 |
+    | `15fd78957cdc2643` (polling trial) | 5 of 6 in 1 boot | 484,200 to 494,841 | 397,989 to 410,500 | 82 to 84 % | 2883 to 3056 | 2652 to 2834 |
+
+    So polling takes about 0.85 of a core for the length of a read, and sleeping gives it back. Read time is
+    not better. Left out: the polling arm's first round (alone 580,326, no-load read 3808 ms; its compute during
+    the read was 408,440 like the rest). NOT EXPLAINED: the interrupt arm's compute during the read is mostly a
+    few percent ABOVE its own alone figure; and two rounds of its last run read in 3391 and 3566 ms.
+
 - **USB TRANSFERS SLEEP ON THE CONTROLLER'S INTERRUPT (2026-12-28, branch `usb-irq`).**
   - **What.** `Xhci.interrupts(id)` turns on interrupter 0 and the controller's legacy PCI interrupt (INTx; MSI
     stays off). A wait on the event ring now sleeps on a scheduler semaphore that the interrupt posts
@@ -31,8 +66,7 @@ Newest entries are at the top.
 
     The last row is what is kept (`IMOD = 160`, Linux's value; no spin). The committed code differs from that
     build by the removal of the unused spin constant; it was not pushed to the Pi again.
-  - **NOT MEASURED:** how much CPU the sleeping frees (no before/after of another task's throughput during a
-    transfer). A wait counts as "woken" when the semaphore had a token, including one left by an interrupt whose
+  - **CPU freed: measured afterwards, see the card above (about 0.85 of a core during a read).** A wait counts as "woken" when the semaphore had a token, including one left by an interrupt whose
     event was read without sleeping, so W is an upper bound on real sleeps.
 
 - **`/boot` ON A USB MEMORY STICK: WORKS ON virt AND ON THE Pi, WHICH BOOTS AND UPDATES FROM THE STICK WITH NO SD CARD (2026-12-27, branch `usb-boot`).**
@@ -88,7 +122,7 @@ Newest entries are at the top.
       `usb:` lines), and the boot page lists its files. Then a trial push (`kernel8.img.new` staged on the stick,
       write 3341 ms, read back 1462 ms; `tryboot`): build `32efc43942aac0ca` up after 25 s, so the bootloader
       honours `tryboot.txt` on USB. `POST /boot/commit`, `POST /reboot`: `32efc43942aac0ca` again, nothing staged.
-      A power cycle (not a reboot) of the committed stick was not done after the commit.
+      A power cycle of the committed stick was done later (2026-12-28, the card at the top).
     - **NOT MEASURED:** a full-speed device behind a high-speed
       hub (the translator fields), a hub behind a hub. USB 3 hubs are refused by name.
   - **Limits.** 512-byte sectors, MBR or no partition table, one stick, present at first use.

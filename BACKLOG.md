@@ -410,7 +410,12 @@ Constraints that hold across all phases:
 - **Hubs, the rest.** USB 2 hubs work on virt (full speed) and on the Pi's on-board high-speed hub. Not written: USB 3 hubs (descriptor 0x2A, SET_HUB_DEPTH, their port status
   layout). Not measured: a full-speed device behind a high-speed hub, a hub behind a hub.
 - **Interrupts, the rest.** Waits sleep on the INTx interrupt now (STATUS, 2026-12-28). Not done: MSI through
-  the bridge (`pcie-brcmstb.c`, SPI 148); a measure of the CPU freed; the SD driver (`Emmc`) still spins.
+  the bridge (`pcie-brcmstb.c`, SPI 148); the SD driver (`Emmc`) still spins. (CPU freed: measured, STATUS.)
+- **Hub port that did not enable (2026-12-28).** One Pi boot read status 0x110511 after the port reset and lost
+  `/boot` for the boot. Ports are reset up to 5 times now; the cause was not found and the failure not
+  reproduced. If `usb: hub port N reset K left it disabled` shows in a capture, that is it: keep the statuses.
+  Still open: the mount is not tried again later in the boot, and a device that fails AFTER its port enabled
+  (descriptor reads) gets no second reset.
 - **Not handled:** a stick inserted after first use or removed while running; GPT; 4 KiB sectors; more than one
   stick; READ/WRITE (16) past 2 TiB.
 - **`SelfBuild`'s raw sector writes** (sector 1, LBA 4096) would land on the stick if that retired demo were
