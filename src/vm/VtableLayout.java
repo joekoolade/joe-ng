@@ -16,6 +16,7 @@ import magic.Address;
 import magic.DataReference;
 import magic.AddressArray;
 import magic.Magic;
+import objectmodel.ObjectModel;
 
 import static vm.ClassBytes.u2;
 
@@ -274,6 +275,50 @@ final class VtableLayout
             vtBuf[start + v] = Loader.slotBuf(v);             // gv* is current (this class's phase-B parseVtable just ran)
             v += 1;
         }
+    }
+
+    /** Null vtable slots the late resolver has filled ({@link #fillLateSlot}); 0 would mean it never fires. */
+    static int lateSlotsFilled;
+
+    /**
+     * Write {@code buf}, the body the late resolver found for name+descriptor on class {@code reg}'s chain, into
+     * that class's vtable slot -- when the class has such a slot and it is still NULL. A slot is null when RTA
+     * never saw the class instantiated at batch time (a class reached only by name, {@code Class.forName} +
+     * {@code Method.invoke}), and the dispatch guard sends a call through one to the resolver. The resolver
+     * memoised the answer per SITE and left the slot alone, so every later call took the trampoline again.
+     * MEASURED (SPECjvm2008 scimark.monte_carlo, virt, 2026-12-30): about a billion {@code Random.nextDouble}
+     * calls through the resolver, 29 ns a call against 13 with the slot filled.
+     *
+     * <p>Only the receiver's own class is touched: a subclass that inherited the null slot has its own TIB, and
+     * fills it at its own first call. {@code vtBuf} is set as well, so a subclass loaded later inherits the body.
+     * Nothing is written when the name+descriptor has no entry in the class's flattened vtable -- a private or
+     * static target, an interface default, a signature-polymorphic VarHandle op -- or when {@code tib} is not the
+     * class's registered TIB. Caller holds the loader lock.
+     */
+    static void fillLateSlot(int reg, Address tib, Address nameU, Address descU, long buf)
+    {
+        RVMClass e = ClassRegistry.clTab[reg];
+        if (buf == 0L || e.isIface || e.tib.toAddress().NE(tib))
+        {
+            return;
+        }
+        int i = vtEntryOf(e.base.toAddress(), e.nameOff, nameU, 0, descU, 0);
+        if (i < e.vtStart || i >= e.vtStart + e.vtCount)
+        {
+            return;
+        }
+        Address cell = tib.plus(ObjectModel.tibSlotOffset(ObjectModel.tibVMethodSlot(vtSlot[i])));
+        if (cell.loadLong() != 0L)
+        {
+            return;
+        }
+        if (vtBuf[i] == 0L)
+        {
+            vtBuf[i] = buf;
+        }
+        Magic.dsb();                                    // the body is published before a dispatch can read the slot
+        cell.store(buf);
+        lateSlotsFilled += 1;
     }
 
     /** Like {@link #findVtSlot} but for a name+descriptor living in another blob. */

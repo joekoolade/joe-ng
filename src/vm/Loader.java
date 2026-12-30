@@ -5885,6 +5885,8 @@ public final class Loader
         // hidden behind an unrelated condition. 0 on a boot that reclaims would mean the repair is misplaced.
         Uart.write(Magic.bytes("\n  bakeMemosDropped="));
         VM.printDec(VirtualDispatch.bakeMemosDropped);
+        Uart.write(Magic.bytes(" lateSlotsFilled="));    // null vtable slots the late resolver filled
+        VM.printDec(VtableLayout.lateSlotsFilled);
         if (compiler.Baseline.syncStaticSeen == 0 && compiler.Baseline.syncStaticSkipped == 0)
         {
             return;                                     // no static synchronized method in this program

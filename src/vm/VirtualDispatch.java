@@ -682,6 +682,7 @@ final class VirtualDispatch
             c = ClassRegistry.superRegOf(c);
             hops += 1;
         }
+        boolean onChain = buf != 0L;                   // a class on the receiver's chain declares it: a vtable method
         if (buf == 0L)
         {
             // Nothing in the receiver's CLASS chain declares it, which for an interface call is the DEFAULT
@@ -760,6 +761,12 @@ final class VirtualDispatch
             DynamicLinker.reportBadTarget(ClassRegistry.clTab[ci].base.plus(ClassRegistry.clTab[ci].nameOff), vsName.get(idx),
                     vsDesc.get(idx), buf, 0);
             return VM.denylistTrapAddr;                 // and do NOT memoize it
+        }
+        if (onChain)
+        {
+            // Reached through a NULL vtable slot (or an unregistered-class site): fill the slot, so the next
+            // dispatch on this Type from ANY site loads the body and never comes back here.
+            VtableLayout.fillLateSlot(ci, tib.toAddress(), vsName.get(idx), vsDesc.get(idx), buf);
         }
         vsMemoIdx = idx;
         vsMemoType = type;
