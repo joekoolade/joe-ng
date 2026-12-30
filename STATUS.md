@@ -4,6 +4,38 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THE LATE RESOLVER FILLS THE NULL VTABLE SLOT IT WAS REACHED THROUGH (2026-12-30, branch `late-vtable-fill`, NOT YET ON A PI).**
+  - **The symptom.** SPECjvm2008 `scimark.monte_carlo` (virt HVF, 1 thread, 5 s warm-up, one 10 s iteration):
+    6.07 ops/m against HotSpot 26.0.1's 189.76 on the same Mac (31x; the other SciMark kernels 3x to 12x). One
+    op is 10 x `integrate(16,777,216)`, so 335 M `Random.nextDouble()` calls: 29.5 ns a call, where the same
+    class under SciMark 2.0's own driver costs 13-14.
+  - **The cause.** The harness loads a benchmark by name, so RTA never saw `Random` instantiated and its vtable
+    slots are null (`Baseline.dispatchTargetGuard`'s documented case). A call through a null slot goes to
+    `VirtualDispatch.virtualResolve`, which memoised the answer per SITE and left the slot null: every later call
+    took the trampoline, `siteMemoHit`, `receiverAddress` and `Heap.isObject` again. Measured with a temporary
+    counter (about a billion hits, all `nextDouble()D`), a dump of the receiver's vtable after 4 M calls (the
+    slot still 0), and `scripts/qprof.sh` (341 of the benchmark core's samples under `virtualResolve`).
+  - **Reduced (`Mc4`, a throwaway: `Class.forName` + `Method.invoke` of SPEC's own `MonteCarlo.integrate`).**
+    29-33 ns a call; 13-15 with a static reference to the same classes. Three probes with their OWN classes did
+    not show the cost before the program was instrumented.
+  - **The change.** When a class on the receiver's chain declares the method, `virtualResolveLocked` calls
+    `VtableLayout.fillLateSlot`: if the receiver class's flattened vtable has an entry for that name+descriptor
+    and the TIB word is 0, the body is stored there (and in `vtBuf`, so a subclass loaded later inherits it).
+    Nothing is written for a private or static target, an interface default, a VarHandle op, or a TIB that is
+    not the class's registered one. A subclass that inherited the null slot fills its own at its own first call.
+    The exit report prints `lateSlotsFilled=` beside `bakeMemosDropped=`.
+  - **MEASURED, virt HVF.** `Mc4` 29-33 -> 13 ns a call. SPEC `scimark.monte_carlo` against a same-command
+    control on the unfixed build: **6.04 -> 12.61 and 12.63 ops/m**; that run filled 198 slots. The small
+    kernels in the same runs, control then two fixed runs: fft 70.33 / 78.40 / 79.75, lu 44.64 / 33.07 / 46.81
+    (and 46.21, 41.93 alone), sor 13.25 / 13.12 / 13.29, sparse 45.16 / 40.86 / 41.46 -- run-to-run spread, no
+    movement that repeats.
+  - **Checks.** New `LateSlotProbe` (inherited slot, override two levels down, second site, a subclass first
+    seen after its parent's slot was filled, three rounds of 300,000): matches the host; its boot filled 24
+    slots. `Regress --board virt` 249/249, `--opt all` 249/249, `make test` rc 0; on the raspi4b board
+    LateSlotProbe, VirtualInvokeProbe, NullDispatchProbe, SuperCallProbe, ThinLockProbe 5/5.
+  - **NOT DONE.** Not run on a Pi. What is left of the 31x (now 15x) is the call and the lock themselves:
+    HotSpot inlines `nextDouble` and the monitor into the loop. Why `LateVtableProbe`'s own classes showed no
+    cost before the fix was not pinned down.
 - **THIN LOCKS: AN UNCONTENDED MONITOR IS ONE COMPARE-AND-SWAP OF THE OBJECT'S STATUS WORD (2026-12-29, branch `thin-locks`, NOT COMMITTED, NOT YET ON A PI).**
   - **The symptom.** SciMark 2.0a (`scimark2lib.jar`, `jnt.scimark2.commandline`, virt HVF): Monte Carlo 7.35
     Mflops against HotSpot 26.0.1's 2,136 on the same Mac (290x; the other four kernels 3.4x to 10.1x). Its inner
