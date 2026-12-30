@@ -1,0 +1,3 @@
+idle: wait(200) for 1 s returned a few times, early 0
+one thread spinning: wait(200) for 1 s returned a few times, early 0
+WaitEarlyProbe done

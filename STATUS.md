@@ -81,7 +81,20 @@ Newest entries are at the top.
     watchdog line (`IRQ SILENT ... other cores`) printed INTO one of them with four QEMUs running (the probe took
     101 s; 94 and 98 s and clean in two other four-wide runs, one before the inline change and one after). Alone, `--opt all
     -j 1`: 30 s, pass. raspi4b: the six lock/throw/executor probes pass. `make test` rc 0.
-  - **Not done:** a Pi. Recursive enters and exits are not inline (the flag sends them to the helper's fast path).
+  - **ON A Pi 4 (default tiers, programs sent to the web server's `/run`).** `ThinLockProbe` (as a renamed copy:
+    `/run` refuses a class name the image holds) prints the host's 21 lines; 149 s. SciMark 2.0a: composite 84.7
+    and 82.4, Monte Carlo 18.8 and 22.0 Mflops in two boots. NO Pi figure from before thin locks exists, so the
+    speed-up on hardware is not measured.
+  - **A TIMED `wait` RETURNED AT ONCE ON CORE 0, AND IT IS ON `main` TOO.** The Pi's `/locks` showed 30,038 thin
+    locks moved to the table after a 30 s SciMark run, a single-threaded program. They were the request handler's:
+    core 0 has no idle task, a task that blocks there with nothing else ready is resumed, and `objWait` yielded
+    ONCE -- so `wait(1000)` returned in 2 us and `RunProgram.Result.await` looped on it, one inflation a turn.
+    MEASURED, returns of `wait(1000)` in 3 s with nothing else running: host 3; Pi 30,000; virt 9,338,190; virt
+    built from `main` 5,240,710. `objWait` yields in a loop now, as `sleep` does: 3 on virt and on the Pi, and the
+    SciMark run moved 31 locks. `WaitEarlyProbe` is the regression probe. `Regress --board virt` 247 of 247 with
+    the fix (before the probe was added).
+  - **Not done:** `--opt all` on a Pi. Recursive enters and exits are not inline (the flag sends them to the
+    helper's fast path).
 
 - **A HUB PORT IS RESET UNTIL IT ENABLES; THE CPU FREED BY SLEEPING ON THE USB INTERRUPT IS MEASURED (2026-12-28, branch `hub-port-reset`).**
   - **The failure.** One Pi boot of main `524092a` (build `32976a89ba325211`, after a power cycle; the firmware

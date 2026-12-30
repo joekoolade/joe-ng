@@ -5,8 +5,10 @@ the item leaves this list; new findings that are not fixed on the spot come here
 
 ## Thin locks: what is left (2026-12-29)
 
-- Not validated on a Pi (`STATUS.md`, top card). `ldaxr`/`stlxr` pairs cost what they cost on a Cortex-A72; the
-  10-12 ns per uncontended lock is an Apple-silicon HVF figure.
+- On a Pi the probe passes and SciMark runs (`STATUS.md`, top card), but the cost of a lock there is not measured:
+  the 10-12 ns per uncontended lock is an Apple-silicon HVF figure, and there is no before/after on hardware.
+- Core 0 has no idle task, so every wait loop there busy-polls (`markRunning`'s comment); `objWait` no longer
+  RETURNS early, but it still spins. An idle task for core 0 would end both.
 - Still out of line: static synchronized methods (the per-call record, and the opt tier declines them), methods
   that store to local 0, monitor bytecodes in deep-stack Baseline methods, and every recursive enter or exit.
   Count how often each happens (a `/locks` row per reason) before doing any of them.

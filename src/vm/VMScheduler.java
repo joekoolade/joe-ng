@@ -2569,7 +2569,10 @@ public final class VMScheduler implements Uninterruptible
         }
         taskState[me] = TASK_BLOCKED;
         schedUnlock(daif);
-        taskYield();                                       // parked until objNotify/objNotifyAll flips us READY
+        while (taskState[me] == TASK_BLOCKED)              // until objNotify, an interrupt or the deadline flips us READY.
+        {                                                  //   A LOOP: on a core with no idle task (core 0) a blocked
+            taskYield();                                   //   task with nothing else to run is RESUMED, and one yield
+        }                                                  //   returned from wait(1000) in 2 us (WaitEarlyProbe)
         long woke = schedLock();
         markRunning(me);                                   // a fallback resume returns here still BLOCKED
         taskWaitObj.set(me, ObjectReference.nullReference());
