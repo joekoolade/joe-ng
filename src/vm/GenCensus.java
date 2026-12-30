@@ -126,7 +126,7 @@ final class GenCensus implements Uninterruptible
         while (o < to)
         {
             long st = Address.fromLong(o).plus(ObjectModel.STATUS_OFFSET).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o + size > to)
             {
                 return;
@@ -295,7 +295,7 @@ final class GenCensus implements Uninterruptible
         while (o < to)
         {
             long st = Address.fromLong(o).plus(ObjectModel.STATUS_OFFSET).loadLong();
-            long size = st & -8L;
+            long size = st & ObjectModel.STATUS_SIZE_MASK;
             if (size == 0L || o + size > to)
             {
                 return;                                // as the sweep's guard

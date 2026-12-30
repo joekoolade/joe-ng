@@ -56,8 +56,9 @@ public final class VMStats
     static final int GROUP_TASK = 100;
 
     // ----- counters kept here (each bumped where it happens) ----------------------------------------
-    static long monEnters;          // monitorenter acquisitions (each recursion level counts)
+    static long monEnters;          // monitorenter acquisitions the thin-lock fast path did not serve
     static long monContended;      // ... of which found the monitor held by another task and had to wait
+    static long monInflated;       // thin locks moved to the monitor table (contention, wait(), recursion limit)
     static long ctxSwitches;        // scheduler picks that moved a core to a DIFFERENT task
     static long gcPauseTicks;       // CNTPCT ticks spent inside collections, stop-the-world wait included
     static long gcLastTicks;        // ... in the last collection
@@ -545,8 +546,9 @@ public final class VMStats
     private static long locks(long arr, long len)
     {
         int i = 0;
-        i = put(arr, len, i, monEnters);                                   // monitorenter acquisitions
+        i = put(arr, len, i, monEnters);                                   // acquisitions off the fast path
         i = put(arr, len, i, monContended);                                // ... that waited for another task
+        i = put(arr, len, i, monInflated);                                 // thin locks moved to the table
         i = put(arr, len, i, monitorsHeld());                              // monitors held now
         i = put(arr, len, i, (long) VM.MAX_MON);                            // monitor table size
         i = put(arr, len, i, (long) VM.loaderReleases);                    // loader-lock outermost holds

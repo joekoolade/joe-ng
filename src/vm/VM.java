@@ -271,6 +271,7 @@ public final class VM
         bootEntered = 1L;                  // already at EL1: the board's start-up routine dropped there
         Magic.writeCPACR_EL1(0x300000L);   // CPACR_EL1.FPEN = 0b11 (no FP trap)
         Magic.writeTPIDR_EL1(0L);          // no stack limit for the boot flow (StackGuard); its reset value is UNKNOWN
+        Magic.writeTPIDR_EL0(1L);          // the boot flow is task 0 (thin locks: the register is the task's id + 1)
         Magic.isb();
         Magic.writeSP(0x80000L);           // stack below the image (needed before any call)
         // The MMU goes on FIRST, before any compiled code that could store a reference (S7-4d'''). The write
@@ -597,7 +598,7 @@ public final class VM
     static int[]  taskIdle;                 // 1 = this task is a core's idle loop (never picked as real work)
     static int[]  taskPrio;                 // EFFECTIVE priority the scheduler uses (base, or an inherited boost)
     static int[]  taskBasePrio;             // the priority the task actually asked for (what getPriority reports)
-    static int[]  coreIdle;                 // index = core: that core's idle task id (-1 = none, i.e. core 0)
+    static int[]  coreIdle;                 // index = core: that core's idle task id (-1 = none: not scheduling yet)
     static int    smpSched;                 // 1 once the secondaries have joined the shared run queue
     static int    schedGo;                  // released by startSmpScheduling(): secondaries enter the scheduler
     static int    smpStop;                  // 1 = drain: the secondaries take no more work and leave the queue
@@ -608,6 +609,7 @@ public final class VM
     static int    prioDone;                 // how many have finished so far (index into prioOrder)
     static int[]  coreSched;                // index = core: 1 once that core is scheduling from the run queue
     static long   smpTaskAddr;              // VMScheduler.smpTask()V -- the "which core ran me" demo task
+    static long   idle0Addr;                // VMScheduler.idle0()V -- core 0's idle task
     static long   prioTaskAddr;             // VMScheduler.prioTask(I)V -- the priority demo's task
     static long   setPrioAddr;              // VMScheduler.setPriority(JI)V -- Thread.setPriority (guest-called)
     static long   getPrioAddr;              // VMScheduler.getPriority(J)I  -- Thread.getPriority (guest-called)
@@ -983,6 +985,13 @@ public final class VM
             return 0;                       // before the scheduler exists there is only the boot flow
         }
         return coreTask[(int) (Magic.readMPIDR() & 3L)];
+    }
+
+    /** The running task, read off the scheduler lock: {@code TPIDR_EL0} holds its id + 1 and is switched with it, so
+     *  the answer cannot go stale between reading the core's number and indexing {@link #coreTask} by it. */
+    static int selfTask()
+    {
+        return (int) Magic.readTPIDR_EL0() - 1;
     }
 
     /** Make {@code t} the task this core is running. */
@@ -1868,7 +1877,7 @@ public final class VM
         {
             return;    // before allocTaskTables (the boot force-compile battery): nothing to record against
         }
-        int t = curTask();
+        int t = selfTask();
         int d = syncDepth[t];
         if (d >= MAX_SYNC_DEPTH)
         {
@@ -1898,7 +1907,7 @@ public final class VM
         {
             return;
         }
-        int t = curTask();
+        int t = selfTask();
         int d = syncDepth[t] - 1;
         if (d < 0)
         {
@@ -1921,7 +1930,7 @@ public final class VM
         {
             return;
         }
-        int t = curTask();
+        int t = selfTask();
         while (syncDepth[t] > 0)
         {
             int d = syncDepth[t] - 1;
@@ -2192,6 +2201,7 @@ public final class VM
         if (taskCAddr == 0L) { VMScheduler.taskC(); }
         if (taskRAddr == 0L) { VMScheduler.taskR(); }
         if (smpTaskAddr == 0L) { VMScheduler.smpTask(); }                      // the SMP threading demo's task
+        if (idle0Addr == 0L) { VMScheduler.idle0(); }                          // core 0's idle task
         if (prioTaskAddr == 0L) { VMScheduler.prioTask(0); }                   // the priority demo's task
         if (setPrioAddr == 0L) { VMScheduler.setPriority(0L, 0); }             // Thread.setPriority/getPriority
         if (getPrioAddr == 0L) { int u = VMScheduler.getPriority(0L); }        //   (JIT'd guest reaches these by addr)
@@ -4933,6 +4943,32 @@ public final class VM
     static int unwindLogged;
 
 
+    /** A JIT frame entry's third word is the frame size in its low 32 bits; above them, for a synchronized method
+     *  compiled with an inline thin lock (compiler.ThinLock), the frame offset of the slot holding its monitor, + 1. */
+    static final int SYNC_SLOT_SHIFT = 32;
+    static final long FRAME_SIZE_MASK = 0xFFFF_FFFFL;
+
+    /**
+     * The monitor a synchronized method's frame holds, for the unwinder about to pop it: {@code pc} is in the method
+     * and {@code sp} is its frame. Null when the method keeps no monitor in its frame (not synchronized, or one that
+     * records its monitor per call -- VM.monUnwindSync releases those), or has not taken it yet (the slot is still
+     * null: the optimizing tier stores it once the monitor is held).
+     */
+    static ObjectReference syncMonitorAt(Address pc, Address sp)
+    {
+        long j = jitIndex(pc.toLong());
+        if (j < 0L)
+        {
+            return ObjectReference.nullReference();
+        }
+        long slot = (jitFrameTable.plus(j * 24L).plus(16L).loadLong() >>> SYNC_SLOT_SHIFT) - 1L;
+        if (slot < 0L)
+        {
+            return ObjectReference.nullReference();
+        }
+        return ObjectReference.fromLong(sp.plus(slot).loadLong());
+    }
+
     /** Frame size covering machine PC {@code pc}, from either table (0 = none). Package-visible for the self-check. */
     static long frameSizeAt(Address pc)
     {
@@ -4947,7 +4983,7 @@ public final class VM
             return fs;
         }
         long j = jitIndex(pc.toLong());                           // runtime JIT'd methods
-        fs = j >= 0L ? jitFrameTable.plus(j * 24L).plus(16L).loadLong() : -1L;
+        fs = j >= 0L ? jitFrameTable.plus(j * 24L).plus(16L).loadLong() & FRAME_SIZE_MASK : -1L;
         // 0 = NO FRAME is this method's long-standing contract -- VMUnwind reads it as "the exception reached
         // the top uncaught". Preserved deliberately: a frame entry is only ever added with frameSize > 0, so
         // for THIS table absent and zero cannot be confused anyway.
@@ -5836,6 +5872,7 @@ public final class VM
         // SMP: release cores 1-3 and put them on the SHARED run queue before the program starts, so a
         // launched main()'s threads are scheduled across all four A72s rather than time-slicing core 0.
         // (Ahead of launchInit, unlike the demo suite's own SMP phases below, which the launch never reaches.)
+        VMScheduler.startIdle0();                          // core 0 idles like the others when nothing is ready
         if (launchSmp())
         {
             VMScheduler.bringUpSecondaries();

@@ -732,6 +732,7 @@ public final class A64Enc
     public static final int SPSR_EL1    = sysReg(3, 0,  4, 0, 0);   // saved PSTATE (for context switch)
     public static final int FAR_EL1     = sysReg(3, 0,  6, 0, 0);   // faulting address
     public static final int TPIDR_EL1   = sysReg(3, 0, 13, 0, 4);   // software thread id: the running task's stack limit
+    public static final int TPIDR_EL0   = sysReg(3, 3, 13, 0, 2);   // software thread id: the running task's id + 1 (thin locks)
     public static final int CNTFRQ_EL0    = sysReg(3, 3, 14, 0, 0); // generic-timer frequency (Hz)
     public static final int CNTPCT_EL0    = sysReg(3, 3, 14, 0, 1); // physical count (free-running)
     public static final int CNTP_CTL_EL0  = sysReg(3, 3, 14, 2, 1); // EL1 physical timer control (enable/imask/istatus)

@@ -92,6 +92,7 @@ public final class Baseline
     private int opStackSlots;     // deep: sized operand-spill area (maxActualDepth + margin)
     private boolean deepStack;
     private boolean isSync;       // ACC_SYNCHRONIZED: emit the implicit monitor acquire/release
+    private boolean syncInline;   // ... as a thin lock inline, the monitor found in local 0's frame slot (no record)
     /** STATIC synchronized methods compiled WITHOUT their monitor, because the world could not NAME one
      *  ({@link Symbols#selfClassMonitor} answered 0). Expected ZERO on the metal JIT -- this is not a count
      *  of static synchronized methods, it is a count of the ones left unsynchronized, and each is a method
@@ -929,7 +930,28 @@ public final class Baseline
             // monitorenter/monitorexit: a real ownership-tracking, recursive, blocking monitor (VM.monEnter/
             // monExit). Needed for Thread.holdsLock + a contested lock; uncontested locks just acquire+release.
             nullCheck(cb, opSlot(sp - 1), pos);              // objectref on top; NPE if null (JVM semantics)
-            emitCall(cb, 1, false, false, SYM_HELPER, op == 0xC2 ? Symbols.MON_ENTER : Symbols.MON_EXIT);
+            if (deepStack || !symbols.implicitChecks())
+            {
+                emitCall(cb, 1, false, false, SYM_HELPER, op == 0xC2 ? Symbols.MON_ENTER : Symbols.MON_EXIT);
+                return 1;
+            }
+            // The thin lock's fast path inline (ThinLock): one compare-and-swap of the status word, and the helper
+            // only when that does not settle it. Not in a deep-stack method: its reloadLive invalidates the operand
+            // registers at COMPILE time, which a spill the fast path skipped at run time would not match.
+            cb.emit(A64Enc.movReg(0, popReg()));             // x0: the helper's argument too
+            if (op == 0xC2)
+            {
+                ThinLock.emitEnter(cb, 0, 1);
+            }
+            else
+            {
+                ThinLock.emitExit(cb, 0, 1);
+            }
+            int done = cb.emit(A64Enc.cbz(1, 0));
+            spillLive(cb);
+            symbols.callHelper(cb, op == 0xC2 ? Symbols.MON_ENTER : Symbols.MON_EXIT);
+            reloadLive(cb);
+            cb.set(done, A64Enc.cbz(1, cb.wordCount() - done));
             return 1;
         }  // monitorenter / monitorexit
 
@@ -4071,6 +4093,17 @@ public final class Baseline
             frameLoad(cb, 0, localMem(0));                      // x0 = this (an instance method always has slot 0;
                                                                 // never the frameless entry, so always in the frame)
         }
+        if (syncInline)
+        {
+            // The thin lock inline, and NO per-call record: the monitor is local 0's frame slot for the whole run
+            // (ThinLock.storesLocal0 said nothing writes it), which is where this method's returns and the
+            // unwinder (VM.syncSlotAt) find it.
+            ThinLock.emitEnter(cb, 0, 1);
+            int done = cb.emit(A64Enc.cbz(1, 0));
+            symbols.callHelper(cb, Symbols.MON_ENTER);
+            cb.set(done, A64Enc.cbz(1, cb.wordCount() - done));
+            return;
+        }
         cb.emit(A64Enc.movFromSp(1));                           // x1 = this frame's SP -- the unwinder's key
         symbols.callHelper(cb, Symbols.MON_ENTER_SYNC);
     }
@@ -4093,8 +4126,27 @@ public final class Baseline
         {
             return;
         }
+        if (syncInline && !deepStack)
+        {
+            frameLoad(cb, 0, localMem(0));                      // x0 = this: the monitor
+            ThinLock.emitExit(cb, 0, 1);
+            int done = cb.emit(A64Enc.cbz(1, 0));
+            spillLive(cb);                                      // the return value, only when the helper is called
+            symbols.callHelper(cb, Symbols.MON_EXIT);
+            reloadLive(cb);
+            cb.set(done, A64Enc.cbz(1, cb.wordCount() - done));
+            return;
+        }
         spillLive(cb);
-        symbols.callHelper(cb, Symbols.MON_EXIT_SYNC);
+        if (syncInline)                                         // deep stack: the spill is not conditional there
+        {
+            frameLoad(cb, 0, localMem(0));
+            symbols.callHelper(cb, Symbols.MON_EXIT);
+        }
+        else
+        {
+            symbols.callHelper(cb, Symbols.MON_EXIT_SYNC);
+        }
         reloadLive(cb);
     }
 
@@ -5035,6 +5087,14 @@ public final class Baseline
         else if (id == Intrinsics.WRITE_TPIDR_EL1)
         {
             cb.emit(A64Enc.msr(A64Enc.TPIDR_EL1, popReg()));
+        }
+        else if (id == Intrinsics.READ_TPIDR_EL0)
+        {
+            cb.emit(A64Enc.mrs(pushReg(), A64Enc.TPIDR_EL0));
+        }
+        else if (id == Intrinsics.WRITE_TPIDR_EL0)
+        {
+            cb.emit(A64Enc.msr(A64Enc.TPIDR_EL0, popReg()));
         }
         else if (id == Intrinsics.READ_CNTFRQ_EL0)
         {
@@ -6130,6 +6190,10 @@ public final class Baseline
 
     public int frameSize() { return frameSize; }
 
+    /** A synchronized method compiled with no per-call record: the frame offset of the slot that holds its monitor
+     *  (local 0) from its entry to its return, for the unwinder to release it by; -1 for every other method. */
+    public int syncSlotOffset() { return syncInline ? localMem(0) : -1; }
+
     /** Whether compileBody appends a reference map (default yes). The metal loader's sizing pass turns it off: it
      *  only measures the code, and on cores 1-3 every allocation it makes is never reclaimed. */
     public void setGcMaps(boolean on) { gcMaps = on; }
@@ -6229,6 +6293,7 @@ public final class Baseline
             this.isSync = false;
             syncStaticSkipped += 1;      // measured, not silently dropped -- see emitSyncEnter
         }
+        this.syncInline = this.isSync && !isStatic && !ThinLock.storesLocal0(code);
         // A SYNCHRONIZED METHOD IS NEVER A LEAF, whatever its bytecode says: this compiler is about to add
         // the monitor calls. Getting this wrong is not a missed optimisation -- a leaf saves no LR and gets
         // NO operand spill area (spillWords = 0), so emitSyncExit's spillLive would write outside the frame

@@ -75,6 +75,12 @@ public final class A64Emit
     private int[] fixBlock;
     private int nFix;
     public int frameSize;
+    /** The frame offset of home slot {@code s}. */
+    public int homeOffset(int s)
+    {
+        return slotBase + s * 8;
+    }
+
     /** Spill slots [0, nHomes) are the homes (writer.OptDiff checks what the map says they hold). */
     public int nHomes;
     public int[] bcToWord;
@@ -740,8 +746,26 @@ public final class A64Emit
         }
         else if (op == A64Select.HCALL)
         {
+            int done = -1;
+            if (x.imm == A64Select.THIN_ENTER || x.imm == A64Select.THIN_EXIT)
+            {
+                // the object is pinned in x0; x1 is the call's to clobber
+                if (x.imm == A64Select.THIN_ENTER)
+                {
+                    compiler.ThinLock.emitEnter(cb, 0, 1);
+                }
+                else
+                {
+                    compiler.ThinLock.emitExit(cb, 0, 1);
+                }
+                done = cb.emit(A64Enc.cbz(1, 0));
+            }
             syms.callHelper(cb, x.aux);
             site(cb.wordCount() - 1);
+            if (done >= 0)
+            {
+                cb.set(done, A64Enc.cbz(1, cb.wordCount() - done));
+            }
         }
         else if (op == A64Select.ALLOCF)
         {

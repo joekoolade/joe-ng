@@ -334,6 +334,7 @@ public final class VMScheduler implements Uninterruptible
         taskStackBase[id] = 0L;                            // a fixed per-core stack, not a heap object
         taskStackLimit[id] = 0L;                           // ... and never checked (StackGuard)
         Magic.writeTPIDR_EL1(0L);                          // this core's register: its reset value is UNKNOWN
+        Magic.writeTPIDR_EL0((long) (id + 1));             // ... and the task this core runs (thin locks)
         taskState[id] = TASK_RUNNING;                      // this flow IS the task, and it is running now
         taskCore[id] = core;                               // pinned: only this core may resume this stack
         taskIdle[id] = 1;                                  // never picked as work -- only as this core's fallback
@@ -368,6 +369,41 @@ public final class VMScheduler implements Uninterruptible
         taskIdle[id] = 0;
         taskDone[id] = 1;                                  // the slot is recyclable if SMP starts another round
         schedUnlock(daif);
+    }
+
+    /**
+     * Give core 0 an idle task, as {@link #smpSchedulerMain} gives each secondary one. Core 0's own flow is the boot
+     * task, which is work, so its idle task is a spawned one: an ordinary heap stack, pinned to core 0, never picked
+     * as work. Without it {@link #pickNext} RESUMED a task that had blocked on core 0 with nothing else ready, so
+     * every wait loop there busy-polled, and a wait that yielded once returned at once (WaitEarlyProbe).
+     *
+     * <p>Called before the secondaries join the run queue: between {@code spawn} making the task READY and the lock
+     * below, only core 0's own tick could pick it, and it would then only yield.
+     */
+    static void startIdle0()
+    {
+        if (coreTask == null || idle0Addr == 0L || coreIdle[0] >= 0)
+        {
+            return;
+        }
+        int id = spawn(idle0Addr);
+        long daif = schedLock();
+        taskCore[id] = 0;                                  // pinned: core 0's fallback and nobody else's
+        taskIdle[id] = 1;                                  // never picked as work
+        taskPrio[id] = PRIO_MIN;
+        taskBasePrio[id] = PRIO_MIN;
+        coreIdle[0] = id;
+        schedUnlock(daif);
+    }
+
+    /** Core 0's idle task: ask the run queue for work, back off a millisecond, for ever. */
+    static void idle0()
+    {
+        while (true)
+        {
+            taskYield();
+            idlePause();
+        }
     }
 
     /** ~1 ms of wall clock. How long an idle core backs off between asks, and how long one demo step takes. */
@@ -942,6 +978,7 @@ public final class VMScheduler implements Uninterruptible
                 markLeaving(core, cur, best);
                 coreTask[core] = best;
                 Magic.writeTPIDR_EL1(StackGuard.switchIn(best));
+                Magic.writeTPIDR_EL0((long) (best + 1));
                 schedUnlock(daif);
                 return taskSp[best];
             }
@@ -962,6 +999,7 @@ public final class VMScheduler implements Uninterruptible
         markLeaving(core, cur, fall);
         coreTask[core] = fall;
         Magic.writeTPIDR_EL1(StackGuard.switchIn(fall));
+        Magic.writeTPIDR_EL0((long) (fall + 1));
         schedUnlock(daif);
         return taskSp[fall];                               // (fall == cur => taskSp[cur] == curSp: resume it)
     }
@@ -1882,7 +1920,7 @@ public final class VMScheduler implements Uninterruptible
      * The calling task, leaving a wait, is RUNNING -- set under {@code SCHED_LOCK} by every wait loop's exit.
      *
      * <p>A wait loop can exit while its state still says BLOCKED. When the yielding task cannot continue and its
-     * core has no idle task (core 0), {@link #pickNext} RESUMES it rather than idle the core ({@code fall = cur}),
+     * core has no idle task (core 0 before {@link #startIdle0}: the demo phases), {@link #pickNext} RESUMES it rather than idle the core ({@code fall = cur}),
      * so the loop re-tests its condition as a busy-wait -- and a condition that comes true there (parkNanos's
      * deadline, a semaphore token, a released monitor) exits the loop with the state never reset. The task then
      * runs on, still BLOCKED, until its next yield, where pickNext switches to any READY task and never picks the
@@ -2215,6 +2253,30 @@ public final class VMScheduler implements Uninterruptible
         return woken;
     }
 
+    // ----- Thin locks. An object's monitor lives in the lock field of its status word (ObjectModel.STATUS_LOCK_MASK)
+    // while only one task uses it: the owner's id + 1 and its recursions, taken and released with one compare-and-swap
+    // of the word and no scheduler lock. The table above takes over (the field becomes LOCK_FAT) the first time
+    // another task has to wait for the monitor, its owner calls wait(), or it recurses past the count; the final
+    // release of a table monitor frees the slot and clears the field, so the next use is thin again.
+    //
+    // Every change of the field while it is thin is a compare-and-swap, the owner's own release included: that is
+    // what lets a contender move a lock it does not own into the table. While it is LOCK_FAT only code holding
+    // SCHED_LOCK changes it. MEASURED (SyncCostProbe, virt HVF, 2026-12-29): an uncontended synchronized call cost
+    // 265 ns through the table -- the scheduler lock twice, a 64-slot scan three times, a task scan per release.
+
+    /** This task's thin-lock owner field: its id + 1, in place. */
+    private static long thinOwner(int task)
+    {
+        return ((long) (task + 1)) << ObjectModel.LOCK_OWNER_SHIFT;
+    }
+
+    /** The running task's owner field, off the scheduler lock: {@code TPIDR_EL0} follows the task across cores, where
+     *  {@code coreTask[MPIDR]} read with interrupts on can name another task's core by the time it is indexed. */
+    private static long thinSelf()
+    {
+        return Magic.readTPIDR_EL0() << ObjectModel.LOCK_OWNER_SHIFT;
+    }
+
     /** monitorenter {@code obj}: acquire its monitor -- recursive for the owner, blocking while another task holds it. */
     static void monEnter(ObjectReference obj)
     {
@@ -2222,61 +2284,247 @@ public final class VMScheduler implements Uninterruptible
         {
             return;                                        // the JIT null-checked before the call
         }
+        Address st = obj.toAddress().plus(ObjectModel.STATUS_OFFSET);
+        long s = st.loadLong();
+        long lock = s & ObjectModel.STATUS_LOCK_MASK;
+        if (lock == 0L)
+        {
+            if (st.attempt(s, s | thinSelf()))                 // unlocked: ours, thin
+            {
+                return;
+            }
+        }
+        else if ((lock & (ObjectModel.LOCK_FAT | ObjectModel.LOCK_OWNER_MASK)) == thinSelf()
+                 && (lock & ObjectModel.LOCK_COUNT_MASK) != ObjectModel.LOCK_COUNT_MASK)
+        {
+            if (st.attempt(s, s + ObjectModel.LOCK_COUNT_ONE))   // ours already, thin: one more recursion
+            {
+                return;
+            }
+        }
+        monEnterSlow(obj);
+    }
+
+    /** Move the thin lock read as {@code s} into the table, for its owner. False if the word changed first. Called
+     *  with {@link VM#SCHED_LOCK} held. */
+    private static boolean inflate(ObjectReference obj, Address st, long s)
+    {
+        int slot = monAlloc(obj);
+        monOwner[slot] = (int) ((s & ObjectModel.LOCK_OWNER_MASK) >>> ObjectModel.LOCK_OWNER_SHIFT) - 1;
+        monCount[slot] = (int) ((s & ObjectModel.LOCK_COUNT_MASK) >>> 56) + 1;
+        if (st.attempt(s, (s & ~ObjectModel.STATUS_LOCK_MASK) | ObjectModel.LOCK_FAT))
+        {
+            VMStats.monInflated = VMStats.monInflated + 1L;
+            return true;
+        }
+        monObj.set(slot, ObjectReference.nullReference());   // the owner released or recursed meanwhile: read again
+        monOwner[slot] = -1;
+        monCount[slot] = 0;
+        return false;
+    }
+
+    /** The table slot of the monitor {@code me} owns on {@code obj}, moving a thin one there first; -1 if {@code me}
+     *  does not own it. Called with {@link VM#SCHED_LOCK} held. */
+    private static int ownedSlot(ObjectReference obj, int me)
+    {
+        Address st = obj.toAddress().plus(ObjectModel.STATUS_OFFSET);
+        while (true)
+        {
+            long s = st.loadLong();
+            if ((s & ObjectModel.STATUS_LOCK_MASK) == 0L)
+            {
+                return -1;
+            }
+            if ((s & ObjectModel.LOCK_FAT) != 0L)
+            {
+                int slot = monSlotOf(obj);
+                return slot >= 0 && monOwner[slot] == me ? slot : -1;
+            }
+            if ((s & ObjectModel.LOCK_OWNER_MASK) != thinOwner(me))
+            {
+                return -1;
+            }
+            inflate(obj, st, s);                           // ours: only we change it, so this fails only spuriously
+        }
+    }
+
+    /** Whether {@code me} owns {@code obj}'s monitor. Called with {@link VM#SCHED_LOCK} held. */
+    private static boolean owns(ObjectReference obj, int me)
+    {
+        long s = obj.toAddress().plus(ObjectModel.STATUS_OFFSET).loadLong();
+        if ((s & ObjectModel.LOCK_FAT) != 0L)
+        {
+            int slot = monSlotOf(obj);
+            return slot >= 0 && monOwner[slot] == me;
+        }
+        return (s & ObjectModel.LOCK_OWNER_MASK) == thinOwner(me);
+    }
+
+    /** Whether any task is still on its way into {@code obj}'s monitor: blocked on it, or woken and not yet run. */
+    private static boolean hasMonWaiter(ObjectReference obj)
+    {
+        int i = 0;
+        while (i < taskCount)
+        {
+            if (taskMonWait.get(i).EQ(obj))
+            {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    /**
+     * The owner of table slot {@code slot}, {@code obj}'s monitor, lets it go. With nobody waiting the slot is freed
+     * and the object unlocked, so its next use is thin again. With waiters it STAYS in the table, unowned, and the
+     * most urgent one is made ready: unlocking the header here would let the next owner release through the fast
+     * path, which wakes nobody, and the waiters left would sleep for ever (ThinLockProbe's contention case hung on
+     * exactly that). Returns the waiter made ready, or -1. Called with {@link VM#SCHED_LOCK} held.
+     */
+    private static int releaseFat(ObjectReference obj, int slot)
+    {
+        monOwner[slot] = -1;                               // cleared BEFORE the recompute, so the monitor we
+        monCount[slot] = 0;                                //   just released no longer counts as lent-to
+        if (hasMonWaiter(obj))
+        {
+            return wakeMonWaiter(obj);
+        }
+        monObj.set(slot, ObjectReference.nullReference());
+        Address st = obj.toAddress().plus(ObjectModel.STATUS_OFFSET);
+        st.store(st.loadLong() & ~ObjectModel.STATUS_LOCK_MASK);   // LOCK_FAT: nothing else writes the word
+        return -1;
+    }
+
+    /** monitorenter off the fast path: the monitor is in the table, or another task holds it, or the word moved. */
+    private static void monEnterSlow(ObjectReference obj)
+    {
+        Address st = obj.toAddress().plus(ObjectModel.STATUS_OFFSET);
         long daif = schedLock();
         int me = curTask();
-        int s = monSlotOf(obj);
+        boolean counted = false;
         VMStats.monEnters = VMStats.monEnters + 1L;
-        if (s >= 0 && monOwner[s] != me)
+        while (true)
         {
-            VMStats.monContended = VMStats.monContended + 1L;
-        }
-        while (s >= 0 && monOwner[s] != me)                // held by another task: block until it is released
-        {
-            taskMonWait.set(me, obj);
-            taskWaitOn[me] = -2;                            // a monitor-acquire waiter
-            taskState[me] = TASK_BLOCKED;
-            inherit(monOwner[s], taskPrio[me]);             // lend our urgency to the holder, and down its chain
-            schedUnlock(daif);
-            taskYield();
-            daif = schedLock();
-            s = monSlotOf(obj);
+            long s = st.loadLong();
+            long lock = s & ObjectModel.STATUS_LOCK_MASK;
+            if (lock == 0L)
+            {
+                if (st.attempt(s, s | thinOwner(me)))      // released since: ours, thin
+                {
+                    break;
+                }
+            }
+            else if ((lock & ObjectModel.LOCK_FAT) == 0L)
+            {
+                if ((lock & ObjectModel.LOCK_OWNER_MASK) == thinOwner(me)
+                    && (lock & ObjectModel.LOCK_COUNT_MASK) != ObjectModel.LOCK_COUNT_MASK)
+                {
+                    if (st.attempt(s, s + ObjectModel.LOCK_COUNT_ONE))
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    inflate(obj, st, s);                   // another task's, or ours at the count's limit
+                }
+            }
+            else
+            {
+                int slot = monSlotOf(obj);
+                if (slot < 0)                              // cannot happen: LOCK_FAT is set and cleared with the slot
+                {
+                    Uart.write(Magic.bytes("\nMONITOR LOST: a fat lock with no table slot\n"));
+                    st.store(s & ~ObjectModel.STATUS_LOCK_MASK);
+                }
+                else if (monOwner[slot] == me || monOwner[slot] < 0)
+                {
+                    monOwner[slot] = me;                   // released to its waiters, or ours already: take, recurse
+                    monCount[slot] += 1;
+                    break;
+                }
+                else
+                {
+                    if (!counted)
+                    {
+                        counted = true;
+                        VMStats.monContended = VMStats.monContended + 1L;
+                    }
+                    taskMonWait.set(me, obj);              // held by another task: block until it is released
+                    taskWaitOn[me] = -2;                    // a monitor-acquire waiter
+                    taskState[me] = TASK_BLOCKED;
+                    inherit(monOwner[slot], taskPrio[me]);  // lend our urgency to the holder, and down its chain
+                    schedUnlock(daif);
+                    taskYield();
+                    daif = schedLock();
+                }
+            }
         }
         taskMonWait.set(me, ObjectReference.nullReference());
-        if (s < 0)                                         // unowned: take a fresh slot
-        {
-            s = monAlloc(obj);
-            monOwner[s] = me;
-            monCount[s] = 0;
-        }
-        monCount[s] += 1;                                  // acquire / recurse
         markRunning(me);
         schedUnlock(daif);
     }
 
-    /** monitorexit {@code obj}: release one level; on the final release free the slot and wake one acquire-waiter. */
+    /** monitorexit {@code obj}: release one level; on the final release unlock the object and wake one acquire-waiter. */
     static void monExit(ObjectReference obj)
     {
         if (obj.isNull())
         {
             return;
         }
+        Address st = obj.toAddress().plus(ObjectModel.STATUS_OFFSET);
+        long s = st.loadLong();
+        long lock = s & ObjectModel.STATUS_LOCK_MASK;
+        if ((lock & (ObjectModel.LOCK_FAT | ObjectModel.LOCK_OWNER_MASK)) == thinSelf())
+        {
+            long to = (lock & ObjectModel.LOCK_COUNT_MASK) == 0L ? s & ~ObjectModel.STATUS_LOCK_MASK
+                                                                : s - ObjectModel.LOCK_COUNT_ONE;
+            if (st.attempt(s, to))                         // a swap, not a store: a contender may be inflating it
+            {
+                return;
+            }
+        }
+        monExitSlow(obj);
+    }
+
+    /** monitorexit off the fast path: the monitor is in the table, or the word moved under the fast path. */
+    private static void monExitSlow(ObjectReference obj)
+    {
+        Address st = obj.toAddress().plus(ObjectModel.STATUS_OFFSET);
         long daif = schedLock();
         int woken = -1;
         int me = curTask();
-        int s = monSlotOf(obj);
-        if (s >= 0)
+        while (true)
         {
-            monCount[s] -= 1;
-            if (monCount[s] <= 0)
+            long s = st.loadLong();
+            long lock = s & ObjectModel.STATUS_LOCK_MASK;
+            if ((lock & ObjectModel.LOCK_FAT) != 0L)
             {
-                monObj.set(s, ObjectReference.nullReference());                            // cleared BEFORE the recompute, so the monitor we
-                monOwner[s] = -1;                          //   just released no longer counts as lent-to
-                monCount[s] = 0;
-                woken = wakeMonWaiter(obj);
-                if (taskPrio[me] != taskBasePrio[me])      // only a boosted task can owe anything back, and
-                {                                          //   that guard keeps the common exit free
-                    recomputePrio(me);
+                int slot = monSlotOf(obj);
+                if (slot >= 0 && monOwner[slot] == me)
+                {
+                    monCount[slot] -= 1;
+                    if (monCount[slot] <= 0)
+                    {
+                        woken = releaseFat(obj, slot);
+                        if (taskPrio[me] != taskBasePrio[me])      // only a boosted task can owe anything back, and
+                        {                                          //   that guard keeps the common exit free
+                            recomputePrio(me);
+                        }
+                    }
                 }
+                break;
+            }
+            if ((lock & ObjectModel.LOCK_OWNER_MASK) != thinOwner(me))
+            {
+                break;                                     // not ours (or unlocked): nothing to release
+            }
+            long to = (lock & ObjectModel.LOCK_COUNT_MASK) == 0L ? s & ~ObjectModel.STATUS_LOCK_MASK
+                                                                : s - ObjectModel.LOCK_COUNT_ONE;
+            if (st.attempt(s, to))
+            {
+                break;
             }
         }
         schedUnlock(daif);
@@ -2286,9 +2534,12 @@ public final class VMScheduler implements Uninterruptible
     /** {@code Thread.holdsLock(obj)}: 1 if the current task owns {@code obj}'s monitor, else 0. */
     static int holdsLock(ObjectReference obj)
     {
+        if (obj.isNull())
+        {
+            return 0;
+        }
         long daif = schedLock();
-        int s = monSlotOf(obj);
-        int r = (s >= 0 && monOwner[s] == curTask()) ? 1 : 0;
+        int r = owns(obj, curTask()) ? 1 : 0;
         schedUnlock(daif);
         return r;
     }
@@ -2320,8 +2571,8 @@ public final class VMScheduler implements Uninterruptible
         }
         long daif = schedLock();
         int me = curTask();
-        int s = monSlotOf(obj);                            // release the monitor we hold
-        if (s < 0 || monOwner[s] != me)
+        int s = ownedSlot(obj, me);                        // release the monitor we hold: in the table from here on
+        if (s < 0)
         {
             schedUnlock(daif);
             throw notOwner();
@@ -2335,10 +2586,7 @@ public final class VMScheduler implements Uninterruptible
         int saved = monCount[s];
         if (saved > 0)
         {
-            monObj.set(s, ObjectReference.nullReference());
-            monOwner[s] = -1;
-            monCount[s] = 0;
-            wakeMonWaiter(obj);
+            releaseFat(obj, s);
             if (taskPrio[me] != taskBasePrio[me])
             {
                 recomputePrio(me);                         // wait() releases the monitor: give the boost back
@@ -2356,7 +2604,10 @@ public final class VMScheduler implements Uninterruptible
         }
         taskState[me] = TASK_BLOCKED;
         schedUnlock(daif);
-        taskYield();                                       // parked until objNotify/objNotifyAll flips us READY
+        while (taskState[me] == TASK_BLOCKED)              // until objNotify, an interrupt or the deadline flips us READY.
+        {                                                  //   A LOOP: on a core with no idle task yet a blocked
+            taskYield();                                   //   task with nothing else to run is RESUMED, and one yield
+        }                                                  //   returned from wait(1000) in 2 us (WaitEarlyProbe)
         long woke = schedLock();
         markRunning(me);                                   // a fallback resume returns here still BLOCKED
         taskWaitObj.set(me, ObjectReference.nullReference());
@@ -2365,9 +2616,12 @@ public final class VMScheduler implements Uninterruptible
         if (saved > 0)                                     // reacquire the monitor (blocks if the notifier still holds it)
         {
             monEnter(obj);
-            monCount[monSlotOf(obj)] = saved;              // restore the recursion depth
         }
         daif = schedLock();
+        if (saved > 1)
+        {
+            monCount[ownedSlot(obj, me)] = saved;          // restore the recursion depth
+        }
         if (taskInterrupted[me] != 0)                      // woken by Thread.interrupt(): throw with the monitor held
         {
             taskInterrupted[me] = 0;
@@ -2431,8 +2685,7 @@ public final class VMScheduler implements Uninterruptible
      */
     private static void requireOwner(ObjectReference obj, long daif)
     {
-        int s = monSlotOf(obj);
-        if (s < 0 || monOwner[s] != curTask())
+        if (obj.isNull() || !owns(obj, curTask()))
         {
             schedUnlock(daif);
             throw notOwner();

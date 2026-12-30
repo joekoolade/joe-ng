@@ -240,6 +240,8 @@ SupertypeProbe
 SynthNameProbe
 SystemLoggerProbe        solo             # logger initialization
 TextProbe                cp=/lib/junit.jar
+ThinLockProbe                             # monitors in the header: recursion past the count, wait at depth, contention, locks held across collections
+WaitEarlyProbe                            # a timed wait with nothing else to run lasts its timeout (core 0 has no idle task)
 ThrowableToStringProbe
 TimeUnitProbe
 TlrProbe

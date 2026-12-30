@@ -1,0 +1,21 @@
+recursion 5: held at every level 6, after false
+recursion 300: held at every level 301, after false
+recursion 5 again: 6, free for another thread true
+wait at depth 3: notified true, held at 3 levels, after false, free true
+contention: method 80000 block 80000 static 80000
+contention: free afterwards true true true
+unwind: caught boom, n 1000, held false, free true
+unwind in a block: again, held false, free true
+hot: thrown 20000, via a handler 30000, nested 20000, n 50040000, held false, free true
+young array: held true true, after false, hash same true, class same true, free true
+young array: contents 34650
+old object: held true true, after false, hash same true, class same true, free true, n 42
+large array: held true true, after false, hash same true, class same true, free true, last 9, length 2097152
+boxed constant: held true true, after false, hash same true, class same true, free true
+string literal: held true true, after false, hash same true, class same true, free true
+class: held true true, after false, hash same true, class same true, free true
+fresh object: held true
+50 young objects: held across collections 50, after 0, contents 1225, free true true
+blocked across collections: entered early false, entered true, n 11, free true
+clone of a locked array: free true, held false, contents 6, original held true
+ThinLockProbe done

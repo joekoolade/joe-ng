@@ -403,6 +403,17 @@ public final class Magic
     {
         throw intrinsic();
     }
+    /** {@code MRS TPIDR_EL0} — the running task's id + 1, switched with the task: a thin lock's owner field
+     *  (vm.VMScheduler). Unlike {@code coreTask[MPIDR]} it is one instruction, so a preemption cannot split it. */
+    public static long readTPIDR_EL0()
+    {
+        throw intrinsic();
+    }
+    /** {@code MSR TPIDR_EL0, v} — name the task this core runs from here on. */
+    public static void writeTPIDR_EL0(long v)
+    {
+        throw intrinsic();
+    }
     /** {@code MRS ESR_EL1} — the syndrome of the current exception (EC in bits 31:26). */
     public static long readESR_EL1()
     {

@@ -20,8 +20,7 @@ package objectmodel;
  *
  * <p><b>Decided shape.</b> References are direct 64-bit pointers, 8-byte aligned,
  * {@code null == 0}. The header is two words: TIB pointer, then a status word
- * (identity hash / GC state / thin-lock) reserved until threads and a moving GC
- * arrive (~M6). Objects reach their type through {@code header → TIB → Type}.
+ * (block size, GC state, thin lock: see {@link #STATUS_SIZE_MASK}). Objects reach their type through {@code header → TIB → Type}.
  */
 public final class ObjectModel
 {
@@ -35,8 +34,23 @@ public final class ObjectModel
     // ----- object header (two words) ---------------------------------------
     /** Header offset of the TIB pointer (type info block). */
     public static final int TIB_OFFSET    = 0;
-    /** Header offset of the status word: identity hash / GC state / thin-lock. Unused until ~M6. */
+    /** Header offset of the status word: block size, GC flags, thin lock. */
     public static final int STATUS_OFFSET = WORD;         // 8
+    /** The status word's size field (bits 3..39): a heap block's size. Bits 0..2 are the allocator's and the
+     *  collector's flags; bits 40..63 are the lock field below. EVERY size read of a status word masks with this,
+     *  never with {@code -8}: a locked object's word has high bits set. A forwarding word ({@code copy | FWD}) has no
+     *  lock field -- the copy's own status word carries it. */
+    public static final long STATUS_SIZE_MASK = 0x0000_00FF_FFFF_FFF8L;
+    /** The status word's lock field (bits 40..63), a thin lock: 0 = unlocked. Otherwise bits 40..55 are the owning
+     *  task's id + 1 and bits 56..62 the recursions beyond the first, or bit 63 alone ({@link #LOCK_FAT}) says the
+     *  monitor is in the scheduler's table (contended, waited on, or too deep). Mutators change the field only by
+     *  compare-and-swap of the whole word; a collection (stop-the-world) carries it over when it moves or sweeps. */
+    public static final long STATUS_LOCK_MASK = 0xFFFF_FF00_0000_0000L;
+    public static final int  LOCK_OWNER_SHIFT = 40;
+    public static final long LOCK_OWNER_MASK  = 0x00FF_FF00_0000_0000L;
+    public static final long LOCK_COUNT_ONE   = 0x0100_0000_0000_0000L;
+    public static final long LOCK_COUNT_MASK  = 0x7F00_0000_0000_0000L;
+    public static final long LOCK_FAT         = 0x8000_0000_0000_0000L;
     /** Total header size; instance fields and array length begin here. */
     public static final int HEADER_SIZE   = 2 * WORD;     // 16
 

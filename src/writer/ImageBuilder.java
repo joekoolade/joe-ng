@@ -1569,6 +1569,7 @@ public final class ImageBuilder implements BaselineCompiler.ClassResolver
         stashHelper(image, staticWord, wordOffset, "vm/VMScheduler.taskC()V",          "vm/VM.taskCAddr");
         stashHelper(image, staticWord, wordOffset, "vm/VMScheduler.taskR()V",          "vm/VM.taskRAddr");
         stashHelper(image, staticWord, wordOffset, "vm/VMScheduler.smpTask()V",        "vm/VM.smpTaskAddr");
+        stashHelper(image, staticWord, wordOffset, "vm/VMScheduler.idle0()V",          "vm/VM.idle0Addr");
         stashHelper(image, staticWord, wordOffset, "board/cyw43/WlanPoll.rxTask()V",   "vm/VM.netRxTaskAddr");
         stashHelper(image, staticWord, wordOffset, "board/virt/VirtioNet.rxTask()V",   "vm/VM.virtNetRxTaskAddr");
         stashHelper(image, staticWord, wordOffset, "vm/OptJit.compilerTask()V",        "vm/VM.optCompilerTaskAddr");

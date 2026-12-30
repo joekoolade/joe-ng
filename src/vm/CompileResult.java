@@ -27,6 +27,7 @@ final class CompileResult
 {
     final int[] words;        // the A64 instruction words, placed at the base compileMethod was given
     final int frameSize;      // frame size; 0 = no frame for VM.unwind to pop
+    final int syncSlot;       // a synchronized method with an inline thin lock: its monitor's frame offset, else -1
     final int gcMapWord;      // word offset of the reference map after the code (RefMaps); 0 = none
     final int handlerCount;   // try/catch ranges, as machine word offsets into words ...
     final int[] hStartW;
@@ -52,6 +53,7 @@ final class CompileResult
     {
         this.words = words;
         this.frameSize = b.frameSize();
+        this.syncSlot = b.syncSlotOffset();
         this.gcMapWord = b.gcMapWord();
         int n = b.handlerCount();
         this.handlerCount = n;
@@ -83,6 +85,7 @@ final class CompileResult
     {
         this.words = oc.words();
         this.frameSize = oc.frameSize();
+        this.syncSlot = oc.syncSlotOffset();
         this.gcMapWord = oc.gcMapWord();
         int n = oc.handlerCount();
         this.handlerCount = n;
@@ -123,6 +126,7 @@ final class CompileResult
     {
         this.words = o.words;
         this.frameSize = o.frameSize;
+        this.syncSlot = o.syncSlot;
         this.gcMapWord = o.gcMapWord;
         this.handlerCount = o.handlerCount;
         this.hStartW = o.hStartW;

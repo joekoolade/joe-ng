@@ -587,6 +587,11 @@ final class VMUnwind
                 Uart.putc((byte) 0x0A);
             }
             restoreSaved(pc, sp, fs, regs);         // what this frame saved of its caller's x19..x28
+            ObjectReference held = VM.syncMonitorAt(pc, sp);   // a synchronized method's inline thin lock: no
+            if (!held.isNull())                     //   record names it, its frame does (compiler.ThinLock)
+            {
+                VMScheduler.monExit(held);
+            }
             pc = sp.loadAddress().minus(4L);        // the call site (return address - one instruction)
             sp = sp.plus(fs);                       // pop this frame
             // A SYNCHRONIZED METHOD whose frame just went away must drop its implicit monitor, or an

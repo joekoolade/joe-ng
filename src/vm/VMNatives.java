@@ -281,7 +281,7 @@ final class VMNatives
             return x;                                      // boot force-compile passes 0; image objects never move
         }
         Address from = Address.fromLong(x);
-        long size = from.plus(ObjectModel.STATUS_OFFSET).loadLong() & -8L;
+        long size = from.plus(ObjectModel.STATUS_OFFSET).loadLong() & ObjectModel.STATUS_SIZE_MASK;
         Address to = Heap.alloc((int) size);
         to.store(from.loadLong());                         // the TIB
         long i = (long) ObjectModel.HEADER_SIZE;
@@ -360,7 +360,7 @@ final class VMNatives
         {
             return 0L;                                     // boot-time force-compile passes 0; no-op
         }
-        long size = ref.toAddress().plus(8L).loadLong() & -8L;          // block size from the status word
+        long size = ref.toAddress().plus(8L).loadLong() & ObjectModel.STATUS_SIZE_MASK;          // block size from the status word
         ObjectReference copy = Heap.alloc((int) size).toObjectReference();
         RawCopy.cloneInto(ref, copy, size);              // no safepoint in the copy or before its barrier (RawCopy)
         return copy.toLong();

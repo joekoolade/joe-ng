@@ -4,6 +4,105 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **THIN LOCKS: AN UNCONTENDED MONITOR IS ONE COMPARE-AND-SWAP OF THE OBJECT'S STATUS WORD (2026-12-29, branch `thin-locks`, NOT COMMITTED, NOT YET ON A PI).**
+  - **The symptom.** SciMark 2.0a (`scimark2lib.jar`, `jnt.scimark2.commandline`, virt HVF): Monte Carlo 7.35
+    Mflops against HotSpot 26.0.1's 2,136 on the same Mac (290x; the other four kernels 3.4x to 10.1x). Its inner
+    loop calls the `synchronized` `Random.nextDouble()` twice.
+  - **Reduced (`SyncCostProbe`, a throwaway: one trivial method called 2 M times plain / synchronized / in a
+    synchronized block).** ns per call on virt HVF: 6 / 261-273 / 267-272. HotSpot: 0-2 / 6 / 1-6. A profile
+    (`scripts/qprof.sh`) put the time in `VMScheduler.monEnter`/`monExit`: the scheduler lock twice, the 64-slot
+    monitor table scanned three times, every task scanned on every release, three flight marks.
+  - **The change.** Bits 40..63 of the status word are the lock field (`ObjectModel.STATUS_LOCK_MASK`): owner
+    task id + 1 in 40..55, recursions beyond the first in 56..62, bit 63 = the monitor is in the table
+    (`LOCK_FAT`). `monEnter`/`monExit` try one compare-and-swap (`Address.attempt`) before anything else, and compiled code tries it inline (below). A lock
+    moves to the table when another task has to wait for it, its owner calls `wait()`, or it recurses past 128;
+    the release of a table monitor with nobody waiting clears the field, so the next use is thin again. The
+    owner's own release is a swap too, never a store: that is what lets a contender move a lock it does not own.
+  - **The owner comes from a new per-task register, `TPIDR_EL0` = task id + 1**, written beside `TPIDR_EL1` at
+    the two switch sites, at boot and in `smpSchedulerMain` (`Magic.readTPIDR_EL0`, intrinsics 155/156, both
+    tiers; encodings in `A64Test`). `curTask()` is `coreTask[MPIDR & 3]`: two steps, safe only with interrupts
+    masked. `monEnterSync`/`monExitSync`/`monUnwindSync` use the register now too (`VM.selfTask`); they called
+    `curTask()` with interrupts on. Whether a task can in fact migrate between those two steps was NOT checked.
+  - **THE STATUS WORD IS SHARED, AND THAT IS THE RISK.** It also holds the block's size and the collector's
+    flags. Every size read of a status word is `& ObjectModel.STATUS_SIZE_MASK` now, not `& -8L` (about 60
+    sites in `Heap`, `Nursery`, `VMGc`, `HeapShadow`, `GenCensus`, `VMNatives`); the three sweeps and the
+    nursery's pin rebuild keep the field when they rewrite the word; `Nursery.copy` gives it to the copy. A
+    forwarding word (`copy | FWD`) has no lock field. Code-arena blocks keep `& -8L`: they are not objects.
+    **A NEW STATUS READ THAT MASKS WITH `-8` IS A HEAP WALK THAT GOES WILD THE FIRST TIME IT MEETS A LOCKED
+    OBJECT.** One such site was missed on the first pass (`Nursery.rebuild`, a `st.loadLong() & -8L` the search
+    pattern did not match) and `ThinLockProbe` found it at once: `nursery: a block with a bad size ... size
+    0x0000010000000018`.
+  - **A second bug found by the probe: a lost wakeup.** The first cut unlocked the header on every release of a
+    table monitor. With two waiters, the one woken took the lock thin and released it through the fast path,
+    which wakes nobody; the other slept for ever (the contention case hung). A table monitor released with
+    waiters now STAYS in the table, unowned, for the waiter woken (`VMScheduler.releaseFat`).
+  - **MEASURED, virt HVF, `SyncCostProbe`:** synchronized method 261-273 -> 25-27 ns, synchronized block
+    267-272 -> 13-14 ns, plain 6. **SciMark Monte Carlo 7.35 -> 60.3 Mflops**, composite 522 -> 531 (FFT 559, SOR
+    350, sparse 759: unchanged within a run's noise). One run each.
+  - **MEASURED, correctness:** `ThinLockProbe` (new: recursion to 300, `wait` at depth 3, four threads by method,
+    block and static method, an exception out of a synchronized method, locks held across minor and full
+    collections on a young, an old, a large, a boxed, a literal and a class object, 50 young objects locked at
+    once, a blocked waiter across collections, a clone of a locked array) matches the host. `Regress --board
+    virt`: 247 of 247, and 247 of 247 with `--opt all`. raspi4b: `ThinLockProbe`, `LockProbe`,
+    `MonitorStateProbe`, `InterruptWaitProbe`, `NurseryFillProbe`, `SharedThrowProbe` pass. `make test` rc 0
+    (overlaycheck 0 new). AWFY x10 on virt ran all 14 to the end; it was NOT compared against a same-day main.
+  - **What the probe does NOT show.** A throwaway print in `Nursery.copy` fired ONCE in a `ThinLockProbe` boot
+    (Baseline tier): a locked object is nearly always named by the frame that locked it, and those frames pinned
+    it instead of moving it. So the pin-rebuild path is well exercised and the copy path barely.
+  - **Counters (`/locks` page, `MetalStats.LOCKS_NAMES`):** "monitor acquisitions" counts only those off the
+    fast path now; new row "thin locks moved to the monitor table". `gc: collections=` at the churn demo was not
+    re-measured.
+  - **THE FAST PATH IS INLINE IN BOTH COMPILERS (same day, same branch).** `compiler.ThinLock.emitEnter`/`emitExit`
+    are the two swaps as instructions (8 and 9 words: `mrs tpidr_el0`, `ldaxr`/`stlxr` on the status word, a
+    flag left in a register); Baseline's `monitorenter`/`monitorexit` and `emitSyncEnter`/`emitSyncExit`, and the
+    opt tier's `HCALL` with `imm` `THIN_ENTER`/`THIN_EXIT` (`A64Emit`), run them and call `monEnter`/`monExit`
+    only when the flag is not 0. One attempt, never a retry loop; recursion, contention and the table stay in
+    `VMScheduler`.
+  - **A SYNCHRONIZED INSTANCE METHOD KEEPS NO PER-CALL RECORD NOW.** `VM.monEnterSync` pushed (object, sp) for
+    the unwinder on every call, which is a call whatever the lock costs. Instead the monitor is found IN THE
+    FRAME: local 0's slot in Baseline (always `this`: `ThinLock.storesLocal0` checks no bytecode writes it), local
+    0's reference home in the opt tier (stored once the monitor is held, null before; read back at each return,
+    since a return reached through a handler has no register of the try's). The slot's frame offset + 1 rides
+    in the high half of the JIT frame table's size word (`VM.SYNC_SLOT_SHIFT`; `frameSizeAt` masks it), and
+    `VMUnwind` releases `VM.syncMonitorAt(pc, sp)` as it pops the frame. The GC map was the first choice of
+    carrier and was REJECTED BY READING: a Baseline method can end up with no map, and a frame's lock cannot
+    depend on one.
+  - **Still through the record (`monEnterSync`):** static synchronized methods (Baseline; the opt tier declines
+    them as before) and any method that stores to local 0. **Still a plain call:** monitor bytecodes in a
+    deep-stack Baseline method -- its `reloadLive` invalidates registers at compile time, which a spill skipped
+    at run time would not match.
+  - **MEASURED, virt HVF, `SyncCostProbe` (ns per call, plain 6):** synchronized method 261-273 (table) -> 25-27
+    (thin, called) -> **10-11 (inline)**; synchronized block 267-272 -> 13-14 -> **12**. HotSpot: 6 and 1-6.
+    **SciMark Monte Carlo 7.35 -> 60.3 -> 143 Mflops** (HotSpot 2,136); composite 522 -> 531 -> 538. One run each.
+  - **MEASURED, correctness of the inline paths:** `ThinLockProbe` gained `hot`: 20,000 rounds of a synchronized
+    method that throws, one that catches inside itself, one that throws with the monitor held twice, and a
+    block -- matches the host on virt in the default tiers and with `--opt all`, and on raspi4b. `Regress --board
+    virt` 247 of 247; with `--opt all` 246 of 247, the one `OomProbe`, whose own lines were all right: a
+    watchdog line (`IRQ SILENT ... other cores`) printed INTO one of them with four QEMUs running (the probe took
+    101 s; 94 and 98 s and clean in two other four-wide runs, one before the inline change and one after). Alone, `--opt all
+    -j 1`: 30 s, pass. raspi4b: the six lock/throw/executor probes pass. `make test` rc 0.
+  - **ON A Pi 4 (default tiers, programs sent to the web server's `/run`).** `ThinLockProbe` (as a renamed copy:
+    `/run` refuses a class name the image holds) prints the host's 21 lines; 149 s. SciMark 2.0a: composite 84.7
+    and 82.4, Monte Carlo 18.8 and 22.0 Mflops in two boots. NO Pi figure from before thin locks exists, so the
+    speed-up on hardware is not measured.
+  - **A TIMED `wait` RETURNED AT ONCE ON CORE 0, AND IT IS ON `main` TOO.** The Pi's `/locks` showed 30,038 thin
+    locks moved to the table after a 30 s SciMark run, a single-threaded program. They were the request handler's:
+    core 0 has no idle task, a task that blocks there with nothing else ready is resumed, and `objWait` yielded
+    ONCE -- so `wait(1000)` returned in 2 us and `RunProgram.Result.await` looped on it, one inflation a turn.
+    MEASURED, returns of `wait(1000)` in 3 s with nothing else running: host 3; Pi 30,000; virt 9,338,190; virt
+    built from `main` 5,240,710. `objWait` yields in a loop now, as `sleep` does: 3 on virt and on the Pi, and the
+    SciMark run moved 31 locks. `WaitEarlyProbe` is the regression probe. `Regress --board virt` 247 of 247 with
+    the fix (before the probe was added).
+  - **CORE 0 HAS AN IDLE TASK (`VMScheduler.startIdle0`, at the launch, before the secondaries join).** A spawned
+    task -- heap stack, pinned to core 0, `taskIdle` -- running the secondaries' loop (`taskYield`, `idlePause`), so
+    a task that blocks on core 0 with nothing ready leaves the core instead of being resumed. MEASURED that it is
+    the idle task doing it: with `objWait`'s loop taken out again for one build, `WaitEarly` on virt still counted
+    3 returns of `wait(1000)` in 3 s (9,338,190 with neither). `Regress --board virt` 248 of 248. The demo phases
+    that reset the task table run without it, as before. Not measured: wake-up latency on core 0, which was a
+    busy-poll and is now the idle loop's 1 ms back-off like every other core; and nothing on a Pi yet.
+  - **Not done:** `--opt all` on a Pi. Recursive enters and exits are not inline (the flag sends them to the
+    helper's fast path).
+
 - **A HUB PORT IS RESET UNTIL IT ENABLES; THE CPU FREED BY SLEEPING ON THE USB INTERRUPT IS MEASURED (2026-12-28, branch `hub-port-reset`).**
   - **The failure.** One Pi boot of main `524092a` (build `32976a89ba325211`, after a power cycle; the firmware
     had loaded the kernel from the stick) printed `usb: hub port 1 did not enable, status 0x110511`, then `no
