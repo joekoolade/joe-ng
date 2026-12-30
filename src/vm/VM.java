@@ -598,7 +598,7 @@ public final class VM
     static int[]  taskIdle;                 // 1 = this task is a core's idle loop (never picked as real work)
     static int[]  taskPrio;                 // EFFECTIVE priority the scheduler uses (base, or an inherited boost)
     static int[]  taskBasePrio;             // the priority the task actually asked for (what getPriority reports)
-    static int[]  coreIdle;                 // index = core: that core's idle task id (-1 = none, i.e. core 0)
+    static int[]  coreIdle;                 // index = core: that core's idle task id (-1 = none: not scheduling yet)
     static int    smpSched;                 // 1 once the secondaries have joined the shared run queue
     static int    schedGo;                  // released by startSmpScheduling(): secondaries enter the scheduler
     static int    smpStop;                  // 1 = drain: the secondaries take no more work and leave the queue
@@ -609,6 +609,7 @@ public final class VM
     static int    prioDone;                 // how many have finished so far (index into prioOrder)
     static int[]  coreSched;                // index = core: 1 once that core is scheduling from the run queue
     static long   smpTaskAddr;              // VMScheduler.smpTask()V -- the "which core ran me" demo task
+    static long   idle0Addr;                // VMScheduler.idle0()V -- core 0's idle task
     static long   prioTaskAddr;             // VMScheduler.prioTask(I)V -- the priority demo's task
     static long   setPrioAddr;              // VMScheduler.setPriority(JI)V -- Thread.setPriority (guest-called)
     static long   getPrioAddr;              // VMScheduler.getPriority(J)I  -- Thread.getPriority (guest-called)
@@ -2200,6 +2201,7 @@ public final class VM
         if (taskCAddr == 0L) { VMScheduler.taskC(); }
         if (taskRAddr == 0L) { VMScheduler.taskR(); }
         if (smpTaskAddr == 0L) { VMScheduler.smpTask(); }                      // the SMP threading demo's task
+        if (idle0Addr == 0L) { VMScheduler.idle0(); }                          // core 0's idle task
         if (prioTaskAddr == 0L) { VMScheduler.prioTask(0); }                   // the priority demo's task
         if (setPrioAddr == 0L) { VMScheduler.setPriority(0L, 0); }             // Thread.setPriority/getPriority
         if (getPrioAddr == 0L) { int u = VMScheduler.getPriority(0L); }        //   (JIT'd guest reaches these by addr)
@@ -5870,6 +5872,7 @@ public final class VM
         // SMP: release cores 1-3 and put them on the SHARED run queue before the program starts, so a
         // launched main()'s threads are scheduled across all four A72s rather than time-slicing core 0.
         // (Ahead of launchInit, unlike the demo suite's own SMP phases below, which the launch never reaches.)
+        VMScheduler.startIdle0();                          // core 0 idles like the others when nothing is ready
         if (launchSmp())
         {
             VMScheduler.bringUpSecondaries();

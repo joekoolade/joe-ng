@@ -93,6 +93,13 @@ Newest entries are at the top.
     built from `main` 5,240,710. `objWait` yields in a loop now, as `sleep` does: 3 on virt and on the Pi, and the
     SciMark run moved 31 locks. `WaitEarlyProbe` is the regression probe. `Regress --board virt` 247 of 247 with
     the fix (before the probe was added).
+  - **CORE 0 HAS AN IDLE TASK (`VMScheduler.startIdle0`, at the launch, before the secondaries join).** A spawned
+    task -- heap stack, pinned to core 0, `taskIdle` -- running the secondaries' loop (`taskYield`, `idlePause`), so
+    a task that blocks on core 0 with nothing ready leaves the core instead of being resumed. MEASURED that it is
+    the idle task doing it: with `objWait`'s loop taken out again for one build, `WaitEarly` on virt still counted
+    3 returns of `wait(1000)` in 3 s (9,338,190 with neither). `Regress --board virt` 248 of 248. The demo phases
+    that reset the task table run without it, as before. Not measured: wake-up latency on core 0, which was a
+    busy-poll and is now the idle loop's 1 ms back-off like every other core; and nothing on a Pi yet.
   - **Not done:** `--opt all` on a Pi. Recursive enters and exits are not inline (the flag sends them to the
     helper's fast path).
 

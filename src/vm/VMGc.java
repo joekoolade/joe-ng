@@ -424,7 +424,7 @@ final class VMGc implements Uninterruptible
         // arm above already brackets it from the live SP rather than a stale saved one.
         if (coreIdle != null && taskSp != null)
         {
-            int ic = 1;                               // core 0 has no idle task: coreIdle[0] stays -1
+            int ic = 1;                               // core 0's idle task has a heap stack: the task loop below
             while (ic < 4)
             {
                 int idle = coreIdle[ic];

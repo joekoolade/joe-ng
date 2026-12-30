@@ -371,6 +371,41 @@ public final class VMScheduler implements Uninterruptible
         schedUnlock(daif);
     }
 
+    /**
+     * Give core 0 an idle task, as {@link #smpSchedulerMain} gives each secondary one. Core 0's own flow is the boot
+     * task, which is work, so its idle task is a spawned one: an ordinary heap stack, pinned to core 0, never picked
+     * as work. Without it {@link #pickNext} RESUMED a task that had blocked on core 0 with nothing else ready, so
+     * every wait loop there busy-polled, and a wait that yielded once returned at once (WaitEarlyProbe).
+     *
+     * <p>Called before the secondaries join the run queue: between {@code spawn} making the task READY and the lock
+     * below, only core 0's own tick could pick it, and it would then only yield.
+     */
+    static void startIdle0()
+    {
+        if (coreTask == null || idle0Addr == 0L || coreIdle[0] >= 0)
+        {
+            return;
+        }
+        int id = spawn(idle0Addr);
+        long daif = schedLock();
+        taskCore[id] = 0;                                  // pinned: core 0's fallback and nobody else's
+        taskIdle[id] = 1;                                  // never picked as work
+        taskPrio[id] = PRIO_MIN;
+        taskBasePrio[id] = PRIO_MIN;
+        coreIdle[0] = id;
+        schedUnlock(daif);
+    }
+
+    /** Core 0's idle task: ask the run queue for work, back off a millisecond, for ever. */
+    static void idle0()
+    {
+        while (true)
+        {
+            taskYield();
+            idlePause();
+        }
+    }
+
     /** ~1 ms of wall clock. How long an idle core backs off between asks, and how long one demo step takes. */
     static void pauseMs1()
     {
@@ -1885,7 +1920,7 @@ public final class VMScheduler implements Uninterruptible
      * The calling task, leaving a wait, is RUNNING -- set under {@code SCHED_LOCK} by every wait loop's exit.
      *
      * <p>A wait loop can exit while its state still says BLOCKED. When the yielding task cannot continue and its
-     * core has no idle task (core 0), {@link #pickNext} RESUMES it rather than idle the core ({@code fall = cur}),
+     * core has no idle task (core 0 before {@link #startIdle0}: the demo phases), {@link #pickNext} RESUMES it rather than idle the core ({@code fall = cur}),
      * so the loop re-tests its condition as a busy-wait -- and a condition that comes true there (parkNanos's
      * deadline, a semaphore token, a released monitor) exits the loop with the state never reset. The task then
      * runs on, still BLOCKED, until its next yield, where pickNext switches to any READY task and never picks the
@@ -2570,7 +2605,7 @@ public final class VMScheduler implements Uninterruptible
         taskState[me] = TASK_BLOCKED;
         schedUnlock(daif);
         while (taskState[me] == TASK_BLOCKED)              // until objNotify, an interrupt or the deadline flips us READY.
-        {                                                  //   A LOOP: on a core with no idle task (core 0) a blocked
+        {                                                  //   A LOOP: on a core with no idle task yet a blocked
             taskYield();                                   //   task with nothing else to run is RESUMED, and one yield
         }                                                  //   returned from wait(1000) in 2 us (WaitEarlyProbe)
         long woke = schedLock();
