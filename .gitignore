@@ -39,3 +39,7 @@ ramfs/etc/boot.token
 # The /run page's sample programs (built from runsrc/ at image time)
 ramfs/run/
 .runprogs/
+
+# SPECjvm2008 class-path jar (built by hand from the SPEC installer). The SPEC licence forbids distributing it:
+# local-only, never committed.
+benchmarks/spec.jar
