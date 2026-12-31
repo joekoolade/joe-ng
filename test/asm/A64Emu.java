@@ -209,6 +209,10 @@ public final class A64Emu
         {
             fv[rd] = rz(rn, true);
         }
+        else if (is(w, A64Enc.fmovDD(0, 0), RDN))
+        {
+            fv[rd] = fv[rn];
+        }
         else if (is(w, A64Enc.fmovDtoX(0, 0), RDN))
         {
             setZ(rd, fv[rn], true);
@@ -751,6 +755,16 @@ public final class A64Emu
         {
             long imm = ((long) (((w >>> 5) & 0x7FFFF) << 2 | ((w >>> 29) & 3)) << 43) >> 43;
             setZ(rd, pc + imm, true);
+            return next;
+        }
+        if ((w & 0xFFC0_0000) == 0xFD00_0000)                       // STR Dt, [Xn|SP, #imm]
+        {
+            store(x[rn] + (((w >>> 10) & 0xFFFL) << 3), 8, fv[rd]);
+            return next;
+        }
+        if ((w & 0xFFC0_0000) == 0xFD40_0000)                       // LDR Dt, [Xn|SP, #imm]
+        {
+            fv[rd] = load(x[rn] + (((w >>> 10) & 0xFFFL) << 3), 8);
             return next;
         }
         if ((w & 0x3F00_0000) == 0x3900_0000)                       // load/store, unsigned immediate (V=0)

@@ -4,7 +4,50 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **THE LATE RESOLVER FILLS THE NULL VTABLE SLOT IT WAS REACHED THROUGH (2026-12-30, branch `late-vtable-fill`, NOT YET ON A PI).**
+- **THE OPTIMIZING TIER KEEPS FLOATS AND DOUBLES IN FLOATING-POINT REGISTERS (2026-12-31, branch `opt-fp-regs`, NOT ON A PI).**
+  - **Before.** Every float and double was its BITS in an integer register; each operation moved them to v0/v1,
+    computed, and moved the result back (`FPOP`, Baseline's sequences). The allocator already had a
+    floating-point class (`RegFile.FP`); the selector never used it.
+  - **The change.** `A64Select.valueVreg` gives an F or D value an FP-class register. The arithmetic, compares,
+    conversions and `FSQRT` read and write those directly (`A64Select.useClass`/`defClass`, `A64Emit.fpop`).
+    Everything else still takes the bits in an integer register -- Baseline's calling convention passes them in
+    x0.., loads and stores and constants go through one -- and **`compiler.opt.FpLegal`, a new pass after the
+    inliner, is the one place the classes meet**: an `FTOG` (`fmov x, d`) before such a use, a `GTOF` after such a
+    def. An instruction selected with a double in an integer position is repaired there, not miscompiled.
+    `MOVE`, `SPILL` and `RELOAD` emit by class. Allocatable: v2..v7 and v16..v31, ALL caller-saved (as HotSpot's
+    compiled code has them); v0/v1 stay scratch for Baseline and the VM.
+  - **Two things that made it pay.** (1) A yieldpoint no longer clobbers the FP registers: its rare call saves
+    and reloads the ones the method uses, in frame words above the spill slots (`A64Emit.fpAroundPoll`), so a
+    double carried round a loop stays in its register. (2) `FpLegal.dropDeadClobbers` takes the FP registers out
+    of the clobbers of a call no FP value is live across BY DATAFLOW. Without it SciMark FFT went 556 -> 367 and
+    LU 938 -> 570: a bounds check's throw block is laid out inside its loop, the allocator's intervals are hulls
+    in layout order, and that never-returning call put every double of the loop in the frame.
+  - **THE CONTEXT SWITCH SAVES d0..d31 NOW (`VM.buildSwitchStub`, `SCHED_FRAME` 272 -> 528, `SCHED_FP`).** It
+    saved NO floating-point register before. Tasks switch at yieldpoints by default, where nothing was mid-
+    sequence, but a forced preemption (a request unanswered for a quantum) or `safepoints=0` switches at any
+    instruction -- Baseline's three-instruction v0/v1 sequences were exposed to that already. MEASURED with
+    `safepoints=0`: `FpRegProbe` passes with the save and prints wrong sums in 7 of 8 threads without it; at the
+    default it passes either way, so that is the configuration that tests the save.
+  - **New encodings** `fmovDD`, `ldrd`, `strd` (`A64Test`, against llvm-mc; `A64Emu` executes them).
+  - **MEASURED, virt HVF, SciMark 2.0a, two runs each taken back to back (the Mac ran ~8% slower late in the
+    session, so only same-time runs compare):** composite 491 / 495 -> 602 / 616. FFT 497 -> 714, SOR 331-337 ->
+    688-702, Monte Carlo 130-132 -> 136-142, Sparse 641-648 -> 631-651, LU 855-861 -> 843-871. So FFT +44%, SOR
+    x2.1, Monte Carlo +6%, Sparse and LU level.
+  - **Monte Carlo itself moved little, and the reason is not floating point.** `McGap` (a throwaway; ns per
+    random number, synchronized / plain call / body in the loop): 13.2 / 11.7 / 9.7 before, 12.1 / 11.1 / 8.4
+    after; HotSpot 0.9 / 0.9 / 2.7. The loop's FP part is now `scvtf`, three `fmul`, `fadd`, `fcmp`. What is left
+    is INFERRED from the disassembly, not measured: the generator's `if (k < 0)` is taken about half the time at
+    random and the `<= 1.0` test about a fifth, both compiled as branches (HotSpot makes conditional moves of
+    them), plus three bounds checks, `2 * n` recomputed and a `dcmpg` materialised before its branch.
+  - **Checks.** New `FpRegProbe` (every conversion with edge values, NaN through all compare forms, values
+    across calls and round a polled loop, thirty doubles live at once, twelve mixed arguments, a handler reading
+    a double, fields, statics, arrays, eight threads): matches the host, default tiers and `--opt all`, virt and
+    raspi4b. `Regress --board virt` 250/250, `--opt all` 250/250. `make test` rc 0; `OptDiff` 319,510 runs, 0
+    mismatches. raspi4b: FpRegProbe, SqrtProbe, RandomFpProbe, ThinLockProbe, LateSlotProbe 5/5.
+  - **NOT DONE.** Not on a Pi (the switch stub changed: check a boot and `/threads` there first). A double load
+    or store still goes through an integer register and an `fmov` (no `ldr d, [base, off]` form in the selector),
+    as does every constant. A float or double argument of a NON-inlined call crosses to x and back at each end.
+- **THE LATE RESOLVER FILLS THE NULL VTABLE SLOT IT WAS REACHED THROUGH (2026-12-30, PR #762, ON A PI 2026-12-31).**
   - **The symptom.** SPECjvm2008 `scimark.monte_carlo` (virt HVF, 1 thread, 5 s warm-up, one 10 s iteration):
     6.07 ops/m against HotSpot 26.0.1's 189.76 on the same Mac (31x; the other SciMark kernels 3x to 12x). One
     op is 10 x `integrate(16,777,216)`, so 335 M `Random.nextDouble()` calls: 29.5 ns a call, where the same
@@ -33,7 +76,14 @@ Newest entries are at the top.
     seen after its parent's slot was filled, three rounds of 300,000): matches the host; its boot filled 24
     slots. `Regress --board virt` 249/249, `--opt all` 249/249, `make test` rc 0; on the raspi4b board
     LateSlotProbe, VirtualInvokeProbe, NullDispatchProbe, SuperCallProbe, ThinLockProbe 5/5.
-  - **NOT DONE.** Not run on a Pi. What is left of the 31x (now 15x) is the call and the lock themselves:
+  - **ON THE PI (2026-12-31, build `83ed86f1d820f337` = main at `e2742650`, default tiers, over `/run`).**
+    `LateSlotProbe` (as a renamed copy, `/run` refuses a class already in the image) matches the host.
+    `ThinLockProbe` (renamed copy) matches the host, 21 lines, 156 s. SciMark 2.0a: SOR 121.8, Monte Carlo
+    18.8, Sparse 88.7, LU 128.2 -- as before the change. The reflective reproduction `Mc4`: 105-110 ns a call;
+    after a reboot the static-reference `Mc2`: 89-107. So the reflective path costs what the direct one does
+    there. There is NO measurement of the unfixed build on the Pi, and `lateSlotsFilled` is printed only on the
+    serial console, which was not read: that the fill fired on the Pi is inferred from those two figures.
+  - **NOT DONE.** `--opt all` on the Pi. What is left of the 31x (now 15x) is the call and the lock themselves:
     HotSpot inlines `nextDouble` and the monitor into the loop. Why `LateVtableProbe`'s own classes showed no
     cost before the fix was not pinned down.
 - **THIN LOCKS: AN UNCONTENDED MONITOR IS ONE COMPARE-AND-SWAP OF THE OBJECT'S STATUS WORD (2026-12-29, branch `thin-locks`, NOT COMMITTED, NOT YET ON A PI).**

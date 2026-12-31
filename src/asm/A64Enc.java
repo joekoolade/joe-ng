@@ -801,6 +801,24 @@ public final class A64Enc
     /** {@code FMOV Xd, Dn} — copy double-precision bits back to a GP reg. */
     public static int fmovDtoX(int xd, int dn) { return 0x9E66_0000 | (dn << 5) | xd; }
 
+    /** {@code FMOV Dd, Dn} -- a register copy (ARM ARM C7.2: FP data-processing, 1 source, opcode 000000). */
+    public static int fmovDD(int dd, int dn)
+    {
+        return 0x1E60_4000 | (dn << 5) | dd;
+    }
+
+    /** {@code LDR Dt, [Xn|SP, #off]} -- unsigned scaled offset: a multiple of 8 in 0..32760. */
+    public static int ldrd(int dt, int xn, int off)
+    {
+        return 0xFD40_0000 | ((off >> 3) << 10) | (xn << 5) | dt;
+    }
+
+    /** {@code STR Dt, [Xn|SP, #off]} -- as {@link #ldrd}. */
+    public static int strd(int dt, int xn, int off)
+    {
+        return 0xFD00_0000 | ((off >> 3) << 10) | (xn << 5) | dt;
+    }
+
     public static int fadds(int d, int n, int m) { return 0x1E20_2800 | (m << 16) | (n << 5) | d; }
     public static int faddd(int d, int n, int m) { return 0x1E60_2800 | (m << 16) | (n << 5) | d; }
     public static int fsubs(int d, int n, int m) { return 0x1E20_3800 | (m << 16) | (n << 5) | d; }

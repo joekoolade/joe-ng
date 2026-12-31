@@ -13,8 +13,21 @@ the item leaves this list; new findings that are not fixed on the spot come here
   that store to local 0, monitor bytecodes in deep-stack Baseline methods, and every recursive enter or exit.
   Count how often each happens (a `/locks` row per reason) before doing any of them.
 - The opt tier models an inline lock as a call (`HCALL`): values live across it are kept out of caller-saved
-  registers even though the call is rare. Lock elision or coarsening (HotSpot does both) is probably
-  where the remaining distance to HotSpot's Monte Carlo is -- a guess, not measured.
+  registers even though the call is rare. **Lock elision is NOT where the distance to HotSpot's Monte Carlo is
+  (MEASURED 2026-12-31, `McGap`, a throwaway, virt HVF, ns per random number):** the generator called
+  synchronized 13.2, the same body called plain 11.7, the body written into the loop 9.7; HotSpot 0.9 / 0.9 /
+  2.7. So the lock is 1.5 ns, the call 2.0, and the body itself 9.7. The optimizing tier's loop for the last
+  case was about 80 instructions an iteration. The floating-point part is fixed (2026-12-31, `STATUS.md`: doubles
+  in FP registers; 9.7 -> 8.4, SciMark FFT +44%, SOR x2.1). **What is left, in the order the disassembly
+  suggests (none measured separately):** the two data-dependent branches (`if (k < 0)`, taken at random half the
+  time, and the `<= 1.0` test) -- HotSpot emits conditional moves, so if-conversion to `csel`/`cinc` is the first
+  thing to try; a `dcmpg` materialised (`cset`/`csinv`/`cmp`) before its branch instead of branching on the
+  `fcmp` flags; `2 * n` recomputed and the poll word reloaded each iteration (no loop-invariant hoisting); three
+  array bounds checks, two on the same index; every int result re-extended (`sxtw`).
+- Floating point, what the 2026-12-31 change left: a double load or store goes through an integer register and
+  an `fmov` (wants `ldr d`/`str d` forms in `A64Select`), every FP constant is built in an integer register, and
+  a float or double argument of a non-inlined call crosses to an x register and back at each end (Baseline's
+  convention; changing it means both compilers and the unwinder).
 - The copy of a LOCKED young object (`Nursery.copy`) ran once in a `ThinLockProbe` boot; a probe that locks
   objects no frame pins would exercise it properly.
 

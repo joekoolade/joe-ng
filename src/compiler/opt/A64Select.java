@@ -118,7 +118,7 @@ public final class A64Select
     public static final int MSR = 66;        // the system register aux = uses[0]
     public static final int CACHEOP = 67;    // a cache maintenance op by address uses[0]: aux 0 dc cvau, 1 dc cvac,
                                              //   2 ic ivau, 3 dc civac, 4 prfm pldl1keep
-    public static final int FPOP = 69;       // a float/double bytecode aux (Baseline's sequence through v0/v1):
+    public static final int FPOP = 69;       // a float/double bytecode aux, on floating-point registers (useClass):
                                              //   arithmetic, neg, the compares, the conversions; uses/defs hold bits
     public static final int CSSAVE = 70;
     public static final int VTARGET = 71;    // O4-1a: defs[0] = the vtable slot imm of uses[0]'s TIB (the code word)
@@ -133,7 +133,7 @@ public final class A64Select
     public static final int SOEXIT = 76;     // term: the stack check's exit -- pop the frame, branch to SOE_ENTRY
     public static final int COPYW = 78;      // Magic.copyWords: uses = dst, src, bytes -- copies that die here, since
                                              //   the loop advances and counts them down (Baseline.emitCopyWords)
-    public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0] (bits; FSQRT through v0)
+    public static final int FSQRT = 77;      // defs[0] = the double square root of uses[0], both floating point
     public static final int COPYB = 81;      // System.arraycopy's inline byte copy: uses = dst, src, bytes (> 0 or 0),
                                              //   forward, a byte at a time -- copies that die here, as COPYW's
     public static final int LAMBDATIB = 80;  // header.tib of uses[0] = the synthetic lambda class's TIB of indy cp aux (via x16)
@@ -144,6 +144,8 @@ public final class A64Select
                                              // imm 0: if clear (tbz); else targets[1]
     public static final int LOGI = 82;       // defs[0] = uses[0] AND/ORR/EOR (aux 0/1/2) a logical immediate: imm = the
                                              // N:immr:imms field (A64Enc.logicalImm)
+    public static final int FTOG = 84;       // defs[0] (integer) = the bits of uses[0] (floating point): fmov x, d
+    public static final int GTOF = 85;       // defs[0] (floating point) = the bits of uses[0] (integer): fmov d, x
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -2177,7 +2179,9 @@ public final class A64Select
     /** A register for an IR value, typed for the collector by its kind (an ObjectReference is a reference). */
     private int valueVreg(int kind)
     {
-        int v = f.newVreg(RegFile.INT);
+        // a float or a double lives in a floating-point register; FpLegal moves its bits where an instruction
+        // wants them in an integer one
+        int v = f.newVreg(kind == Kind.F || kind == Kind.D ? RegFile.FP : RegFile.INT);
         if (kind == Kind.A || kind == Kind.O)
         {
             f.vgc[v] = MFunc.GC_REF;
@@ -2640,8 +2644,42 @@ public final class A64Select
         }
         return op == MInstr.MOVE || op == LIMM || (op >= ADD && op <= ADDLSL) || op == LDRSB || op == LDRH
                || op == LDRSH || op == LDRSW || op == LDRB || op == CSET || op == UBNOT || op == SMULH
-               || op == UMULH || op == FPOP || op == FSQRT || op == HLOAD || op == LOGI
+               || op == UMULH || op == FPOP || op == FSQRT || op == FTOG || op == GTOF || op == HLOAD || op == LOGI
                || op == VTARGET || op == ITARGET;               // a dispatch target no call or guard reads
+    }
+
+    /** The register class of {@code x}'s {@code k}-th use: floating point for the operands of the arithmetic, the
+     *  compares, the conversions FROM a float or double and the square root; integer for everything else. A MOVE
+     *  and a PHI take either ({@link FpLegal} does not ask). */
+    static int useClass(MInstr x, int k)
+    {
+        if (x.op == FSQRT || x.op == FTOG)
+        {
+            return RegFile.FP;
+        }
+        if (x.op == FPOP)
+        {
+            int c = x.aux;
+            boolean fromInt = c == 0x86 || c == 0x87 || c == 0x89 || c == 0x8A;   // i2f i2d l2f l2d
+            return fromInt ? RegFile.INT : RegFile.FP;
+        }
+        return RegFile.INT;
+    }
+
+    /** The register class of {@code x}'s {@code k}-th def; see {@link #useClass}. */
+    static int defClass(MInstr x, int k)
+    {
+        if (x.op == FSQRT || x.op == GTOF)
+        {
+            return RegFile.FP;
+        }
+        if (x.op == FPOP)
+        {
+            int c = x.aux;
+            boolean toInt = (c >= 0x95 && c <= 0x98) || c == 0x8B || c == 0x8C || c == 0x8E || c == 0x8F;
+            return toInt ? RegFile.INT : RegFile.FP;        // a compare, f2i f2l d2i d2l
+        }
+        return RegFile.INT;
     }
 
     /** The no-operand instructions FENCE carries, as Baseline's lowerIntrinsic emits them (-1: not one). */
@@ -3362,7 +3400,10 @@ public final class A64Select
     {
         MInstr m = new MInstr(YIELD, null, null);
         m.bci = bci;
-        m.clobbers = callerSaved();
+        // No floating-point register is lost at a poll: its rare call saves and reloads the ones this method uses
+        // (A64Emit), so a double carried round a loop stays in its register -- every one is caller-saved, and a
+        // poll that destroyed them would put each such value in memory on every iteration.
+        m.clobbers = new long[] { new A64Target().regs().callerSaved(RegFile.INT), 0L };
         cur.add(m);
     }
 
@@ -3442,7 +3483,9 @@ public final class A64Select
         m.fixedUses = pins;
         m.fixedDefs = new int[] { 0 };
         m.aux = helper;
-        m.clobbers = new long[] { RegFile.range(0, 8) | RegFile.range(16, 17) | RegFile.mask(30), 0L };
+        // the slow path is VM code, which may compute in any floating-point register
+        m.clobbers = new long[] { RegFile.range(0, 8) | RegFile.range(16, 17) | RegFile.mask(30),
+                                  new A64Target().regs().callerSaved(RegFile.FP) };
     }
 
     private static long[] callerSaved()
@@ -3528,7 +3571,7 @@ public final class A64Select
             a = fconv(0x8D, a, x);                           // f2d
             b = fconv(0x8D, b, x);
         }
-        int r = isFloat ? temp() : d;
+        int r = isFloat ? f.newVreg(RegFile.FP) : d;
         callInstr(HCALL, r, new int[] { a, b }, Symbols.DREM, 0, x);
         if (isFloat)
         {
@@ -3539,7 +3582,7 @@ public final class A64Select
 
     private int fconv(int code, int a, Instr x)
     {
-        int t = temp();
+        int t = f.newVreg(RegFile.FP);                       // f2d's result
         MInstr m = emit(FPOP, t, new int[] { a }, x);
         m.aux = code;
         return t;

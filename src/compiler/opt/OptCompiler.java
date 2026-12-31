@@ -184,6 +184,7 @@ public final class OptCompiler
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
         targetGuardsDropped = Inliner.targetGuardsDropped - guards0;
         thisChecksSkipped = A64Select.thisChecksSkipped - this0;
+        FpLegal.run(f);                                  // floating-point values meet integer operands here only
         if (coldLayout)
         {
             ColdLayout.run(f);                           // throw blocks out of the hot path's cache lines
@@ -199,6 +200,7 @@ public final class OptCompiler
         removed = DeadCode.run(f, t);
         coalesced = Coalesce.run(f, t);                     // PhiElim's copies between non-interfering registers
         Constraints.run(f);
+        FpLegal.dropDeadClobbers(f);                        // a call no double is live across leaves them all alone
         homesShared = LinearScan.run(f, t.regs()).homesShared;
         reused = ReloadReuse.run(f, t.regs(), t);
         error = checks == null ? null : checks.alloc(f, t.regs());
