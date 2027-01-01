@@ -15,9 +15,12 @@ package compiler.opt;
  * Makes every operand's register class the one its instruction takes. The selector gives a float or double value
  * a floating-point register ({@link RegFile#FP}); the arithmetic, compares, conversions and the square root read
  * and write those directly ({@link A64Select#useClass}, {@link A64Select#defClass}). Everything else -- a call's
- * arguments and result (Baseline's convention passes the BITS in x registers), a load or store, a constant, a
+ * arguments and result (Baseline's convention passes the BITS in x registers), a narrow load or store, a
  * home slot, a trap's state -- still wants the bits in an integer register, so this pass puts an
- * {@link A64Select#FTOG} before such a use and a {@link A64Select#GTOF} after such a def.
+ * {@link A64Select#FTOG} before such a use and a {@link A64Select#GTOF} after such a def. A 64- or 32-bit load,
+ * the value of such a store and a constant take EITHER class ({@link A64Select#eitherDef},
+ * {@link A64Select#eitherUse}): the emitter picks {@code ldr d}/{@code ldr s}, {@code str d}/{@code str s} or an
+ * {@code fmov} by the register's class, so a double read from an array or a field never visits an integer register.
  *
  * <p>It is the one place the two classes meet, which is the point: an instruction the selector emits with a
  * floating-point value in an integer position is repaired here, not miscompiled. Runs after the inliner, so an
@@ -136,7 +139,7 @@ public final class FpLegal
         for (int k = 0; k < x.uses.length; k++)
         {
             int want = A64Select.useClass(x, k);
-            if (f.vclass[x.uses[k]] != want)
+            if (f.vclass[x.uses[k]] != want && !A64Select.eitherUse(x, k))
             {
                 int t = f.newVreg(want);
                 blk.insert(at, bits(f, t, x.uses[k], x));
@@ -149,7 +152,7 @@ public final class FpLegal
         for (int k = 0; k < x.defs.length; k++)
         {
             int want = A64Select.defClass(x, k);
-            if (f.vclass[x.defs[k]] != want)
+            if (f.vclass[x.defs[k]] != want && !A64Select.eitherDef(x))
             {
                 if (x.term)
                 {

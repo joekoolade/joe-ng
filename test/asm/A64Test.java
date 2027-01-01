@@ -200,6 +200,28 @@ public final class A64Test
         T.eqWord("STR d0,[sp,#272]", 0xFD008BE0, A64Enc.strd(0, 31, 272)); // llvm-mc: [0xe0,0x8b,0x00,0xfd]
         T.eqWord("STR d31,[x1,#520]", 0xFD01043F, A64Enc.strd(31, 1, 520)); // llvm-mc: [0x3f,0x04,0x01,0xfd]
         T.eqWord("FMOV d5,xzr", 0x9E6703E5, A64Enc.fmovXtoD(5, 31));       // llvm-mc: [0xe5,0x03,0x67,0x9e]
+        T.eqWord("FMOV d0,#1.0", 0x1E6E1000,
+                 A64Enc.fmovDimm(0, A64Enc.fpImm8D(Double.doubleToRawLongBits(1.0))));     // [0x00,0x10,0x6e,0x1e]
+        T.eqWord("FMOV d31,#-2.5", 0x1E70901F,
+                 A64Enc.fmovDimm(31, A64Enc.fpImm8D(Double.doubleToRawLongBits(-2.5))));   // [0x1f,0x90,0x70,0x1e]
+        T.eqWord("FMOV d3,#0.125", 0x1E681003,
+                 A64Enc.fmovDimm(3, A64Enc.fpImm8D(Double.doubleToRawLongBits(0.125))));   // [0x03,0x10,0x68,0x1e]
+        T.eqWord("FMOV d4,#31.0", 0x1E67F004,
+                 A64Enc.fmovDimm(4, A64Enc.fpImm8D(Double.doubleToRawLongBits(31.0))));    // [0x04,0xf0,0x67,0x1e]
+        T.eqWord("FMOV s0,#1.0", 0x1E2E1000,
+                 A64Enc.fmovSimm(0, A64Enc.fpImm8S(Float.floatToRawIntBits(1.0f))));       // [0x00,0x10,0x2e,0x1e]
+        T.eqWord("FMOV s31,#-0.5", 0x1E3C101F,
+                 A64Enc.fmovSimm(31, A64Enc.fpImm8S(Float.floatToRawIntBits(-0.5f))));     // [0x1f,0x10,0x3c,0x1e]
+        T.eqWord("no imm8: 0.0", -1, A64Enc.fpImm8D(0L));
+        T.eqWord("no imm8: 0.1", -1, A64Enc.fpImm8D(Double.doubleToRawLongBits(0.1)));
+        T.eqWord("no imm8: 32.0", -1, A64Enc.fpImm8D(Double.doubleToRawLongBits(32.0)));
+        T.eqWord("no imm8: 0.0625", -1, A64Enc.fpImm8D(Double.doubleToRawLongBits(0.0625)));
+        T.eqWord("no imm8: 0.0f", -1, A64Enc.fpImm8S(0));
+        T.eqWord("no imm8: 32.0f", -1, A64Enc.fpImm8S(Float.floatToRawIntBits(32.0f)));
+        T.eqWord("LDR s0,[sp,#4]", 0xBD4007E0, A64Enc.ldrs(0, 31, 4));          // llvm-mc: [0xe0,0x07,0x40,0xbd]
+        T.eqWord("LDR s31,[x1,#16380]", 0xBD7FFC3F, A64Enc.ldrs(31, 1, 16380)); // llvm-mc: [0x3f,0xfc,0x7f,0xbd]
+        T.eqWord("STR s0,[sp,#4]", 0xBD0007E0, A64Enc.strs(0, 31, 4));          // llvm-mc: [0xe0,0x07,0x00,0xbd]
+        T.eqWord("STR s31,[x1,#16380]", 0xBD3FFC3F, A64Enc.strs(31, 1, 16380)); // llvm-mc: [0x3f,0xfc,0x3f,0xbd]
         T.eqWord("MSUB x0,x1,x2,x3", 0x9B028C20, A64.msub(0, 1, 2, 3));
         T.eqWord("LSL x0,x1,x2", 0x9AC22020, A64.lslv(0, 1, 2));
         T.eqWord("LSR x0,x1,x2", 0x9AC22420, A64.lsrv(0, 1, 2));

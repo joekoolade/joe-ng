@@ -2682,6 +2682,19 @@ public final class A64Select
         return RegFile.INT;
     }
 
+    /** Whether {@code x}'s def may be of either class: a 64- or 32-bit load or a constant, which the emitter
+     *  makes {@code ldr d}, {@code ldr s} or an {@code fmov} when the register is a floating-point one. */
+    static boolean eitherDef(MInstr x)
+    {
+        return x.op == LDRX || x.op == LDRSW || x.op == LIMM;
+    }
+
+    /** Whether {@code x}'s {@code k}-th use may be of either class: the VALUE of a 64- or 32-bit store. */
+    static boolean eitherUse(MInstr x, int k)
+    {
+        return k == 1 && (x.op == STRX || x.op == STRW);
+    }
+
     /** The no-operand instructions FENCE carries, as Baseline's lowerIntrinsic emits them (-1: not one). */
     static int fenceKind(int id)
     {

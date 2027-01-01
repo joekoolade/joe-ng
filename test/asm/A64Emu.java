@@ -205,7 +205,21 @@ public final class A64Emu
 
     private boolean fp(int w, int rd, int rn, int rm)
     {
-        if (is(w, A64Enc.fmovXtoD(0, 0), RDN))
+        if ((w & 0xFFE0_1FE0) == 0x1E60_1000)                       // FMOV Dd, #imm8 (VFPExpandImm)
+        {
+            long i8 = (w >>> 13) & 0xFFL;
+            long b = (i8 >>> 6) & 1L;
+            long exp = ((b ^ 1L) << 10) | ((b == 1L ? 0xFFL : 0L) << 2) | ((i8 >>> 4) & 3L);
+            fv[rd] = ((i8 >>> 7) << 63) | (exp << 52) | ((i8 & 0xFL) << 48);
+        }
+        else if ((w & 0xFFE0_1FE0) == 0x1E20_1000)                  // FMOV Sd, #imm8
+        {
+            long i8 = (w >>> 13) & 0xFFL;
+            long b = (i8 >>> 6) & 1L;
+            long exp = ((b ^ 1L) << 7) | ((b == 1L ? 0x1FL : 0L) << 2) | ((i8 >>> 4) & 3L);
+            fv[rd] = ((i8 >>> 7) << 31) | (exp << 23) | ((i8 & 0xFL) << 19);
+        }
+        else if (is(w, A64Enc.fmovXtoD(0, 0), RDN))
         {
             fv[rd] = rz(rn, true);
         }
@@ -755,6 +769,16 @@ public final class A64Emu
         {
             long imm = ((long) (((w >>> 5) & 0x7FFFF) << 2 | ((w >>> 29) & 3)) << 43) >> 43;
             setZ(rd, pc + imm, true);
+            return next;
+        }
+        if ((w & 0xFFC0_0000) == 0xBD00_0000)                       // STR St, [Xn|SP, #imm]
+        {
+            store(x[rn] + (((w >>> 10) & 0xFFFL) << 2), 4, fv[rd] & 0xFFFFFFFFL);
+            return next;
+        }
+        if ((w & 0xFFC0_0000) == 0xBD40_0000)                       // LDR St, [Xn|SP, #imm]: the rest of Vt is zeroed
+        {
+            fv[rd] = load(x[rn] + (((w >>> 10) & 0xFFFL) << 2), 4) & 0xFFFFFFFFL;
             return next;
         }
         if ((w & 0xFFC0_0000) == 0xFD00_0000)                       // STR Dt, [Xn|SP, #imm]

@@ -4,6 +4,29 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
+- **A DOUBLE IS LOADED, STORED AND MADE FROM A CONSTANT WITHOUT VISITING AN INTEGER REGISTER (2027-01-01, branch `opt-fp-mem`, NOT ON A PI).**
+  - **Before (the card below).** `FpLegal` put an `fmov` after every load of a float or double, before every
+    store, and after every constant: `ldr x; fmov d, x`.
+  - **The change.** A 64- or 32-bit load (`LDRX`, `LDRSW`), the VALUE of such a store (`STRX`, `STRW`) and a
+    constant (`LIMM`) take EITHER register class (`A64Select.eitherDef`/`eitherUse`; `FpLegal` leaves them
+    alone), and `A64Emit` picks by the register's class: `ldr d`/`str d`, `ldr s`/`str s` for a float array
+    element, and for a constant `fmov d, xzr` (zero), `fmov #imm8` where the value has that form (1.0, 2.5,
+    0.125, 31.0 ...), else x16 and one `fmov`. No new machine operation, so every pass that keys on the
+    operation (purity, dead code, the implicit null check) is unchanged; `A64Emit.implicitAt` accepts the
+    floating-point load/store word (bit 26) as the access a null check is left to.
+  - **New encodings** `ldrs`, `strs`, `fmovDimm`, `fmovSimm` and the imm8 tests `fpImm8D`/`fpImm8S` (`A64Test`
+    against llvm-mc, including values with NO imm8 form; `A64Emu` executes them).
+  - **MEASURED, virt HVF, SciMark 2.0a, interleaved (3 runs with, 2 without):** SOR 747 / 750 -> 939 / 936 / 943
+    (+25%). FFT 799 / 798 -> 817 / 805 / 819, Monte Carlo 155 -> 153-154, LU 951-957 -> 941-957, Sparse
+    808 / 718 -> 810-814: level. Composite 693 / 674 -> 735 / 733 / 733.
+  - **Checks.** `FpRegProbe` gained a `direct` case (NaN payloads copied through arrays and fields, volatile
+    double and float fields, a null receiver on a double read and write, an index out of range, constants with
+    and without an immediate form); host C2 and `-Xint` agree, and it matches on virt at default tiers,
+    `--opt all` and `safepoints=0`, and on raspi4b. `Regress --board virt` 250/250, `--opt all` 250/250.
+    `make test` rc 0, `OptDiff` 320,510 runs, 0 mismatches.
+  - **NOT DONE / NOT CHECKED.** Not on a Pi. Whether any implicit null check actually landed on an `ldr d` was
+    not counted (the probe's null cases pass either way). Statics still load the cell address then the value
+    (as integers do). Call arguments and results still cross (Baseline's convention).
 - **THE OPTIMIZING TIER KEEPS FLOATS AND DOUBLES IN FLOATING-POINT REGISTERS (2026-12-31, PR #764, ON A PI 2026-12-31).**
   - **Before.** Every float and double was its BITS in an integer register; each operation moved them to v0/v1,
     computed, and moved the result back (`FPOP`, Baseline's sequences). The allocator already had a
