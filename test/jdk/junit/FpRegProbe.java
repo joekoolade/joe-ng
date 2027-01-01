@@ -235,6 +235,72 @@ public class FpRegProbe
         return s;
     }
 
+    volatile double vd = 1.0;
+    volatile float vf = 1.0f;
+
+    static double field(FpRegProbe p)
+    {
+        return p.fd * 2.0;
+    }
+
+    static void setField(FpRegProbe p, double v)
+    {
+        p.fd = v + 0.5;
+    }
+
+    /**
+     * Loads, stores and constants that go straight to a floating-point register: a NaN's payload through an
+     * array and a field (a copy must not quieten or rewrite it), volatile fields, a null receiver on a double
+     * read and a double write, an index out of range on each array kind, and constants with and without an
+     * immediate form.
+     */
+    long direct(int n)
+    {
+        double[] da = new double[8];
+        float[] fa = new float[8];
+        double[] nan = { Double.longBitsToDouble(0x7FF0000000000ABCL), Double.longBitsToDouble(0xFFF8000000000123L),
+                         -0.0, Double.MIN_VALUE };
+        float[] fnan = { Float.intBitsToFloat(0x7F800ABC), Float.intBitsToFloat(0xFFC00123), -0.0f, Float.MIN_VALUE };
+        long h = 0;
+        int caught = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int k = i & 7;
+            da[k] = nan[i & 3];
+            fa[k] = fnan[i & 3];
+            fd = da[k];
+            ff = fa[k];
+            h = h * 31 + bits(fd) + bits(ff);
+            vd = vd * 0.5 + 0.1 + k;
+            vf = vf * 0.5f + 32.0f - k;
+            double c = 1.0 + 2.5 - 0.125 + 31.0 + 0.0 + 1e-7 + 3.141592653589793 + k;
+            float cf = 1.0f - 0.5f + 0.0f + 1e-7f + 2.7182817f + k;
+            h = h * 31 + bits(c) + bits(cf) + bits(vd) + bits(vf);
+            FpRegProbe p = (i & 1023) == 1023 ? null : this;
+            try
+            {
+                h += bits(field(p));
+                setField(p, c);
+            }
+            catch (NullPointerException e)
+            {
+                caught += 1;
+            }
+            int idx = (i & 2047) == 2047 ? 8 : k;
+            try
+            {
+                da[idx] = c;
+                fa[idx] = cf;
+                h += bits(da[idx]) + bits(fa[idx]);
+            }
+            catch (ArrayIndexOutOfBoundsException e)
+            {
+                caught += 3;
+            }
+        }
+        return h * 31 + caught;
+    }
+
     /** The Monte Carlo shape: an integer generator feeding doubles kept round the loop. */
     static double series(int seed, int n)
     {
@@ -299,6 +365,12 @@ public class FpRegProbe
             mem = new FpRegProbe().memory(200000);
         }
         System.out.println("memory " + Long.toHexString(bits(mem)));
+        long dir = 0;
+        for (int r = 0; r < 3; r++)
+        {
+            dir = new FpRegProbe().direct(200000);
+        }
+        System.out.println("direct " + Long.toHexString(dir));
         final long[] out = new long[8];
         Thread[] th = new Thread[8];
         for (int t = 0; t < 8; t++)

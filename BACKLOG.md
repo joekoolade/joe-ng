@@ -24,10 +24,10 @@ the item leaves this list; new findings that are not fixed on the spot come here
   thing to try; a `dcmpg` materialised (`cset`/`csinv`/`cmp`) before its branch instead of branching on the
   `fcmp` flags; `2 * n` recomputed and the poll word reloaded each iteration (no loop-invariant hoisting); three
   array bounds checks, two on the same index; every int result re-extended (`sxtw`).
-- Floating point, what the 2026-12-31 change left: a double load or store goes through an integer register and
-  an `fmov` (wants `ldr d`/`str d` forms in `A64Select`), every FP constant is built in an integer register, and
-  a float or double argument of a non-inlined call crosses to an x register and back at each end (Baseline's
-  convention; changing it means both compilers and the unwinder).
+- Floating point, what is left after direct loads, stores and constants (2027-01-01, `STATUS.md`): a float or
+  double argument of a non-inlined call crosses to an x register and back at each end (Baseline's convention;
+  changing it means both compilers and the unwinder). SciMark FFT, LU and Sparse did not move with direct
+  loads, so their remaining cost is elsewhere (bounds checks and loop overhead are the guess, not measured).
 - The copy of a LOCKED young object (`Nursery.copy`) ran once in a `ThinLockProbe` boot; a probe that locks
   objects no frame pins would exercise it properly.
 

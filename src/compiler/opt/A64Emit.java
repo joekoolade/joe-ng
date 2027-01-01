@@ -678,7 +678,8 @@ public final class A64Emit
     private void implicitAt(int w, MBlock thr)
     {
         int word = cb.wordCount() > w ? cb.get(w) : 0;
-        boolean ls = (word & 0x3F000000) == 0x39000000;             // load/store register, unsigned immediate, GPR
+        boolean ls = (word & 0x3B000000) == 0x39000000;             // load/store register, unsigned immediate
+                                                                    // (integer or floating point: bit 26 either way)
         long off = ((long) ((word >>> 10) & 0xFFF)) << (word >>> 30);
         if (!ls || ((word >>> 5) & 31) != implicitReg || off >= A64Select.NULL_PAGE)
         {
@@ -694,6 +695,40 @@ public final class A64Emit
         implicitWord[nImplicit] = w;
         implicitBlock[nImplicit] = thr.id;
         nImplicit += 1;
+    }
+
+    private boolean isFp(int v)
+    {
+        return f.vclass[v] == RegFile.FP;
+    }
+
+    /**
+     * The constant with these BITS in floating-point register {@code d}: zero from xzr, a value with an imm8
+     * form by {@code fmov #imm}, anything else built in x16 (the emitter's scratch) and moved across. The float
+     * forms leave the same 64 bits the integer route would -- the value in the low word, zeros above -- so the
+     * choice needs no kind: a pattern with a clear high word is tried as a float.
+     */
+    private void fpConst(int d, long bits)
+    {
+        int dImm = A64Enc.fpImm8D(bits);
+        int sImm = (bits >>> 32) == 0L ? A64Enc.fpImm8S((int) bits) : -1;
+        if (bits == 0L)
+        {
+            cb.emit(A64Enc.fmovXtoD(d, A64Enc.XZR));
+        }
+        else if (dImm >= 0)
+        {
+            cb.emit(A64Enc.fmovDimm(d, dImm));
+        }
+        else if (sImm >= 0)
+        {
+            cb.emit(A64Enc.fmovSimm(d, sImm));
+        }
+        else
+        {
+            cb.emitAll(A64Enc.loadImm64(16, bits));
+            cb.emit(A64Enc.fmovXtoD(d, 16));
+        }
     }
 
     /** Extend the last inline range when this one continues it, or open a new one. */
@@ -898,7 +933,7 @@ public final class A64Emit
         }
         else if (op == A64Select.STRX)
         {
-            cb.emit(A64Enc.strx(b, a, (int) x.imm));
+            cb.emit(isFp(x.uses[1]) ? A64Enc.strd(b, a, (int) x.imm) : A64Enc.strx(b, a, (int) x.imm));
         }
         else if (op == A64Select.STRB)
         {
@@ -910,7 +945,7 @@ public final class A64Emit
         }
         else if (op == A64Select.STRW)
         {
-            cb.emit(A64Enc.strw(b, a, 0));
+            cb.emit(isFp(x.uses[1]) ? A64Enc.strs(b, a, 0) : A64Enc.strw(b, a, 0));
         }
         else if (op == A64Select.DMB)
         {
@@ -1140,7 +1175,14 @@ public final class A64Emit
         }
         else if (op == A64Select.LIMM)
         {
-            cb.emitAll(A64Enc.loadImm64(d, x.imm));
+            if (isFp(x.defs[0]))
+            {
+                fpConst(d, x.imm);
+            }
+            else
+            {
+                cb.emitAll(A64Enc.loadImm64(d, x.imm));
+            }
         }
         else if (op <= A64Select.ASRV && op >= A64Select.ADD)
         {
@@ -1184,11 +1226,15 @@ public final class A64Emit
         }
         else if (op == A64Select.LDRX)
         {
-            cb.emit(A64Enc.ldrx(d, a, (int) x.imm));
+            cb.emit(isFp(x.defs[0]) ? A64Enc.ldrd(d, a, (int) x.imm) : A64Enc.ldrx(d, a, (int) x.imm));
             if (x.aux == 1)
             {
                 cb.emit(A64Enc.dmbIsh());                    // a volatile load (JSR-133 on ARMv8, as Baseline)
             }
+        }
+        else if (op == A64Select.LDRSW && isFp(x.defs[0]))
+        {
+            cb.emit(A64Enc.ldrs(d, a, 0));                   // a float element: the rest of the register is zeroed
         }
         else if (op >= A64Select.LDRSB && op <= A64Select.LDRSW)
         {

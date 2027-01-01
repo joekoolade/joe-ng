@@ -819,6 +819,67 @@ public final class A64Enc
         return 0xFD00_0000 | ((off >> 3) << 10) | (xn << 5) | dt;
     }
 
+    /** {@code LDR St, [Xn|SP, #off]} -- unsigned scaled offset: a multiple of 4 in 0..16380 (ARM ARM C6.2). */
+    public static int ldrs(int st, int xn, int off)
+    {
+        return 0xBD40_0000 | ((off >> 2) << 10) | (xn << 5) | st;
+    }
+
+    /** {@code STR St, [Xn|SP, #off]} -- as {@link #ldrs}. */
+    public static int strs(int st, int xn, int off)
+    {
+        return 0xBD00_0000 | ((off >> 2) << 10) | (xn << 5) | st;
+    }
+
+    /** {@code FMOV Dd, #imm} -- the double {@link #fpImm8D} encodes as {@code imm8} (ARM ARM C7.2). */
+    public static int fmovDimm(int dd, int imm8)
+    {
+        return 0x1E60_1000 | (imm8 << 13) | dd;
+    }
+
+    /** {@code FMOV Sd, #imm} -- the float {@link #fpImm8S} encodes as {@code imm8}; clears the rest of the register. */
+    public static int fmovSimm(int sd, int imm8)
+    {
+        return 0x1E20_1000 | (imm8 << 13) | sd;
+    }
+
+    /**
+     * The {@code imm8} of the double with these bits, or -1 when it has none. VFPExpandImm (ARM ARM, shared
+     * pseudocode): sign : NOT(b) : b x 8 : cd : efgh : 48 zeros, for imm8 = a b c d e f g h.
+     */
+    public static int fpImm8D(long bits)
+    {
+        if ((bits & 0x0000_FFFF_FFFF_FFFFL) != 0L)
+        {
+            return -1;
+        }
+        int top = (int) (bits >>> 48);                       // sign, 11 exponent bits, 4 fraction bits
+        int rep = (top >>> 6) & 0x1FF;                        // NOT(b) : b x 8
+        if (rep != 0x100 && rep != 0x0FF)
+        {
+            return -1;
+        }
+        int b = rep == 0x0FF ? 1 : 0;
+        return ((top >>> 15) << 7) | (b << 6) | (top & 0x3F);
+    }
+
+    /** As {@link #fpImm8D} for the float with these bits: sign : NOT(b) : b x 5 : cd : efgh : 19 zeros. */
+    public static int fpImm8S(int bits)
+    {
+        if ((bits & 0x0007_FFFF) != 0)
+        {
+            return -1;
+        }
+        int top = bits >>> 19;                                // sign, 8 exponent bits, 4 fraction bits
+        int rep = (top >>> 6) & 0x3F;                         // NOT(b) : b x 5
+        if (rep != 0x20 && rep != 0x1F)
+        {
+            return -1;
+        }
+        int b = rep == 0x1F ? 1 : 0;
+        return ((top >>> 12) << 7) | (b << 6) | (top & 0x3F);
+    }
+
     public static int fadds(int d, int n, int m) { return 0x1E20_2800 | (m << 16) | (n << 5) | d; }
     public static int faddd(int d, int n, int m) { return 0x1E60_2800 | (m << 16) | (n << 5) | d; }
     public static int fsubs(int d, int n, int m) { return 0x1E20_3800 | (m << 16) | (n << 5) | d; }

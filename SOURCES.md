@@ -198,3 +198,6 @@ logs what informed each piece so encodings and boot facts are auditable.
   llvm-mc's. **HotSpot's AArch64 register definition** (`aarch64.ad`: every v register save-on-call for compiled
   code) -- *concept only: no callee-saved floating-point register, so no prologue saves one and no unwinder
   restores one.* The boundary pass (`compiler.opt.FpLegal`) is ours.
+- **Direct floating-point loads, stores and constants (2027-01-01).** ARM ARM C6.2 (`LDR`/`STR` SIMD&FP,
+  32-bit form), C7.2 (`FMOV` scalar immediate) and the shared pseudocode `VFPExpandImm` for which values have
+  an imm8; the words in `A64Test` are llvm-mc's.
