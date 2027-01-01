@@ -4,7 +4,7 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **THE OPTIMIZING TIER KEEPS FLOATS AND DOUBLES IN FLOATING-POINT REGISTERS (2026-12-31, branch `opt-fp-regs`, NOT ON A PI).**
+- **THE OPTIMIZING TIER KEEPS FLOATS AND DOUBLES IN FLOATING-POINT REGISTERS (2026-12-31, PR #764, ON A PI 2026-12-31).**
   - **Before.** Every float and double was its BITS in an integer register; each operation moved them to v0/v1,
     computed, and moved the result back (`FPOP`, Baseline's sequences). The allocator already had a
     floating-point class (`RegFile.FP`); the selector never used it.
@@ -44,7 +44,13 @@ Newest entries are at the top.
     a double, fields, statics, arrays, eight threads): matches the host, default tiers and `--opt all`, virt and
     raspi4b. `Regress --board virt` 250/250, `--opt all` 250/250. `make test` rc 0; `OptDiff` 319,510 runs, 0
     mismatches. raspi4b: FpRegProbe, SqrtProbe, RandomFpProbe, ThinLockProbe, LateSlotProbe 5/5.
-  - **NOT DONE.** Not on a Pi (the switch stub changed: check a boot and `/threads` there first). A double load
+  - **ON THE PI (2026-12-31, build `3d9720409ae4b028` from the branch, default tiers, over `/run`).** The trial
+    boot came up in 25 s. `FpRegProbe` and `ThinLockProbe` (renamed copies) match the host; `/threads` shows
+    55,279 context switches and 0 orphaned interrupts after them. **SciMark 2.0a against the build before it
+    (`83ed86f1d820f337`, same day): composite 84.7 -> 147.6 and 147.8; FFT 70.5 -> 122.2, SOR 121.8 -> 282.8 and
+    280.0, Monte Carlo 18.8 -> 22.1 and 24.9, Sparse 88.7 -> 138.3, LU 128.2 -> 172.6.** One run before, two
+    after. `safepoints=0`, the setting that tests the switch's save, was NOT run on the Pi, nor `--opt all`.
+  - **NOT DONE.** A double load
     or store still goes through an integer register and an `fmov` (no `ldr d, [base, off]` form in the selector),
     as does every constant. A float or double argument of a NON-inlined call crosses to x and back at each end.
 - **THE LATE RESOLVER FILLS THE NULL VTABLE SLOT IT WAS REACHED THROUGH (2026-12-30, PR #762, ON A PI 2026-12-31).**
