@@ -193,3 +193,8 @@ logs what informed each piece so encodings and boot facts are auditable.
   full monitor only on contention. **Jikes RVM `ThinLock`** and **HotSpot's lightweight locking**
   (`LightweightSynchronizer`) -- *concepts only: that the owner's release must be a swap for a contender to
   inflate a lock it does not own.* The code in `vm.VMScheduler` is ours; the lost wakeup it first had is too.
+- **Doubles in floating-point registers (2026-12-31).** ARM ARM C7.2 (FP data-processing, `FMOV` register form)
+  and C6.2 (`LDR`/`STR` SIMD&FP, unsigned offset) for `fmovDD`, `ldrd`, `strd`; the words in `A64Test` are
+  llvm-mc's. **HotSpot's AArch64 register definition** (`aarch64.ad`: every v register save-on-call for compiled
+  code) -- *concept only: no callee-saved floating-point register, so no prologue saves one and no unwinder
+  restores one.* The boundary pass (`compiler.opt.FpLegal`) is ours.

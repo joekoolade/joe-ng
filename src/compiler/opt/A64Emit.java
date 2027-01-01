@@ -415,6 +415,57 @@ public final class A64Emit
         return m;
     }
 
+    /** The floating-point registers a yieldpoint's call saves and reloads, and the frame offset of the first one's
+     *  word: raw words no GC map names, used only between the poll's branch and the helper's return. */
+    private long fpPollMask;
+    private int fpPollBase;
+
+    /** Every floating-point register this method's values occupy, when it has a yieldpoint; else 0. Not the ones
+     *  live at each poll: the call is rare, and saving a dead register costs nothing that matters. */
+    private long fpAtPolls()
+    {
+        long used = 0L;
+        boolean polls = false;
+        for (int b = 0; b < f.nBlocks; b++)
+        {
+            MBlock blk = f.blocks[b];
+            for (int i = 0; i < blk.n; i++)
+            {
+                MInstr x = blk.code[i];
+                polls |= x.op == A64Select.YIELD;
+                for (int v : x.defs)
+                {
+                    used |= fpBit(v);
+                }
+                for (int v : x.uses)
+                {
+                    used |= fpBit(v);
+                }
+            }
+        }
+        return polls ? used : 0L;
+    }
+
+    private long fpBit(int v)
+    {
+        return f.vclass[v] == RegFile.FP && f.loc[v] >= 0 ? 1L << f.loc[v] : 0L;
+    }
+
+    /** Store ({@code store}) or reload the registers of {@link #fpPollMask} around a yieldpoint's call. */
+    private void fpAroundPoll(boolean store)
+    {
+        int k = 0;
+        for (int r = 0; r < 32; r++)
+        {
+            if ((fpPollMask & (1L << r)) != 0)
+            {
+                int off = fpPollBase + k * 8;
+                cb.emit(store ? A64Enc.strd(r, 31, off) : A64Enc.ldrd(r, 31, off));
+                k += 1;
+            }
+        }
+    }
+
     /** Every callee-saved register an allocated value of this method occupies. */
     private long calleeSavedUsed()
     {
@@ -495,7 +546,9 @@ public final class A64Emit
         nHomes = f.nHomes;
         savedMask = calleeSavedUsed();
         nSaved = bitCount(savedMask);
-        int words = f.nSlots + (saveLR ? 1 : 0) + nSaved;
+        fpPollMask = fpAtPolls();
+        fpPollBase = slotBase + f.nSlots * 8;               // above the spill slots, below the saved registers
+        int words = f.nSlots + (saveLR ? 1 : 0) + nSaved + bitCount(fpPollMask);
         frameSize = words == 0 ? 0 : A64Enc.align16(words * 8);
         savedRegion();
         registerLiveness();
@@ -726,18 +779,57 @@ public final class A64Emit
         int b = x.uses.length > 1 ? r(x.uses[1]) : -1;
         if (op == MInstr.MOVE)
         {
-            if (d != a)
+            boolean fd = f.vclass[x.defs[0]] == RegFile.FP;
+            boolean fa = f.vclass[x.uses[0]] == RegFile.FP;
+            if (fd && fa)
+            {
+                if (d != a)
+                {
+                    cb.emit(A64Enc.fmovDD(d, a));           // all 64 bits: a float's upper half is zero
+                }
+            }
+            else if (fd)
+            {
+                cb.emit(A64Enc.fmovXtoD(d, a));             // a phi's copy between kinds: the bits
+            }
+            else if (fa)
+            {
+                cb.emit(A64Enc.fmovDtoX(d, a));
+            }
+            else if (d != a)
             {
                 cb.emit(A64Enc.movReg(d, a));
             }
         }
         else if (op == MInstr.SPILL)
         {
-            cb.emit(A64Enc.strx(a, 31, slotBase + x.aux * 8));
+            if (f.vclass[x.uses[0]] == RegFile.FP)
+            {
+                cb.emit(A64Enc.strd(a, 31, slotBase + x.aux * 8));
+            }
+            else
+            {
+                cb.emit(A64Enc.strx(a, 31, slotBase + x.aux * 8));
+            }
         }
         else if (op == MInstr.RELOAD)
         {
-            cb.emit(A64Enc.ldrx(d, 31, slotBase + x.aux * 8));
+            if (f.vclass[x.defs[0]] == RegFile.FP)
+            {
+                cb.emit(A64Enc.ldrd(d, 31, slotBase + x.aux * 8));
+            }
+            else
+            {
+                cb.emit(A64Enc.ldrx(d, 31, slotBase + x.aux * 8));
+            }
+        }
+        else if (op == A64Select.FTOG)
+        {
+            cb.emit(A64Enc.fmovDtoX(d, a));
+        }
+        else if (op == A64Select.GTOF)
+        {
+            cb.emit(A64Enc.fmovXtoD(d, a));
         }
         else if (op == A64Select.CALL)
         {
@@ -865,9 +957,7 @@ public final class A64Emit
         }
         else if (op == A64Select.FSQRT)
         {
-            cb.emit(A64Enc.fmovXtoD(0, a));
-            cb.emit(A64Enc.fsqrtd(0, 0));
-            cb.emit(A64Enc.fmovDtoX(d, 0));
+            cb.emit(A64Enc.fsqrtd(d, a));
         }
         else if (op == A64Select.FPOP)
         {
@@ -1009,8 +1099,10 @@ public final class A64Emit
             cb.emitAll(A64Enc.loadImm64(SCRATCH, syms.yieldCellAddr()));
             cb.emit(A64Enc.ldrx(SCRATCH, SCRATCH, 0));
             int over = cb.emit(A64Enc.cbz(SCRATCH, 0));
+            fpAroundPoll(true);                              // the helper is VM code: it may use any of them
             syms.callHelper(cb, Symbols.YIELDPOINT);
             site(cb.wordCount() - 1);
+            fpAroundPoll(false);
             cb.set(over, A64Enc.cbz(SCRATCH, cb.wordCount() - over));
         }
         else if (op == MInstr.JUMP || op == A64Select.DELIVER)
@@ -1316,8 +1408,9 @@ public final class A64Emit
     }
 
     /** {@code blr x16}, its GC map site, and the dispatch-site record. */
-    /** Baseline's float/double sequences (its fbinop, fneg, fcmp and conversions): the bits move to v0/v1, the
-     *  result back to {@code d}. */
+    /** A float/double bytecode on the registers the allocator gave it: {@code d}, {@code a} and {@code b} are
+     *  floating-point or integer register numbers as {@link A64Select#useClass} and {@code defClass} say. A float
+     *  uses the S view of its register; every S operation zeroes the upper half, so the 64-bit moves stay right. */
     private void fpop(int code, int d, int a, int b)
     {
         boolean dbl = (code & 1) != 0;
@@ -1326,50 +1419,22 @@ public final class A64Emit
             int kind = (code - 0x62) >> 2;                   // 0 add, 1 sub, 2 mul, 3 div
             if (dbl)
             {
-                cb.emit(A64Enc.fmovXtoD(0, a));
-                cb.emit(A64Enc.fmovXtoD(1, b));
-                cb.emit(kind == 0 ? A64Enc.faddd(0, 0, 1) : kind == 1 ? A64Enc.fsubd(0, 0, 1)
-                        : kind == 2 ? A64Enc.fmuld(0, 0, 1) : A64Enc.fdivd(0, 0, 1));
-                cb.emit(A64Enc.fmovDtoX(d, 0));
+                cb.emit(kind == 0 ? A64Enc.faddd(d, a, b) : kind == 1 ? A64Enc.fsubd(d, a, b)
+                        : kind == 2 ? A64Enc.fmuld(d, a, b) : A64Enc.fdivd(d, a, b));
             }
             else
             {
-                cb.emit(A64Enc.fmovWtoS(0, a));
-                cb.emit(A64Enc.fmovWtoS(1, b));
-                cb.emit(kind == 0 ? A64Enc.fadds(0, 0, 1) : kind == 1 ? A64Enc.fsubs(0, 0, 1)
-                        : kind == 2 ? A64Enc.fmuls(0, 0, 1) : A64Enc.fdivs(0, 0, 1));
-                cb.emit(A64Enc.fmovStoW(d, 0));
+                cb.emit(kind == 0 ? A64Enc.fadds(d, a, b) : kind == 1 ? A64Enc.fsubs(d, a, b)
+                        : kind == 2 ? A64Enc.fmuls(d, a, b) : A64Enc.fdivs(d, a, b));
             }
         }
         else if (code == 0x76 || code == 0x77)
         {
-            if (dbl)
-            {
-                cb.emit(A64Enc.fmovXtoD(0, a));
-                cb.emit(A64Enc.fnegd(0, 0));
-                cb.emit(A64Enc.fmovDtoX(d, 0));
-            }
-            else
-            {
-                cb.emit(A64Enc.fmovWtoS(0, a));
-                cb.emit(A64Enc.fnegs(0, 0));
-                cb.emit(A64Enc.fmovStoW(d, 0));
-            }
+            cb.emit(dbl ? A64Enc.fnegd(d, a) : A64Enc.fnegs(d, a));
         }
         else if (code >= 0x95 && code <= 0x98)
         {
-            if (code >= 0x97)
-            {
-                cb.emit(A64Enc.fmovXtoD(0, a));
-                cb.emit(A64Enc.fmovXtoD(1, b));
-                cb.emit(A64Enc.fcmpd(0, 1));
-            }
-            else
-            {
-                cb.emit(A64Enc.fmovWtoS(0, a));
-                cb.emit(A64Enc.fmovWtoS(1, b));
-                cb.emit(A64Enc.fcmps(0, 1));
-            }
+            cb.emit(code >= 0x97 ? A64Enc.fcmpd(a, b) : A64Enc.fcmps(a, b));
             if (code == 0x96 || code == 0x98)                // ...g: NaN (unordered, HI) -> +1
             {
                 cb.emit(A64Enc.cset(d, A64Enc.HI));
@@ -1383,57 +1448,45 @@ public final class A64Emit
         }
         else if (code == 0x86)
         {
-            cb.emit(A64Enc.scvtfSW(0, a));
-            cb.emit(A64Enc.fmovStoW(d, 0));
+            cb.emit(A64Enc.scvtfSW(d, a));
         }
         else if (code == 0x87)
         {
-            cb.emit(A64Enc.scvtfDW(0, a));
-            cb.emit(A64Enc.fmovDtoX(d, 0));
+            cb.emit(A64Enc.scvtfDW(d, a));
         }
         else if (code == 0x89)
         {
-            cb.emit(A64Enc.scvtfSX(0, a));
-            cb.emit(A64Enc.fmovStoW(d, 0));
+            cb.emit(A64Enc.scvtfSX(d, a));
         }
         else if (code == 0x8A)
         {
-            cb.emit(A64Enc.scvtfDX(0, a));
-            cb.emit(A64Enc.fmovDtoX(d, 0));
+            cb.emit(A64Enc.scvtfDX(d, a));
         }
         else if (code == 0x8B)
         {
-            cb.emit(A64Enc.fmovWtoS(0, a));
-            cb.emit(A64Enc.fcvtzsWS(d, 0));
+            cb.emit(A64Enc.fcvtzsWS(d, a));
             cb.emit(A64Enc.sxtw(d, d));
         }
         else if (code == 0x8C)
         {
-            cb.emit(A64Enc.fmovWtoS(0, a));
-            cb.emit(A64Enc.fcvtzsXS(d, 0));
+            cb.emit(A64Enc.fcvtzsXS(d, a));
         }
         else if (code == 0x8D)
         {
-            cb.emit(A64Enc.fmovWtoS(0, a));
-            cb.emit(A64Enc.fcvtDS(0, 0));
-            cb.emit(A64Enc.fmovDtoX(d, 0));
+            cb.emit(A64Enc.fcvtDS(d, a));
         }
         else if (code == 0x8E)
         {
-            cb.emit(A64Enc.fmovXtoD(0, a));
-            cb.emit(A64Enc.fcvtzsWD(d, 0));
+            cb.emit(A64Enc.fcvtzsWD(d, a));
             cb.emit(A64Enc.sxtw(d, d));
         }
         else if (code == 0x8F)
         {
-            cb.emit(A64Enc.fmovXtoD(0, a));
-            cb.emit(A64Enc.fcvtzsXD(d, 0));
+            cb.emit(A64Enc.fcvtzsXD(d, a));
         }
         else if (code == 0x90)
         {
-            cb.emit(A64Enc.fmovXtoD(0, a));
-            cb.emit(A64Enc.fcvtSD(0, 0));
-            cb.emit(A64Enc.fmovStoW(d, 0));
+            cb.emit(A64Enc.fcvtSD(d, a));
         }
         else
         {

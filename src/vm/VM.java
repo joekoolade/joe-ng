@@ -519,7 +519,12 @@ public final class VM
     // THAT task's context and ERETs into it. A task's saved SP is its whole context, so a switch is a
     // stack swap. VMScheduler.sleep(ms) marks a task SLEEPING so the scheduler skips it until its deadline.
 
-    static final long SCHED_FRAME = 272L;   // 31 GP regs + ELR + SPSR, 16-byte aligned (34 * 8)
+    /** The saved context a switch leaves on a task's stack: x0..x30 at 0..240, ELR at 248, SPSR at 256, then
+     *  d0..d31 at {@link #SCHED_FP}.. -- the optimizing tier keeps doubles in v registers across instructions, and
+     *  Baseline's v0/v1 sequences were never safe against a switch between their instructions. Only the low 64
+     *  bits: nothing here uses a vector register wider. */
+    static final long SCHED_FP = 272L;
+    static final long SCHED_FRAME = 528L;   // 31 GP regs + ELR + SPSR (34 * 8) + 32 FP regs, 16-byte aligned
     static final int  MAX_TASKS = 40;       // boot + demo/philosopher tasks + nested-thread tests (slots aren't reused)
     static final int  NUM_SEM = 64;         // reserved 0..4 (M7/console/wifi) + dynamically-allocated forks and the
                                             //   network RX path's queue/lock semaphores (net.RxQueues)
@@ -2095,11 +2100,18 @@ public final class VM
         Address stubAt = Address.fromLong(stub);              // 32-bit instruction-word stores below
         int w = 0;
         long resumeBranch = 0L;
-        stubAt.plus(w * 4L).store(A64Enc.subImm(31, 31, (int) SCHED_FRAME)); w += 1;   // sub sp, #272
+        stubAt.plus(w * 4L).store(A64Enc.subImm(31, 31, (int) SCHED_FRAME)); w += 1;   // sub sp, #SCHED_FRAME
         int r = 0;
         while (r <= 30)                                    // save x0..x30
         {
             stubAt.plus(w * 4L).store(A64Enc.strx(r, 31, r * 8)); w += 1;
+            r += 1;
+        }
+        r = 0;
+        while (r <= 31)                                    // save d0..d31
+        {
+            stubAt.plus(w * 4L).store(A64Enc.strd(r, 31, (int) SCHED_FP + r * 8));
+            w += 1;
             r += 1;
         }
         stubAt.plus(w * 4L).store(A64Enc.mrs(9, A64Enc.ELR_EL1));   w += 1;
@@ -2152,12 +2164,19 @@ public final class VM
         stubAt.plus(w * 4L).store(A64Enc.ldrx(9, 31, 256));       w += 1;
         stubAt.plus(w * 4L).store(A64Enc.msr(A64Enc.SPSR_EL1, 9)); w += 1;   // restore SPSR_EL1
         r = 0;
+        while (r <= 31)                                    // restore d0..d31
+        {
+            stubAt.plus(w * 4L).store(A64Enc.ldrd(r, 31, (int) SCHED_FP + r * 8));
+            w += 1;
+            r += 1;
+        }
+        r = 0;
         while (r <= 30)                                    // restore x0..x30 (x9 last)
         {
             stubAt.plus(w * 4L).store(A64Enc.ldrx(r, 31, r * 8)); w += 1;
             r += 1;
         }
-        stubAt.plus(w * 4L).store(A64Enc.addImm(31, 31, (int) SCHED_FRAME)); w += 1;   // add sp, #272
+        stubAt.plus(w * 4L).store(A64Enc.addImm(31, 31, (int) SCHED_FRAME)); w += 1;   // add sp, #SCHED_FRAME
         stubAt.plus(w * 4L).store(A64Enc.eret());                w += 1;
         Heap.publishCode(Address.fromLong(stub), Address.fromLong(stub + w * 4L));
         return Address.fromLong(stub);

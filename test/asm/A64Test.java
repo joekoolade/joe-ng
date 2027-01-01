@@ -193,6 +193,13 @@ public final class A64Test
         T.eqWord("FSQRT d0,d1", 0x1E61C020, A64Enc.fsqrtd(0, 1));          // llvm-mc: [0x20,0xc0,0x61,0x1e]
         T.eqWord("FSQRT s2,s3", 0x1E21C062, A64Enc.fsqrts(2, 3));          // llvm-mc: [0x62,0xc0,0x21,0x1e]
         T.eqWord("FSQRT d31,d30", 0x1E61C3DF, A64Enc.fsqrtd(31, 30));
+        T.eqWord("FMOV d0,d1", 0x1E604020, A64Enc.fmovDD(0, 1));           // llvm-mc: [0x20,0x40,0x60,0x1e]
+        T.eqWord("FMOV d31,d30", 0x1E6043DF, A64Enc.fmovDD(31, 30));       // llvm-mc: [0xdf,0x43,0x60,0x1e]
+        T.eqWord("LDR d0,[sp,#272]", 0xFD408BE0, A64Enc.ldrd(0, 31, 272)); // llvm-mc: [0xe0,0x8b,0x40,0xfd]
+        T.eqWord("LDR d31,[x1,#520]", 0xFD41043F, A64Enc.ldrd(31, 1, 520)); // llvm-mc: [0x3f,0x04,0x41,0xfd]
+        T.eqWord("STR d0,[sp,#272]", 0xFD008BE0, A64Enc.strd(0, 31, 272)); // llvm-mc: [0xe0,0x8b,0x00,0xfd]
+        T.eqWord("STR d31,[x1,#520]", 0xFD01043F, A64Enc.strd(31, 1, 520)); // llvm-mc: [0x3f,0x04,0x01,0xfd]
+        T.eqWord("FMOV d5,xzr", 0x9E6703E5, A64Enc.fmovXtoD(5, 31));       // llvm-mc: [0xe5,0x03,0x67,0x9e]
         T.eqWord("MSUB x0,x1,x2,x3", 0x9B028C20, A64.msub(0, 1, 2, 3));
         T.eqWord("LSL x0,x1,x2", 0x9AC22020, A64.lslv(0, 1, 2));
         T.eqWord("LSR x0,x1,x2", 0x9AC22420, A64.lsrv(0, 1, 2));

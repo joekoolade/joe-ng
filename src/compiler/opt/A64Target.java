@@ -51,8 +51,11 @@ public final class A64Target extends OptTarget implements ReloadReuse.Overwrites
         // x19..x28 are allocatable from O2-3, callee-saved: an opt method that uses one saves its caller's copy in
         // its frame (A64Emit) and VMUnwind restores it when an exception pops the frame. Only NON-reference values
         // go there (LinearScan); a reference in a callee-saved register needs register GC maps (option 2).
-        return new RegFile(x, RegFile.range(0, 15) | RegFile.range(19, 28), intCallerSaved, v, fpCallerSaved,
-                           fpCallerSaved);
+        // Floating point: v2..v7 and v16..v31, every one of them caller-saved (as HotSpot's compiled code has
+        // them) -- no prologue saves one and no unwinder restores one. v0 and v1 stay out: Baseline's sequences
+        // and the VM's helpers compute through them.
+        return new RegFile(x, RegFile.range(0, 15) | RegFile.range(19, 28), intCallerSaved, v,
+                           RegFile.range(2, 7) | RegFile.range(16, 31), fpCallerSaved);
     }
 
     public String name()

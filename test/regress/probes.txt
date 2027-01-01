@@ -243,6 +243,7 @@ TextProbe                cp=/lib/junit.jar
 ThinLockProbe                             # monitors in the header: recursion past the count, wait at depth, contention, locks held across collections
 WaitEarlyProbe                            # a timed wait with nothing else to run lasts its timeout (core 0 has no idle task)
 LateSlotProbe                             # a class reached only by name: the late resolver fills its null vtable slots, and dispatch stays right
+FpRegProbe                                # floats and doubles in floating-point registers: conversions, NaN compares, across calls and polls, eight threads
 ThrowableToStringProbe
 TimeUnitProbe
 TlrProbe
