@@ -1489,6 +1489,12 @@ public final class A64Select
         cur = slow;
         int err = valueVreg(Kind.A);
         callInstr(HCALL, err, new int[0], Symbols.STOP_POLL, 0, pos);
+        // Like a yieldpoint, this call is rare and sits in a loop header: the emitter saves and reloads the
+        // floating-point registers round it (A64Emit.fpAroundPoll), so it clobbers none of them. Left as an
+        // ordinary call it put every double live round the loop in the frame -- MEASURED (SciMark 2.0a through
+        // /run, virt): Sparse 709 against 811 for the same program run as main, which has no stop poll.
+        MInstr poll = cur.code[cur.n - 1];
+        poll.clobbers = new long[] { poll.clobbers[RegFile.INT], 0L };
         MBlock thr = subBlock(slow);
         MInstr keep = emit(CBZ, -1, new int[] { err }, pos);
         keep.term = true;

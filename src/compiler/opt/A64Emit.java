@@ -432,7 +432,7 @@ public final class A64Emit
             for (int i = 0; i < blk.n; i++)
             {
                 MInstr x = blk.code[i];
-                polls |= x.op == A64Select.YIELD;
+                polls |= x.op == A64Select.YIELD || stopPoll(x);
                 for (int v : x.defs)
                 {
                     used |= fpBit(v);
@@ -444,6 +444,13 @@ public final class A64Emit
             }
         }
         return polls ? used : 0L;
+    }
+
+    /** A stoppable program's loop-header poll (A64Select.stopPoll): a helper call that clobbers no
+     *  floating-point register, because {@link #fpAroundPoll} saves them round it. */
+    private static boolean stopPoll(MInstr x)
+    {
+        return x.op == A64Select.HCALL && x.aux == Symbols.STOP_POLL;
     }
 
     private long fpBit(int v)
@@ -887,8 +894,17 @@ public final class A64Emit
                 }
                 done = cb.emit(A64Enc.cbz(1, 0));
             }
+            boolean poll = stopPoll(x);
+            if (poll)
+            {
+                fpAroundPoll(true);
+            }
             syms.callHelper(cb, x.aux);
             site(cb.wordCount() - 1);
+            if (poll)
+            {
+                fpAroundPoll(false);
+            }
             if (done >= 0)
             {
                 cb.set(done, A64Enc.cbz(1, cb.wordCount() - done));

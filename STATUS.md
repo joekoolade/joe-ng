@@ -4,7 +4,46 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **LOCK ELISION: A SYNCHRONIZED CALL ON AN OBJECT THAT NEVER LEAVES ITS METHOD TAKES NO MONITOR (2027-01-01, branch `opt-sync-cost`, NOT ON A PI).**
+- **IF-CONVERSION ANSWERED WRONG FOR AN INLINED METHOD WITH TWO RETURNS; AND THE STOP POLL PUT DOUBLES IN THE FRAME (2027-01-02, uncommitted, ON A PI 2027-01-02).**
+  - **How it was found.** Looking for why SciMark Sparse fell 151 -> 141 on the Pi after #767. On virt the
+    kernel is the SAME instructions with `optelide=0` and without (only `bl` offsets differ, 811 against 815),
+    so the pass did not change the code. The Pi's body (`/prof/codemap`, `/prof/code`) was 52 instructions
+    LONGER than virt's: a program started through `/run` is stoppable and gets a stop poll in each loop header;
+    a program run as `main=` on virt does not. **Every virt SciMark figure in this file is without stop polls;
+    every Pi one is with them.** `/tmp/sciweb.sh` runs SciMark through `/run` on virt (`--fwd 8080:80`).
+  - **THE WRONG ANSWER (on main since #766, and on the Pi until this build).** The inliner merges a callee's
+    returns by moving each into the call's result register, not through a phi. `IfConvert` took "no phi in the
+    join" to mean "nothing merges" and hoisted both moves, so the later one won whatever the compare said.
+    `BufferedWriter.min(int, int)` inlined into `write(String, int, int)` answered `a` always: a 63-character
+    line asked `String.getChars` for 8,192 (`demo/RunProbe`, `StringIndexOutOfBoundsException: Range [0, 8192)
+    out of bounds for length 63`; passes with `optifconv=0`). The probe passed in both #767 regressions the day
+    before and failed five of five solo boots on 2027-01-02 (one of them on unchanged main, four with only
+    the stop-poll change below in the tree) -- it needs `write` to reach the
+    opt tier, which depends on how many lines the spin case prints. **A full green regression did not cover
+    this shape.**
+  - **The fix.** `IfConvert.merges`: a register defined more than once in the method and moved into by both
+    arms of a diamond becomes a `CSEL` like a phi; a triangle, a non-move, or arms that do not define the same
+    registers are refused. `SelectProbe.returns` is the shape (two-return helpers over int, long, double,
+    reference; three returns; a negate). **NEGATIVE CONTROL: against the old pass `SelectProbe` DIFFERS (it
+    throws inside `returns`).**
+  - **The stop poll.** Its helper call clobbered every floating-point register, and unlike a throw block it
+    can return, so every double live round the loop lived in the frame (`ldr d3, [sp]; fadd; str d3, [sp]` in
+    Sparse's inner loop). It now saves and reloads them round the call like a yieldpoint
+    (`A64Emit.fpAroundPoll`) and clobbers none.
+  - **MEASURED, Pi (build `4165e4cfd0f10f51`, two runs) against #767's build:** composite 188.2 -> **194.9 /
+    195.2**; SOR 375.5 -> 391.5 / 392.9; LU 173.8 -> 184.8 / 184.8; Sparse 141.3 -> 148.3 / 148.3; FFT 143.6 ->
+    142.8 / 142.7; Monte Carlo 107.0 level. **On virt (Apple cores) the same change moved nothing** (Sparse
+    709 -> 706 through `/run`): a store-to-load round trip is nearly free there and is not on the A72.
+  - **NOT EXPLAINED: the original 151 -> 141.** #766's build had the same stop poll and the same frame slot
+    and scored 151; no build of it was dumped, so "placement" is still a guess. Sparse is 148 now.
+  - **Checks.** `make test` rc 0, OptDiff 0 mismatches; Regress virt 252/252 default, 251/252 `--opt all`
+    (OomProbe printed `GC: core stuck parked >10s` under four parallel boots; passes alone). `demo/RunProbe`,
+    `SelectProbe`, `FpRegProbe`, `SyncElideProbe` pass on virt. Not run: raspi4b, `safepoints=0`.
+  - **LEFT (BACKLOG).** The stop poll itself: on virt the same SciMark is Sparse 811 / FFT 815 / LU 955 as
+    `main=` and 706 / 745 / 820 through `/run`. The poll's save/reload was never exercised with a helper that
+    uses floating point (`VM.stopPoll` does not), so that path rests on sharing the yieldpoint's code.
+
+- **LOCK ELISION: A SYNCHRONIZED CALL ON AN OBJECT THAT NEVER LEAVES ITS METHOD TAKES NO MONITOR (2027-01-01, PR #767, ON A PI 2027-01-01).**
   - **MEASURED FIRST, on the Pi (build `574684e2eaa6c5a4`).** `McGap`: a synchronized call 73-79 ns against 29.2
     unsynchronized; `CasCost`: a `synchronized` block 48.3 ns against a 4.7 ns bare loop. The fast path is taken
     (`/locks`: 2 acquisitions off it), the ARM clock is 1,500 MHz, and the compiled code is the two eight-
@@ -32,7 +71,13 @@ Newest entries are at the top.
     control: the escape cases sat in one long method that only ran as an on-stack replacement, where the
     object is not the method's own allocation and nothing is elided. `Regress --board virt` 252/252, `--opt
     all` 252/252; `make test` rc 0, `OptDiff` 0 mismatches.
-  - **NOT DONE.** Not on a Pi. The host writer's `CalleeBodies` does not implement the two questions, so
+  - **ON THE PI (2027-01-01, build `c11ebbff1502696a` = main `38549b01`, default tiers, over `/run`).**
+    `McGap` synchronized call **73-79 -> 17.6 ns** (plain call 29.2, in the loop 21.3: unchanged). SciMark 2.0a,
+    two runs, against the build before: **Monte Carlo 25.3 / 23.4 -> 107.0 / 106.9**, composite 173.9 / 173.3 ->
+    188.2 / 188.2; FFT, SOR and LU level. **Sparse 151.2 / 151.6 -> 141.3 / 141.2 (-7%), NOT EXPLAINED** -- its
+    kernel has no lock and no allocation in the loop; code placement is the guess, not measured. `SyncElideProbe`
+    and `ThinLockProbe` (renamed copies) match the host.
+  - **NOT DONE.** The host writer's `CalleeBodies` does not implement the two questions, so
     `OptDiff` never runs an elided body -- the board probe is the only witness. No elision in an OSR body, of a
     `synchronized` block, or of a lock on an object reached through a phi. The elision counters were not read
     from a log (the report prints only under `optjit=1`); the timing and the negative control are the evidence.
