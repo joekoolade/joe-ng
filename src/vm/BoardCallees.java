@@ -160,6 +160,117 @@ final class BoardCallees implements CalleeBodies
         return leafBody0(cp, hasReceiver);
     }
 
+    /** What {@link #body} is being asked for: a body to inline, a synchronized body without its monitor, or only
+     *  whether the method keeps its receiver local ({@link #KEEPS} for yes). */
+    private static final int M_BODY = 0;
+    private static final int M_UNLOCKED = 1;
+    private static final int M_SUMMARY = 2;
+    private int mode = M_BODY;
+    /** {@link #M_SUMMARY}'s yes: never spliced, never read. */
+    private static final MFunc KEEPS = new MFunc();
+
+    /** The largest synchronized callee inlined without its monitor, in bytecode bytes ({@code optunlockmax=}). The
+     *  monitor is two exclusive pairs, MEASURED at 44 ns on the Pi (2027-01-01) -- more than a body this size runs. */
+    static int unlockedMax = 160;
+    /** The largest callee whose receiver's escape is looked into, and how deep its own callees are followed. */
+    static final int SUMMARY_MAX = 512;
+    static final int SUMMARY_DEPTH = 4;
+    /** Lock elision; {@code optelide=0} turns it off. */
+    static boolean elide = true;
+    static int locksElided;       // synchronized callees inlined without their monitor
+    static int summariesAsked;    // callees whose receiver's escape was looked into
+    static int summariesLocal;    // ... of them, the receiver stays local
+
+    public boolean keepsReceiver(int cp, boolean virtual)
+    {
+        if (!elide || depth >= SUMMARY_DEPTH)
+        {
+            return false;
+        }
+        int i0 = inlined;
+        int v0 = inlinedVirtual;
+        int f0 = inlinedForeign;
+        int p0 = foreignPooled;
+        int n0 = foreignNeedsPool;
+        mode = M_SUMMARY;
+        MFunc r;
+        try
+        {
+            r = virtual ? virtualBody0(cp) : leafBody0(cp, true);
+        }
+        finally
+        {
+            mode = M_BODY;
+            inlined = i0;                               // a summary inlines nothing
+            inlinedVirtual = v0;
+            inlinedForeign = f0;
+            foreignPooled = p0;
+            foreignNeedsPool = n0;
+        }
+        summariesAsked += 1;
+        if (r != null)
+        {
+            summariesLocal += 1;
+        }
+        return r != null;
+    }
+
+    public MFunc unlockedBody(int cp, boolean virtual)
+    {
+        if (!elide || depth != 0)
+        {
+            return null;
+        }
+        mode = M_UNLOCKED;
+        MFunc g;
+        try
+        {
+            g = virtual ? virtualBody0(cp) : leafBody0(cp, true);
+        }
+        finally
+        {
+            mode = M_BODY;
+        }
+        if (g != null)
+        {
+            locksElided += 1;
+        }
+        return g;
+    }
+
+    /** {@link #M_SUMMARY}: whether {@code f} (of the current class context) keeps its receiver local. */
+    private boolean summary(FoundMethod f, int len)
+    {
+        if (f.isStatic != 0 || len > SUMMARY_MAX || ClassBytes.u2(f.code + len) != 0)
+        {
+            return false;                               // no receiver, too big to look at, or handlers
+        }
+        long base = Loader.gView.base.toLong();
+        byte[] code = new byte[len];
+        int off = (int) (f.code - base);
+        int k = 0;
+        while (k < len)
+        {
+            code[k] = Loader.gView.bytes[off + k];
+            k += 1;
+        }
+        OptCompiler oc = new OptCompiler();
+        int[] none = new int[0];
+        try
+        {
+            if (oc.compile(Loader.gView.bytes, Loader.gView.cp, Loader.gView.cpTag, code, f.descOff, false,
+                           false, ClassBytes.maxLocals(f.code), none, none, none, none, 0) != OptCompiler.ACCEPTED)
+            {
+                return false;
+            }
+            return compiler.opt.Escape.receiverStaysLocal(oc.graph(), new BoardCallees(f.code, syms, depth + 1));
+        }
+        catch (RuntimeException e)
+        {
+            return false;
+        }
+    }
+
     public MFunc virtualBody(int cp)
     {
         return virtualBody0(cp);
@@ -584,9 +695,25 @@ final class BoardCallees implements CalleeBodies
     {
         int len = ClassBytes.codeLength(f.code);
         int cap = depth == 0 && inlineTop > inlineMax ? inlineTop : inlineMax;
-        if (len > cap || f.isSync != 0 || ClassBytes.u2(f.code + len) != 0)
+        if (mode == M_SUMMARY)
         {
-            return null;                                // too big, a monitor, or handlers
+            return summary(f, len) ? KEEPS : null;
+        }
+        if (mode == M_UNLOCKED)
+        {
+            if (f.isSync == 0 || f.isStatic != 0)
+            {
+                return null;                            // only a monitor on the (local) receiver is left out
+            }
+            cap = cap > unlockedMax ? cap : unlockedMax;
+        }
+        else if (f.isSync != 0)
+        {
+            return null;                                // a monitor
+        }
+        if (len > cap || ClassBytes.u2(f.code + len) != 0)
+        {
+            return null;                                // too big, or handlers
         }
         long base = Loader.gView.base.toLong();
         byte[] code = new byte[len];

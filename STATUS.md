@@ -4,7 +4,39 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **IF-CONVERSION: A BRANCH ROUND A CHEAP INSTRUCTION IS A CONDITIONAL SELECT (2027-01-01, branch `opt-ifconv`, NOT ON A PI).**
+- **LOCK ELISION: A SYNCHRONIZED CALL ON AN OBJECT THAT NEVER LEAVES ITS METHOD TAKES NO MONITOR (2027-01-01, branch `opt-sync-cost`, NOT ON A PI).**
+  - **MEASURED FIRST, on the Pi (build `574684e2eaa6c5a4`).** `McGap`: a synchronized call 73-79 ns against 29.2
+    unsynchronized; `CasCost`: a `synchronized` block 48.3 ns against a 4.7 ns bare loop. The fast path is taken
+    (`/locks`: 2 acquisitions off it), the ARM clock is 1,500 MHz, and the compiled code is the two eight-
+    instruction sequences: an exclusive pair is ~20 ns on the A72. **Tried and no better (76.2 ns): acquire only
+    on the enter's load, release only on the exit's store; reverted.** So the monitor has to go, not get cheaper.
+  - **`compiler.opt.Escape` (new).** An object a method allocates is LOCAL when every use is the object of a
+    field access, a monitor, a null/identity test, an `instanceof`, or the receiver of a statically bound call
+    whose callee keeps ITS receiver local (`CalleeBodies.keepsReceiver`: the same test on the callee's IR, its
+    own callees asked in turn, four deep, 512 bytecode bytes, 12 questions a method). Anything else -- stored,
+    passed as an argument, returned, thrown, in a phi, in a home slot -- is an escape. Flow-insensitive.
+  - **The elision is an inline.** At a call whose receiver is local, the `Inliner` asks
+    `CalleeBodies.unlockedBody`: the synchronized callee selected with no monitor (cap `optunlockmax`, 160
+    bytecode bytes against the usual 64). Nothing is speculated, and no deopt repair is needed: an inlined body
+    never deoptimizes, and a throw out of it has no monitor to release. `optelide=0` turns it off (and
+    `optifconv=0` now exists for the pass below). The optjit report prints `locksElided=` and `summaries=`.
+  - **MEASURED, virt HVF.** `McGap` synchronized call 11.3 -> 2.6 ns per number (the unsynchronized call, still
+    not inlined at 97 bytes, is 4.4). SciMark 2.0a Monte Carlo, same build: **158 with `optelide=0`, 639 and 578
+    with it on**; the other kernels level.
+  - **Checks.** New `SyncElideProbe`: a local counter bumped through a synchronized method, one whose method
+    throws, one whose method needs the monitor (`wait`, `holdsLock`); and six ways out (constructor, callee,
+    static, array, a callee's return, a merge), each racing a second thread, where a bump without the monitor
+    tears the counter. Host C2 and `-Xint` agree; matches on virt (default and `--opt all`) and raspi4b.
+    **NEGATIVE CONTROL: with every use called harmless the probe FAILS -- torn 107 / 116 / 58 / 6 / 56 on the
+    first five ways (the merge is stopped by the phi rule, not that line).** Its first form passed the same
+    control: the escape cases sat in one long method that only ran as an on-stack replacement, where the
+    object is not the method's own allocation and nothing is elided. `Regress --board virt` 252/252, `--opt
+    all` 252/252; `make test` rc 0, `OptDiff` 0 mismatches.
+  - **NOT DONE.** Not on a Pi. The host writer's `CalleeBodies` does not implement the two questions, so
+    `OptDiff` never runs an elided body -- the board probe is the only witness. No elision in an OSR body, of a
+    `synchronized` block, or of a lock on an object reached through a phi. The elision counters were not read
+    from a log (the report prints only under `optjit=1`); the timing and the negative control are the evidence.
+- **IF-CONVERSION: A BRANCH ROUND A CHEAP INSTRUCTION IS A CONDITIONAL SELECT (2027-01-01, PR #766, ON A PI 2027-01-01).**
   - **MEASURED FIRST, on the Pi (build `6e1522b68db72721`), a throwaway `BrCost`:** one loop (`if (k < 0) k += m;`
     and a counted test) over an int array, 20.8 ns an iteration on random data, 8.7 ns on data that makes both
     branches predictable. Two mispredicts cost the A72 more than the whole body. On virt (HVF): 5.1 against 1.56.
@@ -31,7 +63,12 @@ Newest entries are at the top.
   - **WHAT THE PROBE DOES NOT PROVE.** A negative control that let the pass hoist loads STILL PASSED: a field
     load in an arm carries its own null-check block, so such an arm is never a candidate. The exclusion of loads
     is by argument (a Magic load through a tested address is pinned as well), not by a failing test.
-  - **NOT DONE.** Not on a Pi, where the gain should be largest. No profile, so no conversion of larger arms.
+  - **ON THE PI (2027-01-01, build `574684e2eaa6c5a4` = main `725631b4`, default tiers, over `/run`).**
+    `BrCost`: random **20.8 -> 8.3 ns**, predictable 8.7 -> 8.3. `SelectProbe` and `FpRegProbe` (renamed copies)
+    match the host. SciMark 2.0a, two runs, against the build before: Monte Carlo 22.3 / 22.3 -> 25.3 / 23.4,
+    FFT 137.9 -> 143.6 / 143.5, SOR, Sparse and LU level, composite 172.3 / 171.8 -> 173.9 / 173.3. So the
+    branch cost is gone where it was isolated, and SciMark's Monte Carlo is held by its synchronized generator.
+  - **NOT DONE.** No profile, so no conversion of larger arms.
     `tbz`/`tbnz` branches are not converted. An arm that stores (`if (i == 0) i = 16; else i--;` on a field) is
     not a candidate. `OptCompiler.ifConvert` is a static switch with no `/etc/init` key.
 - **A DOUBLE IS LOADED, STORED AND MADE FROM A CONSTANT WITHOUT VISITING AN INTEGER REGISTER (2027-01-01, PR #765, ON A PI 2027-01-01).**

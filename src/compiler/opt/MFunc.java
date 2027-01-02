@@ -25,6 +25,8 @@ public final class MFunc
     public int nV;
     /** Per virtual register: its {@link RegFile} class. */
     public int[] vclass = new int[16];
+    /** Lock elision: the bytecode offsets of this method's invokes whose receiver is local ({@link Escape}). */
+    public int[] localCalls = new int[0];
     /** Per virtual register: the physical register it is pinned to, or -1. */
     public int[] fixed = new int[16];
     /** Per virtual register: never spilled (a reload or spill temporary, live across one instruction). */

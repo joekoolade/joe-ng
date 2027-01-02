@@ -24,6 +24,16 @@ the item leaves this list; new findings that are not fixed on the spot come here
   call pays the thin lock's two atomics); `2 * n` recomputed and the poll word reloaded each iteration (no
   loop-invariant hoisting); three array bounds checks, two on the same index; every int result re-extended
   (`sxtw`).
+- **An uncontended `synchronized` costs about 44 ns on the Pi (MEASURED 2027-01-01: an exclusive pair is ~20 ns
+  on the A72; cheaper acquire/release forms measured no better).** Lock elision now removes it where the object
+  never leaves its method (`STATUS.md`). What is left for every other lock: an exit that is one plain store
+  would halve it, but is NOT possible with today's header -- the status word also holds the write barrier's
+  log bit, which another thread sets by an exclusive pair, and a contender inflates by swapping the word -- so
+  it means the lock field in its own 32-bit half and contenders that wait for the owner (Bacon's original
+  protocol) or time out (OpenJ9's): the lost-wakeup ground of 2026-12-29 again.
+- Lock elision, what it leaves: the host writer does not answer `keepsReceiver`/`unlockedBody` (so `OptDiff`
+  never sees an elided body); OSR bodies, `synchronized` blocks and phi-merged objects are not elided; the
+  unsynchronized twin of a 97-byte method is still a call (cap 64) while the synchronized one is inlined (160).
 - If-conversion, what it leaves: no branch profile (so arms over three instructions stay branches), `tbz`/`tbnz`
   tests, and arms that store to a field or array (needs store sinking).
 - Floating point, what is left after direct loads, stores and constants (2027-01-01, `STATUS.md`): a float or
