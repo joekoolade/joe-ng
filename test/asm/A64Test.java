@@ -212,6 +212,10 @@ public final class A64Test
                  A64Enc.fmovSimm(0, A64Enc.fpImm8S(Float.floatToRawIntBits(1.0f))));       // [0x00,0x10,0x2e,0x1e]
         T.eqWord("FMOV s31,#-0.5", 0x1E3C101F,
                  A64Enc.fmovSimm(31, A64Enc.fpImm8S(Float.floatToRawIntBits(-0.5f))));     // [0x1f,0x10,0x3c,0x1e]
+        T.eqWord("CSEL x0,x1,x2,eq", 0x9A820020, A64Enc.csel(0, 1, 2, A64Enc.EQ));      // llvm-mc: [0x20,0x00,0x82,0x9a]
+        T.eqWord("CSEL x30,x29,x28,lt", 0x9A9CB3BE, A64Enc.csel(30, 29, 28, A64Enc.LT)); // llvm-mc: [0xbe,0xb3,0x9c,0x9a]
+        T.eqWord("FCSEL d0,d1,d2,eq", 0x1E620C20, A64Enc.fcseld(0, 1, 2, A64Enc.EQ));   // llvm-mc: [0x20,0x0c,0x62,0x1e]
+        T.eqWord("FCSEL d31,d30,d29,hi", 0x1E7D8FDF, A64Enc.fcseld(31, 30, 29, A64Enc.HI)); // [0xdf,0x8f,0x7d,0x1e]
         T.eqWord("no imm8: 0.0", -1, A64Enc.fpImm8D(0L));
         T.eqWord("no imm8: 0.1", -1, A64Enc.fpImm8D(Double.doubleToRawLongBits(0.1)));
         T.eqWord("no imm8: 32.0", -1, A64Enc.fpImm8D(Double.doubleToRawLongBits(32.0)));

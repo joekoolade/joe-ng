@@ -205,7 +205,11 @@ public final class A64Emu
 
     private boolean fp(int w, int rd, int rn, int rm)
     {
-        if ((w & 0xFFE0_1FE0) == 0x1E60_1000)                       // FMOV Dd, #imm8 (VFPExpandImm)
+        if ((w & 0xFFE0_0C00) == 0x1E60_0C00)                       // FCSEL Dd, Dn, Dm, cond
+        {
+            fv[rd] = cond((w >>> 12) & 15) ? fv[rn] : fv[rm];
+        }
+        else if ((w & 0xFFE0_1FE0) == 0x1E60_1000)                  // FMOV Dd, #imm8 (VFPExpandImm)
         {
             long i8 = (w >>> 13) & 0xFFL;
             long b = (i8 >>> 6) & 1L;

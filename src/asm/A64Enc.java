@@ -473,6 +473,16 @@ public final class A64Enc
     {
         return 0x9A80_0400 | (31 << 16) | ((cond ^ 1) << 12) | (31 << 5) | rd;
     }
+    /** {@code CSEL Xd, Xn, Xm, cond} -- Xd = cond ? Xn : Xm (ARM ARM C6.2). */
+    public static int csel(int rd, int rn, int rm, int cond)
+    {
+        return 0x9A80_0000 | (rm << 16) | (cond << 12) | (rn << 5) | rd;
+    }
+    /** {@code FCSEL Dd, Dn, Dm, cond} -- Dd = cond ? Dn : Dm, all 64 bits (ARM ARM C7.2). */
+    public static int fcseld(int rd, int rn, int rm, int cond)
+    {
+        return 0x1E60_0C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd;
+    }
     /** {@code CSINV Xd, Xn, Xm, cond} — Xd = cond ? Xn : ~Xm. */
     public static int csinv(int rd, int rn, int rm, int cond)
     {

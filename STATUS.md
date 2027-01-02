@@ -4,7 +4,37 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **A DOUBLE IS LOADED, STORED AND MADE FROM A CONSTANT WITHOUT VISITING AN INTEGER REGISTER (2027-01-01, branch `opt-fp-mem`, NOT ON A PI).**
+- **IF-CONVERSION: A BRANCH ROUND A CHEAP INSTRUCTION IS A CONDITIONAL SELECT (2027-01-01, branch `opt-ifconv`, NOT ON A PI).**
+  - **MEASURED FIRST, on the Pi (build `6e1522b68db72721`), a throwaway `BrCost`:** one loop (`if (k < 0) k += m;`
+    and a counted test) over an int array, 20.8 ns an iteration on random data, 8.7 ns on data that makes both
+    branches predictable. Two mispredicts cost the A72 more than the whole body. On virt (HVF): 5.1 against 1.56.
+    So the Monte Carlo guess in `BACKLOG.md` was right, and is no longer a guess.
+  - **`compiler.opt.IfConvert`, a new pass on the machine IR (still SSA), after the inliner and before
+    `FpLegal`.** A triangle or diamond -- a block ending in a two-way compare, one or two arms only it enters that
+    hold at most three instructions safe to run unconditionally (`speculable`: moves, constants, add/sub/logic/
+    shifts/extends, FP arithmetic but no divide; NO load, NO integer divide, nothing pinned), meeting in a block
+    nothing else enters with at most two phis -- becomes: the arms' instructions in the first block, each phi a
+    new **`CSEL`** (`cmp; csel`, or `fcsel` when the value is floating point), and a jump. There is no branch
+    profile here, so the size bound is the only thing protecting a well-predicted branch.
+  - **Floating-point compares branch on their own flags: `FBCMP`.** `dcmpg; ifgt` was `fcmp; cset; csinv; cmp;
+    b.cond`; it is `fcmp; b.cond`, and a select on it is `fcmp; csel`. The condition per compare family is in
+    `A64Select.fpCond` (an unordered pair sets C and V: cmpg reads MI/LS/HI/PL, cmpl reads LT/LE/GT/GE).
+  - **New encodings** `csel`, `fcseld` (`A64Test`, llvm-mc; `A64Emu` runs `fcsel`).
+  - **MEASURED, virt HVF.** `BrCost`: random 5.1 -> 1.35 ns, predictable 1.56 -> 1.34. `McGap` (ns per random
+    number, synchronized / plain call / in the loop): 12.2 / 10.3 / 8.0 -> 11.0 / 4.4-5.3 / 4.7-4.8. SciMark 2.0a,
+    two runs: Monte Carlo 153-154 -> 162 / 163 (its generator is synchronized, and that path barely moved);
+    FFT, SOR, Sparse, LU level; composite 733-735 -> 729 / 737.
+  - **Checks.** New `SelectProbe`: every compare form (int, long, reference, null, float and double with NaN
+    either side) selecting an int, long, double, float and reference; triangles, diamonds, a swap (two phis).
+    Host C2 and `-Xint` agree; matches on virt (default and `--opt all`) and raspi4b. `Regress --board virt`
+    251/251, `--opt all` 251/251. `make test` rc 0, `OptDiff` 321,591 runs, 0 mismatches.
+  - **WHAT THE PROBE DOES NOT PROVE.** A negative control that let the pass hoist loads STILL PASSED: a field
+    load in an arm carries its own null-check block, so such an arm is never a candidate. The exclusion of loads
+    is by argument (a Magic load through a tested address is pinned as well), not by a failing test.
+  - **NOT DONE.** Not on a Pi, where the gain should be largest. No profile, so no conversion of larger arms.
+    `tbz`/`tbnz` branches are not converted. An arm that stores (`if (i == 0) i = 16; else i--;` on a field) is
+    not a candidate. `OptCompiler.ifConvert` is a static switch with no `/etc/init` key.
+- **A DOUBLE IS LOADED, STORED AND MADE FROM A CONSTANT WITHOUT VISITING AN INTEGER REGISTER (2027-01-01, PR #765, ON A PI 2027-01-01).**
   - **Before (the card below).** `FpLegal` put an `fmov` after every load of a float or double, before every
     store, and after every constant: `ldr x; fmov d, x`.
   - **The change.** A 64- or 32-bit load (`LDRX`, `LDRSW`), the VALUE of such a store (`STRX`, `STRW`) and a
@@ -24,7 +54,13 @@ Newest entries are at the top.
     and without an immediate form); host C2 and `-Xint` agree, and it matches on virt at default tiers,
     `--opt all` and `safepoints=0`, and on raspi4b. `Regress --board virt` 250/250, `--opt all` 250/250.
     `make test` rc 0, `OptDiff` 320,510 runs, 0 mismatches.
-  - **NOT DONE / NOT CHECKED.** Not on a Pi. Whether any implicit null check actually landed on an `ldr d` was
+  - **ON THE PI (2027-01-01, build `6e1522b68db72721` = main `e956a794`, default tiers, over `/run`).** Trial
+    boot up in 26 s. `FpRegProbe` (a renamed copy, with the `direct` case) matches the host. **SciMark 2.0a, two
+    runs each, against the build before it (`3d9720409ae4b028`): composite 147.6 / 147.8 -> 172.3 / 171.8; SOR
+    282.8 / 280.0 -> 376.2 / 375.9 (+33%), FFT 122.2 / 122.4 -> 137.9 / 138.0 (+13%), Sparse 138.3 / 138.9 ->
+    151.6 / 151.0 (+9%), Monte Carlo 22.1 / 24.9 -> 22.3 / 22.3, LU 172.6 / 172.5 -> 173.6 / 172.0.** FFT and
+    Sparse moved here and not on virt. `safepoints=0` and `--opt all` were not run on the Pi.
+  - **NOT DONE / NOT CHECKED.** Whether any implicit null check actually landed on an `ldr d` was
     not counted (the probe's null cases pass either way). Statics still load the cell address then the value
     (as integers do). Call arguments and results still cross (Baseline's convention).
 - **THE OPTIMIZING TIER KEEPS FLOATS AND DOUBLES IN FLOATING-POINT REGISTERS (2026-12-31, PR #764, ON A PI 2026-12-31).**
