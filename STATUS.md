@@ -4,7 +4,7 @@ The per-increment record: what each change fixed, how it was measured, and what 
 Moved out of `CLAUDE.md` (2026-10-03), which keeps the standing rules, constraints and working agreements.
 Newest entries are at the top.
 
-- **IF-CONVERSION ANSWERED WRONG FOR AN INLINED METHOD WITH TWO RETURNS; AND THE STOP POLL PUT DOUBLES IN THE FRAME (2027-01-02, uncommitted, ON A PI 2027-01-02).**
+- **IF-CONVERSION ANSWERED WRONG FOR AN INLINED METHOD WITH TWO RETURNS; AND THE STOP POLL PUT DOUBLES IN THE FRAME (2027-01-02, PR #768, ON A PI 2027-01-02).**
   - **How it was found.** Looking for why SciMark Sparse fell 151 -> 141 on the Pi after #767. On virt the
     kernel is the SAME instructions with `optelide=0` and without (only `bl` offsets differ, 811 against 815),
     so the pass did not change the code. The Pi's body (`/prof/codemap`, `/prof/code`) was 52 instructions
