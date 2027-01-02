@@ -34,6 +34,11 @@ Newest entries are at the top.
     195.2**; SOR 375.5 -> 391.5 / 392.9; LU 173.8 -> 184.8 / 184.8; Sparse 141.3 -> 148.3 / 148.3; FFT 143.6 ->
     142.8 / 142.7; Monte Carlo 107.0 level. **On virt (Apple cores) the same change moved nothing** (Sparse
     709 -> 706 through `/run`): a store-to-load round trip is nearly free there and is not on the A72.
+  - **CORRECTION, same day: THE SOR GAIN WAS NOT THE FIX.** Main at `e2c2859c` (build `6d9f7f902ed4508e`, the
+    same source as `4165e4cfd0f10f51`) scored SOR **376.2 / 376.2**, composite 191.9 / 191.9, with LU 185.2 and
+    Sparse 148.3 / 148.2 as before. The only difference between the boots: a `SelectProbe` copy ran before
+    SciMark in this one, so the kernels sit at other addresses. A 4% SOR swing between two boots of one source
+    is the size of the Sparse drop below. LU and Sparse held across both boots; SOR's 392 did not.
   - **NOT EXPLAINED: the original 151 -> 141.** #766's build had the same stop poll and the same frame slot
     and scored 151; no build of it was dumped, so "placement" is still a guess. Sparse is 148 now.
   - **Checks.** `make test` rc 0, OptDiff 0 mismatches; Regress virt 252/252 default, 251/252 `--opt all`
