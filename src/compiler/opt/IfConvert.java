@@ -27,6 +27,14 @@ package compiler.opt;
  *
  * <p>Runs on the machine IR while it is still in SSA form, after the inliner (an inlined body's arms are arms
  * like any other) and before {@link FpLegal}.
+ *
+ * <p>NOT EVERY MERGE IS A PHI. The inliner joins a callee's returns by moving each returned value into the call's
+ * one result register and jumping to the continuation ({@link Inliner}), so that register has a definition in
+ * each arm and J has no phi for it. Such a pair of moves is a select like a phi ({@link #merges}); hoisting
+ * both, as the first form of this pass did, left the second move's value whatever the compare said. FOUND
+ * 2027-01-02 by demo/RunProbe: {@code BufferedWriter.min(int, int)} -- {@code if (a < b) return a; return b;}
+ * -- inlined into {@code write(String, int, int)} answered {@code a} always, and a 63-character line asked
+ * {@code String.getChars} for 8,192.
  */
 public final class IfConvert
 {
@@ -42,6 +50,10 @@ public final class IfConvert
     /** Branches the last run converted (a statistic). */
     public static int converted;
 
+    /** How many instructions define each virtual register, as of the start of the current sweep. A conversion
+     *  only ever lowers a count, so a stale one errs towards refusing. */
+    private static int[] nDefs;
+
     public static void run(MFunc f)
     {
         converted = 0;
@@ -49,6 +61,7 @@ public final class IfConvert
         while (changed)
         {
             changed = false;
+            countDefs(f);
             for (int b = 0; b < f.nBlocks; b++)
             {
                 if (one(f, f.blocks[b]))
@@ -118,9 +131,25 @@ public final class IfConvert
         {
             nPhi += 1;
         }
-        if (nPhi > MAX_SELECTS)
+        int[][] merged = merges(f, yesArm ? yes : null, noArm ? no : null);
+        if (merged == null || nPhi + merged.length > MAX_SELECTS)
         {
             return false;
+        }
+        for (int m = 0; m < merged.length; m++)
+        {
+            int r = merged[m][0];
+            if (among(t.uses, r) || usedIn(yes, r) || usedIn(no, r))
+            {
+                return false;                                // read between its two definitions: not a plain merge
+            }
+            for (int j = 0; j < nPhi; j++)
+            {
+                if (among(join.code[j].uses, r))
+                {
+                    return false;
+                }
+            }
         }
         for (int j = 0; j < nPhi; j++)
         {
@@ -155,20 +184,11 @@ public final class IfConvert
         for (int j = 0; j < nPhi; j++)
         {
             MInstr phi = join.code[j];
-            int[] uses = new int[t.uses.length + 2];
-            for (int k = 0; k < t.uses.length; k++)
-            {
-                uses[k] = t.uses[k];
-            }
-            uses[t.uses.length] = phi.uses[py];
-            uses[t.uses.length + 1] = phi.uses[pn];
-            MInstr sel = new MInstr(A64Select.CSEL, new int[] { phi.defs[0] }, uses);
-            sel.aux = cond;
-            sel.imm = t.op == A64Select.BCMP ? t.imm : 0L;
-            sel.bci = t.bci;
-            sel.site = t.site;
-            sel.siteBci = t.siteBci;
-            a.add(sel);
+            a.add(select(t, cond, phi.defs[0], phi.uses[py], phi.uses[pn]));
+        }
+        for (int m = 0; m < merged.length; m++)
+        {
+            a.add(select(t, cond, merged[m][0], merged[m][1], merged[m][2]));
         }
         for (int j = 0; j < nPhi; j++)
         {
@@ -194,6 +214,150 @@ public final class IfConvert
             drop(f, no);
         }
         return true;
+    }
+
+    /** {@code d = cond(t's operands) ? yes : no}, at {@code t}'s place. */
+    private static MInstr select(MInstr t, int cond, int d, int yes, int no)
+    {
+        int[] uses = new int[t.uses.length + 2];
+        for (int k = 0; k < t.uses.length; k++)
+        {
+            uses[k] = t.uses[k];
+        }
+        uses[t.uses.length] = yes;
+        uses[t.uses.length + 1] = no;
+        MInstr sel = new MInstr(A64Select.CSEL, new int[] { d }, uses);
+        sel.aux = cond;
+        sel.imm = t.op == A64Select.BCMP ? t.imm : 0L;
+        sel.bci = t.bci;
+        sel.site = t.site;
+        sel.siteBci = t.siteBci;
+        return sel;
+    }
+
+    private static void countDefs(MFunc f)
+    {
+        nDefs = new int[f.nV];
+        for (int b = 0; b < f.nBlocks; b++)
+        {
+            MBlock blk = f.blocks[b];
+            for (int i = 0; i < blk.n; i++)
+            {
+                for (int d : blk.code[i].defs)
+                {
+                    nDefs[d] += 1;
+                }
+            }
+        }
+    }
+
+    /** Whether {@code x} defines a register something else defines too: one side of a merge without a phi. */
+    private static boolean mergeDef(MInstr x)
+    {
+        return x.defs.length == 1 && nDefs[x.defs[0]] > 1;
+    }
+
+    /**
+     * The registers the arms merge WITHOUT a phi, each as {@code { register, value on yes, value on no }}: a
+     * register defined more than once in the method and moved into by both arms. Empty when the arms define
+     * only values of their own; null when one does it in a way this pass has no select for -- a triangle (the
+     * other value is whatever the register held, which nothing here proves it holds), an instruction that is
+     * not a plain move, or arms that do not define the same registers once each.
+     */
+    private static int[][] merges(MFunc f, MBlock yes, MBlock no)
+    {
+        int ny = countMerges(yes);
+        int nn = countMerges(no);
+        if (ny == 0 && nn == 0)
+        {
+            return new int[0][];
+        }
+        if (yes == null || no == null || ny != nn || ny < 0)
+        {
+            return null;
+        }
+        int[][] out = new int[ny][];
+        int n = 0;
+        for (int i = 0; i + 1 < yes.n; i++)
+        {
+            MInstr x = yes.code[i];
+            if (!mergeDef(x))
+            {
+                continue;
+            }
+            int r = x.defs[0];
+            int other = -1;
+            for (int k = 0; k + 1 < no.n; k++)
+            {
+                MInstr y = no.code[k];
+                if (mergeDef(y) && y.defs[0] == r)
+                {
+                    other = y.uses[0];
+                }
+            }
+            for (int k = 0; k < n; k++)
+            {
+                if (out[k][0] == r)
+                {
+                    return null;                             // defined twice in one arm
+                }
+            }
+            if (other < 0 || f.vclass[x.uses[0]] != f.vclass[r] || f.vclass[other] != f.vclass[r])
+            {
+                return null;
+            }
+            out[n] = new int[] { r, x.uses[0], other };
+            n += 1;
+        }
+        return out;
+    }
+
+    /** How many merge definitions {@code arm} holds (0 for no arm); -1 if one of them is not a plain move. */
+    private static int countMerges(MBlock arm)
+    {
+        if (arm == null)
+        {
+            return 0;
+        }
+        int n = 0;
+        for (int i = 0; i + 1 < arm.n; i++)
+        {
+            MInstr x = arm.code[i];
+            if (mergeDef(x))
+            {
+                if (x.op != MInstr.MOVE || x.uses.length != 1)
+                {
+                    return -1;
+                }
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    private static boolean among(int[] vs, int v)
+    {
+        for (int k = 0; k < vs.length; k++)
+        {
+            if (vs[k] == v)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether any instruction of {@code blk} reads {@code v}. */
+    private static boolean usedIn(MBlock blk, int v)
+    {
+        for (int i = 0; i < blk.n; i++)
+        {
+            if (among(blk.code[i].uses, v))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether {@code b} is an arm of {@code a}'s branch: entered from a alone, leaving by a plain jump, and
@@ -244,11 +408,15 @@ public final class IfConvert
                || op == A64Select.FTOG || op == A64Select.GTOF;
     }
 
+    /** Move the arm's own instructions into {@code a}; a merge definition stays behind (its select replaces it). */
     private static void hoist(MBlock arm, MBlock a)
     {
         for (int i = 0; i + 1 < arm.n; i++)
         {
-            a.add(arm.code[i]);
+            if (!mergeDef(arm.code[i]))
+            {
+                a.add(arm.code[i]);
+            }
         }
     }
 

@@ -272,6 +272,16 @@ networking cannot be tested under emulation today. Candidate machines with a wor
 
 ## Optimizing compiler
 
+- **The stop poll costs a stoppable program ~10% in tight loops (2027-01-02).** SciMark on virt: Sparse 811 /
+  FFT 815 / LU 955 run as `main=`, 706 / 745 / 820 through `/run` (one boot each; the web server is also up in
+  the second, so part may be that). Each loop header loads `Heap.STOP_CELL` and branches over a block laid
+  out in line, next to the yieldpoint doing the same with its own cell. Options: one load and branch for both
+  (a pending stop also raises the yield request, and the yield slow path then asks `stopPoll`) -- needs the
+  request to stay raised until the stopped task itself polls; or lay both slow blocks out of line.
+- **OptDiff and the probes missed the two-return inline shape under if-conversion (2027-01-02, fixed).** Worth
+  a pass over the other opt passes for the same assumption ("a join without a phi merges nothing"): the
+  inliner's result register has one definition per return.
+
 **Waits for the memory-frame / precise-GC arc (PLAN.md, decided 2026-11-19), which comes first.** A phased plan for an optimizing tier above Baseline (2026-11-19). There is no interpreter, so Baseline is both the
 deoptimization target and the test oracle.
 

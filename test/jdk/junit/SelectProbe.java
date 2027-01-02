@@ -20,6 +20,11 @@
  * <p>What it does NOT prove (negative control, 2027-01-01): letting the pass hoist loads still passes, because a
  * field load in an arm brings its own null check and so is never a single-block arm. The guarded-load cases
  * are here for the shape, not as a test of the pass's list of instructions safe to run unconditionally.
+ *
+ * <p>{@code returns} is the case the first form of the pass got WRONG (2027-01-02): a small method with two
+ * returns, inlined. The inliner merges the returns by moving each into the call's result, not through a phi,
+ * and the pass hoisted both moves -- {@code lo(a, b)} answered {@code a} whatever the compare said. Negative
+ * control: with the pass's merge handling taken out, {@code returns} differs from the host.
  */
 public class SelectProbe
 {
@@ -205,20 +210,114 @@ public class SelectProbe
         return h;
     }
 
+    private static int lo(int a, int b)
+    {
+        if (a < b)
+        {
+            return a;
+        }
+        return b;
+    }
+
+    private int hi(int a, int b)
+    {
+        if (a > b)
+        {
+            return a;
+        }
+        return b + f;
+    }
+
+    private static long lo(long a, long b)
+    {
+        if (a < b)
+        {
+            return a;
+        }
+        return b;
+    }
+
+    private static double lo(double a, double b)
+    {
+        if (a < b)
+        {
+            return a;
+        }
+        return b;
+    }
+
+    private static Object first(Object a, Object b)
+    {
+        if (a != null)
+        {
+            return a;
+        }
+        return b;
+    }
+
+    private static int mag(int a)
+    {
+        if (a < 0)
+        {
+            return -a;
+        }
+        return a;
+    }
+
+    private static int three(int a, int b)
+    {
+        if (a < b)
+        {
+            return 1;
+        }
+        if (a > b)
+        {
+            return 2;
+        }
+        return 3;
+    }
+
+    /** Small methods with more than one return, inlined: each return is one side of a merge with no phi. */
+    static long returns(int n)
+    {
+        long h = 0;
+        SelectProbe one = new SelectProbe();
+        String s = "s";
+        String t = "tt";
+        int x = 12345;
+        for (int i = 0; i < n; i++)
+        {
+            x = x * 1103515245 + 12345;
+            int a = x >> 16;
+            int b = (x << 7) >> 18;
+            int m = lo(a, b);
+            int big = one.hi(a, b);
+            long lm = lo((long) a << 20, (long) b << 21);
+            double dm = lo(a * 0.5, b * 0.25);
+            Object o = first((i & 3) == 0 ? null : s, t);
+            h = h * 31 + m + big * 3 + lm * 5 + Double.doubleToRawLongBits(dm) + ((String) o).length() + mag(a) * 7
+                + three(a & 3, b & 3) * 11;
+        }
+        return h;
+    }
+
     public static void main(String[] args)
     {
         long a = 0;
         long b = 0;
         long c = 0;
+        long d = 0;
         for (int r = 0; r < 3; r++)
         {
             a = ints(300000);
             b = doubles(300000);
             c = refs(300000);
+            d = returns(300000);
         }
         System.out.println("ints " + Long.toHexString(a));
         System.out.println("doubles " + Long.toHexString(b));
         System.out.println("refs " + Long.toHexString(c));
+        System.out.println("returns " + Long.toHexString(d));
         System.out.println("SelectProbe done");
     }
 }
