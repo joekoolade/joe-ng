@@ -963,6 +963,26 @@ public final class A64Emit
         {
             emitCopyBytes(a, b, r(x.uses[2]));
         }
+        else if (op == A64Select.CSEL)
+        {
+            int nc = x.uses.length - 2;
+            int yes = r(x.uses[nc]);
+            int no = r(x.uses[nc + 1]);
+            int cond = x.aux & 15;
+            if ((x.aux & A64Select.SEL_DCMP) != 0)
+            {
+                cb.emit(A64Enc.fcmpd(a, b));
+            }
+            else if ((x.aux & A64Select.SEL_FCMP) != 0)
+            {
+                cb.emit(A64Enc.fcmps(a, b));
+            }
+            else
+            {
+                cb.emit(nc == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, (int) x.imm));
+            }
+            cb.emit(isFp(x.defs[0]) ? A64Enc.fcseld(d, yes, no, cond) : A64Enc.csel(d, yes, no, cond));
+        }
         else if (op == A64Select.CSET)
         {
             cb.emit(x.uses.length == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, 0));
@@ -1263,9 +1283,16 @@ public final class A64Emit
             }
             jumpTo(other, next);
         }
-        else if (op == A64Select.BCMP)
+        else if (op == A64Select.BCMP || op == A64Select.FBCMP)
         {
-            cb.emit(x.uses.length == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, (int) x.imm));
+            if (op == A64Select.FBCMP)
+            {
+                cb.emit(x.imm == 1L ? A64Enc.fcmps(a, b) : A64Enc.fcmpd(a, b));
+            }
+            else
+            {
+                cb.emit(x.uses.length == 2 ? A64Enc.cmpReg(a, b) : A64Enc.cmpImm(a, (int) x.imm));
+            }
             if (x.targets[0] == next && x.targets[1] != next)
             {
                 fixup(A64Enc.bcond(x.aux ^ 1, 0), x.targets[1]);   // the taken side falls through: branch on the

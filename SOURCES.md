@@ -201,3 +201,8 @@ logs what informed each piece so encodings and boot facts are auditable.
 - **Direct floating-point loads, stores and constants (2027-01-01).** ARM ARM C6.2 (`LDR`/`STR` SIMD&FP,
   32-bit form), C7.2 (`FMOV` scalar immediate) and the shared pseudocode `VFPExpandImm` for which values have
   an imm8; the words in `A64Test` are llvm-mc's.
+- **If-conversion (2027-01-01).** ARM ARM C6.2 (`CSEL`), C7.2 (`FCSEL`, and `FCMP`'s NZCV for an unordered
+  pair -- 0011 -- which is what decides the condition per `cmpl`/`cmpg` family). **HotSpot C2's `PhaseIdealLoop`
+  conditional-move conversion (`ConditionalMoveLimit`)** and LLVM's early if-conversion -- *concepts only: the
+  triangle and diamond shapes, and a small bound on what is speculated when there is no profile.* The pass
+  (`compiler.opt.IfConvert`) is ours.

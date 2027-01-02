@@ -244,6 +244,7 @@ ThinLockProbe                             # monitors in the header: recursion pa
 WaitEarlyProbe                            # a timed wait with nothing else to run lasts its timeout (core 0 has no idle task)
 LateSlotProbe                             # a class reached only by name: the late resolver fills its null vtable slots, and dispatch stays right
 FpRegProbe                                # floats and doubles in floating-point registers: conversions, NaN compares, across calls and polls, eight threads
+SelectProbe                               # if-conversion: every compare form selecting every kind, NaN, and arms that must stay branches
 ThrowableToStringProbe
 TimeUnitProbe
 TlrProbe

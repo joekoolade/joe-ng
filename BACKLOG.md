@@ -18,12 +18,14 @@ the item leaves this list; new findings that are not fixed on the spot come here
   synchronized 13.2, the same body called plain 11.7, the body written into the loop 9.7; HotSpot 0.9 / 0.9 /
   2.7. So the lock is 1.5 ns, the call 2.0, and the body itself 9.7. The optimizing tier's loop for the last
   case was about 80 instructions an iteration. The floating-point part is fixed (2026-12-31, `STATUS.md`: doubles
-  in FP registers; 9.7 -> 8.4, SciMark FFT +44%, SOR x2.1). **What is left, in the order the disassembly
-  suggests (none measured separately):** the two data-dependent branches (`if (k < 0)`, taken at random half the
-  time, and the `<= 1.0` test) -- HotSpot emits conditional moves, so if-conversion to `csel`/`cinc` is the first
-  thing to try; a `dcmpg` materialised (`cset`/`csinv`/`cmp`) before its branch instead of branching on the
-  `fcmp` flags; `2 * n` recomputed and the poll word reloaded each iteration (no loop-invariant hoisting); three
-  array bounds checks, two on the same index; every int result re-extended (`sxtw`).
+  in FP registers; 9.7 -> 8.4, SciMark FFT +44%, SOR x2.1). **If-conversion and fcmp-flag branches are done (2027-01-01, `STATUS.md`:
+  in-loop 8.0 -> 4.7 on virt; a mispredict pair MEASURED at 12 ns on the Pi).** What is left: the generator is
+  `synchronized` and that path is still 11 ns on virt (HotSpot 0.9: it coarsens or elides the lock; here every
+  call pays the thin lock's two atomics); `2 * n` recomputed and the poll word reloaded each iteration (no
+  loop-invariant hoisting); three array bounds checks, two on the same index; every int result re-extended
+  (`sxtw`).
+- If-conversion, what it leaves: no branch profile (so arms over three instructions stay branches), `tbz`/`tbnz`
+  tests, and arms that store to a field or array (needs store sinking).
 - Floating point, what is left after direct loads, stores and constants (2027-01-01, `STATUS.md`): a float or
   double argument of a non-inlined call crosses to an x register and back at each end (Baseline's convention;
   changing it means both compilers and the unwinder). SciMark FFT, LU and Sparse did not move with direct

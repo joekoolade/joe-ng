@@ -146,6 +146,13 @@ public final class A64Select
                                              // N:immr:imms field (A64Enc.logicalImm)
     public static final int FTOG = 84;       // defs[0] (integer) = the bits of uses[0] (floating point): fmov x, d
     public static final int GTOF = 85;       // defs[0] (floating point) = the bits of uses[0] (integer): fmov d, x
+    public static final int CSEL = 86;       // defs[0] = (compare, as BCMP: the uses before the last two, or the first
+                                             //   with imm) holds condition aux ? uses[n-2] : uses[n-1]; the values
+                                             //   and the def are of one class, either (csel or fcsel). IfConvert's.
+    public static final int FBCMP = 87;      // term: fcmp uses[0], uses[1] (floating point; imm 1 = floats), b.cond aux
+    /** On a {@link #CSEL}'s aux, above the condition: its compare is an fcmp of doubles, or of floats. */
+    public static final int SEL_DCMP = 0x100;
+    public static final int SEL_FCMP = 0x200;
     public static final int RCALL = 68;      // a Magic raw call (call0/2/3/N): aux = the intrinsic id, imm = the
                                              //   Methodref cp; uses = args then the target, all pinned
 
@@ -2645,6 +2652,7 @@ public final class A64Select
         return op == MInstr.MOVE || op == LIMM || (op >= ADD && op <= ADDLSL) || op == LDRSB || op == LDRH
                || op == LDRSH || op == LDRSW || op == LDRB || op == CSET || op == UBNOT || op == SMULH
                || op == UMULH || op == FPOP || op == FSQRT || op == FTOG || op == GTOF || op == HLOAD || op == LOGI
+               || op == CSEL
                || op == VTARGET || op == ITARGET;               // a dispatch target no call or guard reads
     }
 
@@ -2653,9 +2661,13 @@ public final class A64Select
      *  and a PHI take either ({@link FpLegal} does not ask). */
     static int useClass(MInstr x, int k)
     {
-        if (x.op == FSQRT || x.op == FTOG)
+        if (x.op == FSQRT || x.op == FTOG || x.op == FBCMP)
         {
             return RegFile.FP;
+        }
+        if (x.op == CSEL && (x.aux & (SEL_DCMP | SEL_FCMP)) != 0)
+        {
+            return RegFile.FP;                               // its compare's operands (the values: eitherUse)
         }
         if (x.op == FPOP)
         {
@@ -2686,13 +2698,13 @@ public final class A64Select
      *  makes {@code ldr d}, {@code ldr s} or an {@code fmov} when the register is a floating-point one. */
     static boolean eitherDef(MInstr x)
     {
-        return x.op == LDRX || x.op == LDRSW || x.op == LIMM;
+        return x.op == LDRX || x.op == LDRSW || x.op == LIMM || x.op == CSEL;
     }
 
     /** Whether {@code x}'s {@code k}-th use may be of either class: the VALUE of a 64- or 32-bit store. */
     static boolean eitherUse(MInstr x, int k)
     {
-        return k == 1 && (x.op == STRX || x.op == STRW);
+        return (k == 1 && (x.op == STRX || x.op == STRW)) || (x.op == CSEL && k >= x.uses.length - 2);
     }
 
     /** The no-operand instructions FENCE carries, as Baseline's lowerIntrinsic emits them (-1: not one). */
@@ -3682,6 +3694,49 @@ public final class A64Select
      * {@code cmp; cset; csinv} and then a {@code cmp} or {@code cbz} of its result took four or five instructions. The
      * collector's trace compares longs on every slot it scans (Havlak's first drain: 6.8 G instructions).
      */
+    /**
+     * {@code fcmpl/fcmpg/dcmpl/dcmpg} then {@code if<cond>} on its -1/0/1 (2027-01-01): the branch tests the
+     * {@code fcmp}'s flags itself, where the compare's {@code fcmp; cset; csinv} and a {@code cmp} of the result
+     * took four instructions before the {@code b.cond}. The compare stays for any other reader and dies otherwise.
+     */
+    private static boolean fpIf(Instr x)
+    {
+        return x.op == Op.IF && x.in.length == 1 && x.aux2 >= 0x99 && x.aux2 <= 0x9E && x.in[0].op == Op.CMP
+               && x.in[0].aux2 >= 0x95 && x.in[0].aux2 <= 0x98;
+    }
+
+    /**
+     * The condition, on an {@code fcmp a, b}'s flags, under which {@code if<cond>} (0x99..0x9E) of the compare
+     * bytecode {@code cmp} branches. An unordered pair sets N=0 Z=0 C=1 V=1, and the two families differ only
+     * there: {@code cmpg} answers 1 (so lt/le are false, gt/ge true: MI, LS, HI, PL), {@code cmpl} answers -1 (lt/le
+     * true, gt/ge false: LT, LE, GT, GE). Equal and not-equal are EQ and NE for both.
+     */
+    static int fpCond(int cmp, int ifOp)
+    {
+        boolean g = cmp == 0x96 || cmp == 0x98;
+        if (ifOp == 0x99)
+        {
+            return asm.A64Enc.EQ;
+        }
+        if (ifOp == 0x9A)
+        {
+            return asm.A64Enc.NE;
+        }
+        if (ifOp == 0x9B)
+        {
+            return g ? asm.A64Enc.MI : asm.A64Enc.LT;
+        }
+        if (ifOp == 0x9C)
+        {
+            return g ? asm.A64Enc.PL : asm.A64Enc.GE;
+        }
+        if (ifOp == 0x9D)
+        {
+            return g ? asm.A64Enc.HI : asm.A64Enc.GT;
+        }
+        return g ? asm.A64Enc.LS : asm.A64Enc.LE;
+    }
+
     private boolean fusedIf(Instr x)
     {
         return (x.op == Op.IF && x.in.length == 1 && x.aux2 >= 0x99 && x.aux2 <= 0x9E && x.in[0].op == Op.CMP
@@ -3932,6 +3987,13 @@ public final class A64Select
                 m = emit(BCMP, -1, new int[] { v(c.in[0]), v(c.in[1]) }, x);
             }
             m.aux = CONDS[op - 0x99];
+        }
+        else if (fpIf(x))
+        {
+            Instr c = x.in[0];
+            m = emit(FBCMP, -1, new int[] { v(c.in[0]), v(c.in[1]) }, x);
+            m.aux = fpCond(c.aux2, op);
+            m.imm = c.aux2 <= 0x96 ? 1L : 0L;                // fcmpl, fcmpg: the S registers
         }
         else if (op == 0xC6 || op == 0xC7 || op == 0x99 || op == 0x9A)
         {

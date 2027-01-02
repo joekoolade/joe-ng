@@ -169,6 +169,9 @@ public final class OptCompiler
     /** O2-2: spilled values whose slot is their home. */
     public int homesShared;
 
+    /** Whether {@link IfConvert} runs (off: the control for measuring it). */
+    public static boolean ifConvert = true;
+
     public int generateA64(Symbols syms, boolean uninterruptible, long base, int codeLength)
     {
         int this0 = A64Select.thisChecksSkipped;
@@ -184,6 +187,10 @@ public final class OptCompiler
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);
         targetGuardsDropped = Inliner.targetGuardsDropped - guards0;
         thisChecksSkipped = A64Select.thisChecksSkipped - this0;
+        if (ifConvert)
+        {
+            IfConvert.run(f);                            // a branch round a cheap instruction: a conditional select
+        }
         FpLegal.run(f);                                  // floating-point values meet integer operands here only
         if (coldLayout)
         {
