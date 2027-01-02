@@ -3244,6 +3244,21 @@ public final class VM
             BoardCallees.cha = false;                     // O4-5: optcha=0, no inlining from class hierarchy analysis
             Uart.write(Magic.bytes("optcha off\n"));
         }
+        DataReference oel = Heap.allocData(16);
+        int oeln = manifestValue(conf, flen, Magic.bytes("optelide"), oel.toAddress(), 8);
+        if (oeln > 0 && oel.loadUnsignedByte() == 0x30)
+        {
+            BoardCallees.elide = false;                   // optelide=0: every synchronized callee takes its monitor
+            compiler.opt.OptCompiler.elideLocks = false;
+            Uart.write(Magic.bytes("optelide off\n"));
+        }
+        DataReference oic = Heap.allocData(16);
+        int oicn = manifestValue(conf, flen, Magic.bytes("optifconv"), oic.toAddress(), 8);
+        if (oicn > 0 && oic.loadUnsignedByte() == 0x30)
+        {
+            compiler.opt.OptCompiler.ifConvert = false;   // optifconv=0: branches stay branches (the A/B control)
+            Uart.write(Magic.bytes("optifconv off\n"));
+        }
         DataReference ob = Heap.allocData(16);
         int obn = manifestValue(conf, flen, Magic.bytes("optbg"), ob.toAddress(), 8);
         if (obn > 0 && ob.loadUnsignedByte() == 0x30)

@@ -245,6 +245,7 @@ WaitEarlyProbe                            # a timed wait with nothing else to ru
 LateSlotProbe                             # a class reached only by name: the late resolver fills its null vtable slots, and dispatch stays right
 FpRegProbe                                # floats and doubles in floating-point registers: conversions, NaN compares, across calls and polls, eight threads
 SelectProbe                               # if-conversion: every compare form selecting every kind, NaN, and arms that must stay branches
+SyncElideProbe                            # lock elision: a local object loses its monitor, every escaping one keeps it (two threads count exactly)
 ThrowableToStringProbe
 TimeUnitProbe
 TlrProbe

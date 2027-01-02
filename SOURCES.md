@@ -206,3 +206,7 @@ logs what informed each piece so encodings and boot facts are auditable.
   conditional-move conversion (`ConditionalMoveLimit`)** and LLVM's early if-conversion -- *concepts only: the
   triangle and diamond shapes, and a small bound on what is speculated when there is no profile.* The pass
   (`compiler.opt.IfConvert`) is ours.
+- **Lock elision (2027-01-01).** Choi, Gupta, Serrano, Sreedhar, Midkiff, *Escape Analysis for Java* (OOPSLA
+  1999) and **HotSpot C2's escape analysis with `EliminateLocks`** -- *concepts only: a monitor on an object
+  no other thread can reach is unobservable, and a callee is summarised by whether its receiver escapes.* Ours
+  is far smaller (flow-insensitive, receivers only, no scalar replacement); `compiler.opt.Escape` is ours.

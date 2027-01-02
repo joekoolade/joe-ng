@@ -29,6 +29,9 @@ public final class Inliner
     {
     }
 
+    /** Synchronized callees inlined without their monitor, the receiver being local (cumulative). */
+    public static int locksElided;
+
     /** O5-2 D2: speculative inlines given a trap rather than the dispatch as their failing arm (cumulative). */
     public static int trapArms;
 
@@ -92,6 +95,16 @@ public final class Inliner
                             guard(f, blk, i, x, h, tib, dep);
                             break;                           // blk now ends in the TIB compare
                         }
+                    }
+                }
+                boolean direct = x.op == A64Select.CALL && x.imm != 0;
+                boolean bound = x.op == A64Select.VCALL || x.op == A64Select.CALLR;
+                if (g == null && x.site < 0 && (direct || bound) && among(f.localCalls, x.bci))
+                {
+                    g = bodies.unlockedBody(x.aux, bound);   // its receiver is local: no monitor to take
+                    if (g != null && fits(g, x))
+                    {
+                        locksElided += 1;
                     }
                 }
                 if (g != null && fits(g, x))
@@ -189,6 +202,18 @@ public final class Inliner
             f.blocks[f.nBlocks] = null;
         }
         targetGuardsDropped += 1;
+    }
+
+    private static boolean among(int[] a, int v)
+    {
+        for (int k = 0; k < a.length; k++)
+        {
+            if (a[k] == v)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean among(MInstr[] a, int n, MInstr x)

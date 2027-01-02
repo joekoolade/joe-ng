@@ -169,6 +169,9 @@ public final class OptCompiler
     /** O2-2: spilled values whose slot is their home. */
     public int homesShared;
 
+    /** Whether a synchronized callee is inlined without its monitor where {@link Escape} shows the receiver local. */
+    public static boolean elideLocks = true;
+
     /** Whether {@link IfConvert} runs (off: the control for measuring it). */
     public static boolean ifConvert = true;
 
@@ -182,6 +185,10 @@ public final class OptCompiler
         {
             backReason = sel.reason;
             return REJECTED;
+        }
+        if (inliner != null && elideLocks)
+        {
+            f.localCalls = Escape.localReceiverCalls(graph, inliner);
         }
         int guards0 = Inliner.targetGuardsDropped;
         inlinedCps = inliner == null ? new int[0] : Inliner.run(f, inliner);

@@ -32,6 +32,27 @@ public interface CalleeBodies
     }
 
     /**
+     * Lock elision: whether the method a call of Methodref {@code cp} BINDS to (an invokespecial, or an
+     * invokevirtual under {@link #virtualBody}'s rule) keeps its receiver local -- {@link Escape}'s test on its
+     * own parameter 0, its callees asked in turn. False whenever that cannot be shown: no code (native,
+     * abstract), not bound, too big or too deep to look at.
+     */
+    default boolean keepsReceiver(int cp, boolean virtual)
+    {
+        return false;
+    }
+
+    /**
+     * Lock elision: the body of the SYNCHRONIZED instance method a call of {@code cp} binds to, selected WITHOUT
+     * its monitor, under {@link #leafBody}'s other rules (its size cap may be higher: the two exclusive pairs it
+     * saves outweigh a larger body), else null. Asked only where {@link Escape} showed the receiver local.
+     */
+    default MFunc unlockedBody(int cp, boolean virtual)
+    {
+        return null;
+    }
+
+    /**
      * O4-4b: the body of the method a dispatch of {@code cp} at bytecode {@code bci} selects for the ONE receiver
      * type the site's profile saw, under {@link #leafBody}'s rules, else null; {@link #receiverTib} is then that
      * type's TIB. Speculative: the {@link Inliner} puts it behind a TIB compare, with the dispatch on the other arm.

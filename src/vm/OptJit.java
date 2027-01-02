@@ -224,6 +224,12 @@ final class OptJit
         VM.printDec(compiler.opt.A64Select.sharedThrows);
         Uart.write(Magic.bytes(" foreign="));
         VM.printDec(BoardCallees.inlinedForeign);
+        Uart.write(Magic.bytes(" locksElided="));
+        VM.printDec(BoardCallees.locksElided);
+        Uart.write(Magic.bytes(" summaries="));
+        VM.printDec(BoardCallees.summariesLocal);
+        Uart.putc(0x2F);
+        VM.printDec(BoardCallees.summariesAsked);
         Uart.write(Magic.bytes(" needsPool="));
         VM.printDec(BoardCallees.foreignNeedsPool);
         Uart.write(Magic.bytes(" pooled="));
